@@ -1,5 +1,9 @@
 export const WORK_MEMORY_KEY = "aiask-work-memory";
 
+export function workMemoryKeyForAccount(userId: string | null) {
+  return userId ? `${WORK_MEMORY_KEY}:user:${userId}` : WORK_MEMORY_KEY;
+}
+
 export type WorkMemoryType = "person" | "commitment" | "decision" | "fact";
 export type WorkMemoryStatus = "suggested" | "confirmed" | "dismissed";
 

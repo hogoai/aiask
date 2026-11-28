@@ -142,6 +142,7 @@ export async function getCurrentPersonalWorkspace() {
   return {
     supabase,
     userId: authData.user.id,
+    userEmail: authData.user.email ?? null,
     workspace: {
       id: workspace.id,
       name: workspace.name,

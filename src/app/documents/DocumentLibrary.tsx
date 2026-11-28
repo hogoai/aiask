@@ -387,6 +387,7 @@ export default function DocumentLibrary({
   function discussWithTeam(document: DocumentRecord, explanation: PartnerResponse) {
     try {
       window.localStorage.setItem("aiask-document-team-context", JSON.stringify({
+        ownerId: userId,
         id: document.id,
         title: document.title.slice(0, 180),
         classification: document.classification,

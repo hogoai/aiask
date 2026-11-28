@@ -14,6 +14,7 @@ import { getTaskPriority, PriorityControl, type TaskPriority } from "./PriorityC
 import AccountControl from "./AccountControl";
 import LandingPage from "./LandingPage";
 import DocumentLibrary from "./documents/DocumentLibrary";
+import NotesMigration from "./NotesMigration";
 import { useWorkspaceAccount } from "./workspace/useWorkspaceAccount";
 import { defaultLocale } from "../i18n/config";
 import "./site-navigation.css";
@@ -21,8 +22,9 @@ import { isSupabaseConfigured } from "../lib/supabase/config";
 import { createClient } from "../lib/supabase/client";
 import { getHomeView, homeViewUrl, type HomeView } from "../lib/home-navigation";
 import { PARTNER_ROLE_ID, validateAIASKOutput, type NotesChatAction, type PartnerResponse, type PartnerRole, type PlannerChange } from "../lib/ai/contracts";
-import { IDEA_KEY, readWorkspaceRecords, synchronizePlannerData, type IdeaRecord, type IdeaStatus, type NoteType } from "../lib/workspace/browser-records";
-import { readWorkMemory, validateExtractedWorkMemory, workMemoryDuplicateKey, WORK_MEMORY_KEY, type WorkMemoryItem, type WorkMemoryStatus } from "../lib/workspace/work-memory";
+import { IDEA_KEY, inspectLocalIdeas, synchronizePlannerData, type IdeaRecord, type IdeaStatus, type NoteType } from "../lib/workspace/browser-records";
+import { deleteCloudIdea, createCloudIdea, loadCloudIdeas, updateCloudIdea } from "../lib/workspace/notes-client";
+import { readWorkMemory, validateExtractedWorkMemory, workMemoryDuplicateKey, workMemoryKeyForAccount, WORK_MEMORY_KEY, type WorkMemoryItem, type WorkMemoryStatus } from "../lib/workspace/work-memory";
 
 type IdeaInboxFilter = "All" | "Inbox" | "In progress" | "Done";
 type NotesView = "daily" | "all";
@@ -140,7 +142,10 @@ function HomeContent() {
   const [ideaTypeDraft, setIdeaTypeDraft] = useState<NoteType>("Quick Note");
   const [saved, setSaved] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [ideas, setIdeas] = useState<IdeaRecord[]>([]);
+  const [storedIdeas, setStoredIdeas] = useState<IdeaRecord[]>([]);
+  const [ideasOwnerId, setIdeasOwnerId] = useState<string | null | undefined>();
+  const ideas = workflowAccount.status !== "loading" && ideasOwnerId === workflowOwnerId ? storedIdeas : [];
+  const [ideasSaving, setIdeasSaving] = useState(false);
   const [workMemory, setWorkMemory] = useState<WorkMemoryItem[]>([]);
   const [workMemoryIncomplete, setWorkMemoryIncomplete] = useState(false);
   const [extractingMemoryMemoId, setExtractingMemoryMemoId] = useState<string | null>(null);
@@ -171,6 +176,7 @@ function HomeContent() {
   const [todoPriority, setNewTodoPriority] = useState<TaskPriority>("onTrack");
   const [eventPriority, setNewEventPriority] = useState<TaskPriority>("onTrack");
   const [storageReady, setStorageReady] = useState(false);
+  const [notesReloadKey, setNotesReloadKey] = useState(0);
   const [ideasIncomplete, setIdeasIncomplete] = useState(false);
   const [storageError, setStorageError] = useState("");
   const [plannerNotice, setPlannerNotice] = useState("");
@@ -366,16 +372,8 @@ function HomeContent() {
   }, [queryString]);
 
   useEffect(() => {
+    let active = true;
     try {
-      const storedIdeas = readWorkspaceRecords({ getItem: key => key === IDEA_KEY ? window.localStorage.getItem(IDEA_KEY) : null }).ideas;
-      setIdeas(storedIdeas.data);
-      setIdeasIncomplete(storedIdeas.incomplete);
-      const storedWorkMemory = readWorkMemory({ getItem: key => key === WORK_MEMORY_KEY ? window.localStorage.getItem(WORK_MEMORY_KEY) : null });
-      setWorkMemory(storedWorkMemory.data);
-      setWorkMemoryIncomplete(storedWorkMemory.incomplete);
-      if (storedWorkMemory.incomplete) setStorageError("Some saved Work Memory could not be read safely. Editing it is paused so the original data is not overwritten.");
-      if (storedIdeas.incomplete) setStorageError("Some saved notes could not be read safely. Editing is paused so the original data is not overwritten.");
-      if (storedIdeas.data.length) setSelectedNoteDate(toDateInputValue(new Date(storedIdeas.data.slice().sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0].createdAt)));
       const plannerStored = window.localStorage.getItem("aiask-planner");
       if (plannerStored) {
         const parsedPlanner: unknown = JSON.parse(plannerStored);
@@ -413,11 +411,59 @@ function HomeContent() {
         }
       }
     } catch {
-      setStorageError("We couldn’t read your saved ideas from this browser.");
-    } finally {
+      setStorageError("We couldn’t read your To-do and Calendar data from this browser.");
+    }
+    if (workflowAccount.status === "loading") {
+      setStorageReady(false);
+      setIdeasOwnerId(undefined);
+      setStoredIdeas([]);
+      setWorkMemory([]);
+      setWorkMemoryIncomplete(false);
+      return () => { active = false; };
+    }
+
+    setStorageReady(false);
+    setStorageError("");
+    setIdeasIncomplete(false);
+    setStoredIdeas([]);
+    setIdeasOwnerId(undefined);
+    setSelectedIdea(null);
+    setIdeaAnalysis(null);
+    setIdeaAnalysisError(null);
+    setChatNoteId(null);
+
+    const storedWorkMemory = readWorkMemory({ getItem: key => window.localStorage.getItem(key === WORK_MEMORY_KEY ? workMemoryKeyForAccount(workflowOwnerId) : key) });
+    setWorkMemory(storedWorkMemory.data);
+    setWorkMemoryIncomplete(storedWorkMemory.incomplete);
+    if (storedWorkMemory.incomplete) setStorageError("Some saved Work Memory could not be read safely. Editing it is paused so the original data is not overwritten.");
+
+    if (workflowOwnerId) {
+      void loadCloudIdeas(workflowOwnerId).then(result => {
+        if (!active) return;
+        setStoredIdeas(result.notes);
+        setIdeasOwnerId(workflowOwnerId);
+        if (result.notes.length) setSelectedNoteDate(toDateInputValue(new Date(result.notes.slice().sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0].createdAt)));
+        setStorageError("");
+        setStorageReady(true);
+      }).catch(error => {
+        if (!active) return;
+        setStoredIdeas([]);
+        setIdeasOwnerId(workflowOwnerId);
+        setStorageError(error instanceof Error ? error.message : "Cloud Notes & Ideas could not be loaded.");
+        setStorageReady(true);
+      });
+    } else {
+      const localIdeas = inspectLocalIdeas({ getItem: key => key === IDEA_KEY ? window.localStorage.getItem(IDEA_KEY) : null });
+      setStoredIdeas(localIdeas.records);
+      setIdeasOwnerId(null);
+      setIdeasIncomplete(!localIdeas.storageAvailable || localIdeas.invalidCount > 0);
+      if (!localIdeas.storageAvailable) setStorageError("Notes in this browser could not be read. Editing is paused so the original data is not overwritten.");
+      else if (localIdeas.invalidCount > 0) setStorageError("Some saved notes could not be read safely. Editing is paused so the original data is not overwritten.");
+      if (localIdeas.records.length) setSelectedNoteDate(toDateInputValue(new Date(localIdeas.records.slice().sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0].createdAt)));
       setStorageReady(true);
     }
-  }, []);
+    return () => { active = false; };
+  }, [workflowAccount.status, workflowOwnerId, notesReloadKey]);
 
   useEffect(() => {
     if (!isSupabaseConfigured() || (view === "home" && !captureOpen)) { setAuthReady(true); return; }
@@ -478,19 +524,66 @@ function HomeContent() {
     };
   }, [openIdeaMenuId]);
 
-  function persistIdeas(nextIdeas: IdeaRecord[]) {
+  async function persistIdeas(nextIdeas: IdeaRecord[]) {
     if (ideasIncomplete) {
       setStorageError("Some saved notes could not be read safely. Editing is paused so the original data is not overwritten.");
       return false;
     }
+    if (ideasSaving) return false;
+    setIdeasSaving(true);
     try {
-      window.localStorage.setItem(IDEA_KEY, JSON.stringify(nextIdeas));
-      setIdeas(nextIdeas);
+      if (workflowOwnerId) {
+        const before = new Map(ideas.map(record => [record.id, record]));
+        const after = new Map(nextIdeas.map(record => [record.id, record]));
+        for (const record of nextIdeas) {
+          const previous = before.get(record.id);
+          if (!previous) await createCloudIdea(record, workflowOwnerId);
+          else if (JSON.stringify(previous) !== JSON.stringify(record)) await updateCloudIdea(record, workflowOwnerId, previous.updatedAt ?? previous.createdAt);
+        }
+        for (const record of ideas) {
+          if (!after.has(record.id)) await deleteCloudIdea(record.id, workflowOwnerId);
+        }
+        setStoredIdeas(nextIdeas);
+        setIdeasOwnerId(workflowOwnerId);
+      } else {
+        window.localStorage.setItem(IDEA_KEY, JSON.stringify(nextIdeas));
+        setStoredIdeas(nextIdeas);
+        setIdeasOwnerId(null);
+      }
       setStorageError("");
       return true;
-    } catch {
-      setStorageError("This idea couldn’t be saved. Please check your browser storage and try again.");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "This note could not be saved. Please check your connection and try again.";
+      setStorageError(message);
+      if (workflowOwnerId) {
+        try {
+          const current = await loadCloudIdeas(workflowOwnerId);
+          setStoredIdeas(current.notes);
+          setIdeasOwnerId(workflowOwnerId);
+        } catch {
+          setStoredIdeas([]);
+          setIdeasOwnerId(workflowOwnerId);
+        }
+      }
       return false;
+    } finally {
+      setIdeasSaving(false);
+    }
+  }
+
+  async function reloadCloudNotes() {
+    if (!workflowOwnerId) return;
+    setStorageReady(false);
+    try {
+      const result = await loadCloudIdeas(workflowOwnerId);
+      setStoredIdeas(result.notes);
+      setIdeasOwnerId(workflowOwnerId);
+      setStorageError("");
+    } catch (error) {
+      setStorageError(error instanceof Error ? error.message : "Cloud Notes & Ideas could not be loaded.");
+      throw error;
+    } finally {
+      setStorageReady(true);
     }
   }
 
@@ -500,7 +593,7 @@ function HomeContent() {
       return false;
     }
     try {
-      window.localStorage.setItem(WORK_MEMORY_KEY, JSON.stringify(nextItems));
+      window.localStorage.setItem(workMemoryKeyForAccount(workflowOwnerId), JSON.stringify(nextItems));
       setWorkMemory(nextItems);
       return true;
     } catch {
@@ -555,29 +648,29 @@ function HomeContent() {
     if (persistWorkMemory(next)) setWorkMemoryFeedback(null);
   }
 
-  function deleteIdea(item: IdeaRecord) {
-    if (!persistIdeas(ideas.filter(record => record.id !== item.id))) return;
+  async function deleteIdea(item: IdeaRecord) {
+    if (!await persistIdeas(ideas.filter(record => record.id !== item.id))) return;
     if (!workMemoryIncomplete && workMemory.some(memory => memory.memoId === item.id)) {
       persistWorkMemory(workMemory.filter(memory => memory.memoId !== item.id));
     }
     if (selectedIdea?.id === item.id) setSelectedIdea(null);
   }
 
-  function saveIdea(event: React.FormEvent<HTMLFormElement>) {
+  async function saveIdea(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!idea.trim() || !storageReady) return;
     const record: IdeaRecord = { id: crypto.randomUUID(), text: idea.trim(), createdAt: new Date().toISOString(), status: "Saved", type: ideaTypeDraft };
-    if (!persistIdeas([record, ...ideas])) return;
+    if (!await persistIdeas([record, ...ideas])) return;
     if (!editingIdeaId && view === "inbox") setSelectedNoteDate(toDateInputValue(new Date(record.createdAt)));
     setEditingIdeaId(null);
     setSaved(true);
   }
 
-  function captureFromHome(event: React.FormEvent<HTMLFormElement>, type: NoteType = "Idea") {
+  async function captureFromHome(event: React.FormEvent<HTMLFormElement>, type: NoteType = "Idea") {
     event.preventDefault();
     if (!homeIdea.trim() || !storageReady) return;
     const record: IdeaRecord = { id: crypto.randomUUID(), text: homeIdea.trim(), createdAt: new Date().toISOString(), status: "Saved", type };
-    if (persistIdeas([record, ...ideas])) {
+    if (await persistIdeas([record, ...ideas])) {
       if (view === "inbox") setSelectedNoteDate(toDateInputValue(new Date(record.createdAt)));
       if (view === "inbox") selectNoteForAIChat(record.id);
       setHomeIdea("");
@@ -683,7 +776,7 @@ function HomeContent() {
       const next = ideas.map(item => item.id === checkInIdea.id
         ? { ...item, status: checkInStatus, nextStep, progressUpdatedAt: now, updatedAt: now }
         : item);
-      if (!persistIdeas(next)) {
+      if (!await persistIdeas(next)) {
         setCheckInSaveError("Progress could not be saved. Your edits are still here; please try again after checking browser storage.");
         return;
       }
@@ -730,7 +823,7 @@ function HomeContent() {
     }
   }
 
-  function confirmNotesChatAction(action: NotesChatAction, scope: "selected-note" | "current-view" | "workspace-notes") {
+  async function confirmNotesChatAction(action: NotesChatAction, scope: "selected-note" | "current-view" | "workspace-notes") {
     if (action.action === "create_todo") {
       const title = action.title.trim();
       if (!title) return { ok: false, message: "The suggested task has no title." };
@@ -766,7 +859,7 @@ function HomeContent() {
       if (target.nextStep?.trim() === action.content.trim()) return { ok: true, message: "This follow-up is already saved to the note." };
       const now = new Date().toISOString();
       const next = ideas.map(item => item.id === target.id ? { ...item, nextStep: action.content!.trim(), updatedAt: now } : item);
-      return persistIdeas(next)
+      return await persistIdeas(next)
         ? { ok: true, message: "The follow-up was saved to the note." }
         : { ok: false, message: "The follow-up could not be saved. Check browser storage and try again." };
     }
@@ -777,7 +870,7 @@ function HomeContent() {
       if (ideas.some(item => item.type === "Quick Note" && item.text.trim() === action.content!.trim())) return { ok: true, message: "An identical summary is already saved as a Quick Note." };
       const now = new Date();
       const record: IdeaRecord = { id: crypto.randomUUID(), text: action.content.trim(), createdAt: now.toISOString(), status: "Saved", type: "Quick Note" };
-      if (!persistIdeas([record, ...ideas])) return { ok: false, message: "The summary could not be saved. Check browser storage and try again." };
+      if (!await persistIdeas([record, ...ideas])) return { ok: false, message: "The summary could not be saved. Check browser storage and try again." };
       if (view === "inbox") setSelectedNoteDate(toDateInputValue(now));
       return { ok: true, message: "The summary was saved as a new Quick Note. The source notes were left unchanged." };
     }
@@ -1009,18 +1102,18 @@ function HomeContent() {
 
   function closeCapture() { setCaptureOpen(false); setSaved(false); setIdea(""); setIdeaTypeDraft("Quick Note"); setEditingIdeaId(null); }
 
-  function saveEdit(event: React.FormEvent<HTMLFormElement>) {
+  async function saveEdit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!editingIdeaId || !idea.trim()) return;
     const next = ideas.map(item => item.id === editingIdeaId ? { ...item, text: idea.trim(), type: ideaTypeDraft, updatedAt: new Date().toISOString() } : item);
-    if (persistIdeas(next)) { setSelectedIdea(next.find(item => item.id === editingIdeaId) ?? null); closeCapture(); }
+    if (await persistIdeas(next)) { setSelectedIdea(next.find(item => item.id === editingIdeaId) ?? null); closeCapture(); }
   }
 
   function openEditor(item: IdeaRecord) { setIdea(item.text); setIdeaTypeDraft(noteType(item)); setEditingIdeaId(item.id); setSaved(false); setCaptureOpen(true); }
-  function changeIdeaType(item: IdeaRecord, type: NoteType) {
+  async function changeIdeaType(item: IdeaRecord, type: NoteType) {
     if (noteType(item) === type) return;
     const next = ideas.map(record => record.id === item.id ? { ...record, type } : record);
-    if (persistIdeas(next)) setSelectedIdea(next.find(record => record.id === item.id) ?? null);
+    if (await persistIdeas(next)) setSelectedIdea(next.find(record => record.id === item.id) ?? null);
   }
   function prepareTodoFromNote(item: IdeaRecord) {
     setTodoTitle(workflowTitleFromNote(item));
@@ -1125,7 +1218,7 @@ function HomeContent() {
     </aside>}
 
     {!hydrated || (isSupabaseConfigured() && !authReady) ? <div className="wrap auth-gate-loading" role="status">Checking your sign-in…</div> : <>
-    {isSupabaseConfigured() && view !== "documents" && (view !== "home" || captureOpen) && <div className="wrap local-data-notice" role="status"><b>Local demo data</b><span>Notes &amp; Ideas, To-do, and Calendar records remain in this browser and are not synced to your account. Letters &amp; Documents use your signed-in private Supabase library.</span></div>}
+    {view !== "documents" && <div className="wrap local-data-notice" role="status"><b>Data storage</b><span>{workflowOwnerId ? "Notes & Ideas save to your signed-in account. To-do and Calendar remain local to this browser. Browser notes stay separate until you review and confirm an import. Letters & Documents use your private Supabase library." : "This is demo mode. Notes & Ideas, To-do, and Calendar are stored only in this browser and are not synced to an account. Letters & Documents require sign-in."}</span></div>}
     {(view === "calendar" || view === "todos") && <TaskCreationBridge />}
 
     {view === "documents" ? <DocumentLibrary openCapture={searchParams.get("captureDocument") === "1"} openDocumentId={searchParams.get("documentId") ?? undefined} ownerId={workflowOwnerId} authState={workflowAccount.status} /> : view === "inbox" ? (
@@ -1133,6 +1226,9 @@ function HomeContent() {
         <button className="inbox-back" type="button" onClick={() => { setView("home"); setSelectedIdea(null); setOpenIdeaMenuId(null); }}><ArrowLeft size={15}/> Back to AIASK</button>
 
         <div className="notes-page-heading"><div><span className="section-kicker">CAPTURE EVERYTHING. DISCOVER WHAT MATTERS.</span><h1>Notes &amp; Ideas</h1><p>Save it first. Decide what it means when you are ready.</p></div><span className="idea-inbox-count">{ideas.length} {ideas.length === 1 ? "record" : "records"}</span></div>
+        <div className={`notes-storage-status${workflowOwnerId ? " cloud" : " demo"}`} role="status"><b>{workflowOwnerId ? "Cloud Notes & Ideas" : "Local demo Notes & Ideas"}</b><span>{workflowOwnerId ? "Saved to your signed-in account. Sign in on another device to access these notes." : "Saved only in this browser. These notes are not synced to an account."}</span></div>
+        {workflowOwnerId && storageReady && <NotesMigration userId={workflowOwnerId} onImported={reloadCloudNotes} />}
+        {storageError && storageReady && <div className="notes-load-error" role="alert"><span>{storageError}</span>{workflowOwnerId && <button type="button" onClick={() => setNotesReloadKey(value => value + 1)}>Retry</button>}</div>}
         {noteWorkflowNotice && <div className={`planner-sync-notice note-workflow-notice${noteWorkflowNotice.error ? " error" : ""}`} role={noteWorkflowNotice.error ? "alert" : "status"} aria-live="polite">{noteWorkflowNotice.error ? <X size={15}/> : <Check size={15}/>}<span>{noteWorkflowNotice.message}</span>{noteWorkflowNotice.undoTodoId && <button type="button" className="note-workflow-undo" onClick={undoNoteToDo}>Undo</button>}<button type="button" onClick={() => setNoteWorkflowNotice(null)} aria-label="Dismiss notification"><X size={14}/></button></div>}
 
         <form className="idea-quick-capture" onSubmit={event => captureFromHome(event, "Quick Note")}>
@@ -1144,7 +1240,7 @@ function HomeContent() {
           <textarea id="idea-inbox-capture" value={homeIdea} onChange={event => { setHomeIdea(event.target.value); setHomeIdeaSaved(false); }} placeholder="What's on your mind? Capture a note, thought, or idea…" rows={2}/>
           <div className="idea-quick-capture-footer">
             <span>Saved as a Quick Note. You can change its type later.</span>
-            <button className="button button-dark" type="submit" disabled={!homeIdea.trim() || !storageReady || ideasIncomplete}>Save note <ArrowUpRight size={15}/></button>
+            <button className="button button-dark" type="submit" disabled={!homeIdea.trim() || !storageReady || ideasIncomplete || ideasSaving}>{ideasSaving ? "Saving…" : "Save note"} <ArrowUpRight size={15}/></button>
           </div>
         </form>
         {homeIdeaSaved && <div className="idea-capture-confirm" role="status"><Check size={15}/> Note saved.</div>}
@@ -1199,7 +1295,7 @@ function HomeContent() {
                       <button type="button" role="menuitem" onClick={() => { selectNoteForAIChat(item.id); setOpenIdeaMenuId(null); }}>Ask AI Team</button>
                       <button type="button" role="menuitem" onClick={() => { setOpenIdeaMenuId(null); setSelectedIdea(item); void analyzeIdea(item); }}>Organize with AI</button>
                       <button type="button" role="menuitem" onClick={() => { setOpenIdeaMenuId(null); openEditor(item); }}>Edit note</button>
-                      <button type="button" role="menuitem" className="danger" disabled={ideasIncomplete} onClick={() => { setOpenIdeaMenuId(null); deleteIdea(item); }}>Delete note</button>
+                      <button type="button" role="menuitem" className="danger" disabled={ideasIncomplete || ideasSaving} onClick={() => { setOpenIdeaMenuId(null); void deleteIdea(item); }}>Delete note</button>
                     </div>}
                   </div>
                 </article>;
@@ -1281,7 +1377,7 @@ function HomeContent() {
           <label className="lp-capture-label" htmlFor="home-idea">What’s your idea?</label>
           <textarea id="home-idea" value={homeIdea} onChange={event => { setHomeIdea(event.target.value); setHomeIdeaSaved(false); }}
             placeholder="A problem you’d love to solve. Something you want to create. A possibility worth exploring…" rows={3} />
-          <div><small>Keep it in Notes &amp; Ideas. Explore when you’re ready.</small><button type="submit" disabled={!homeIdea.trim() || !storageReady || ideasIncomplete}>Save my idea <ArrowUpRight size={14} aria-hidden="true" /></button></div>
+          <div><small>Keep it in Notes &amp; Ideas. Explore when you’re ready.</small><button type="submit" disabled={!homeIdea.trim() || !storageReady || ideasIncomplete || ideasSaving}>{ideasSaving ? "Saving…" : "Save my idea"} <ArrowUpRight size={14} aria-hidden="true" /></button></div>
         </form>
         {storageError && !captureOpen && <p className="storage-error" role="alert">{storageError}</p>}
         {homeIdeaSaved && <div className="lp-capture-confirm" role="status"><Check size={14} />Saved to Notes &amp; Ideas <button type="button" onClick={() => { setView("inbox"); setSelectedIdea(null); }}>Open Notes &amp; Ideas <ArrowRight size={13} /></button></div>}
@@ -1306,7 +1402,7 @@ function HomeContent() {
           </div>
           <div className="idea-drawer-scroll">
             <div className="idea-drawer-meta"><span className="idea-status"><i/> {selectedIdea.status ?? "Saved"}</span><time>Created {formatDate(selectedIdea.createdAt)}</time></div>
-            <label className="note-type-control">Record type<select value={noteType(selectedIdea)} disabled={ideasIncomplete} onChange={event => changeIdeaType(selectedIdea, event.target.value as NoteType)}>{(["Quick Note", "Idea", "Reflection", "Action Item"] as NoteType[]).map(type => <option key={type} value={type}>{type}</option>)}</select></label>
+              <label className="note-type-control">Record type<select value={noteType(selectedIdea)} disabled={ideasIncomplete || ideasSaving} onChange={event => { void changeIdeaType(selectedIdea, event.target.value as NoteType); }}>{(["Quick Note", "Idea", "Reflection", "Action Item"] as NoteType[]).map(type => <option key={type} value={type}>{type}</option>)}</select></label>
             <div className="idea-drawer-original"><span>ORIGINAL NOTE</span><p>{selectedIdea.text}</p></div>
 
             <section className="work-memory-panel" aria-labelledby="work-memory-heading">
@@ -1360,8 +1456,8 @@ function HomeContent() {
             <div className="idea-actions idea-drawer-actions">
               <a className="button button-outline-light" href={`/partners?ideaId=${encodeURIComponent(selectedIdea.id)}`}><MessageCircleQuestion size={15}/> Ask AI Team</a>
               <button className="button button-outline-light" type="button" onClick={() => openCheckIn(selectedIdea.id)}><Sparkles size={15}/> Continue with AIASK</button>
-              <button className="button button-outline-light" type="button" disabled={ideasIncomplete} onClick={() => openEditor(selectedIdea)}><Pencil size={15}/> Edit note</button>
-              <button className="icon-button danger" type="button" aria-label="Delete note" disabled={ideasIncomplete} onClick={() => deleteIdea(selectedIdea)}><Trash2 size={16}/> Delete</button>
+              <button className="button button-outline-light" type="button" disabled={ideasIncomplete || ideasSaving} onClick={() => openEditor(selectedIdea)}><Pencil size={15}/> Edit note</button>
+              <button className="icon-button danger" type="button" aria-label="Delete note" disabled={ideasIncomplete || ideasSaving} onClick={() => { void deleteIdea(selectedIdea); }}><Trash2 size={16}/> Delete</button>
             </div>
           </div>
         </aside>

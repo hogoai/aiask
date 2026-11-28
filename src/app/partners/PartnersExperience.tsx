@@ -12,6 +12,7 @@ import { isPartnerResponse, type ConversationMessage } from "../../lib/ai/conver
 import { PARTNER_ROLE_ID, validateAIASKOutput, type PartnerResponse, type PartnerRole } from "../../lib/ai/contracts";
 import { AI_ROLE_REGISTRY } from "../../lib/ai/roles";
 import { IDEA_KEY, PLANNER_KEY, readWorkspaceRecords, type IdeaRecord, type PlannerEvent, type PlannerTodo } from "../../lib/workspace/browser-records";
+import { loadCloudIdeas } from "../../lib/workspace/notes-client";
 import { defaultLocale } from "../../i18n/config";
 import "./partners.css";
 
@@ -55,6 +56,7 @@ function getPartner(id: PartnerId | null) { return partners.find(partner => part
 
 export default function PartnersExperience({ initialConversationId, initialPartnerId, initialIdeaId, initialDocumentContext = false, initialDocumentContextId }: { initialConversationId?: string; initialPartnerId?: string; initialIdeaId?: string; initialDocumentContext?: boolean; initialDocumentContextId?: string }) {
   const workflowAccount = useWorkspaceAccount();
+  const partnerOwnerId = workflowAccount.status === "ready" ? workflowAccount.userId : null;
   const [savedIdeas, setSavedIdeas] = useState<SavedIdea[]>([]);
   const [relatedTodos, setRelatedTodos] = useState<PlannerTodo[]>([]);
   const [relatedEvents, setRelatedEvents] = useState<PlannerEvent[]>([]);
@@ -62,6 +64,7 @@ export default function PartnersExperience({ initialConversationId, initialPartn
   const [sessionsRefreshKey, setSessionsRefreshKey] = useState(0);
   const [sessionsLoading, setSessionsLoading] = useState(false);
   const [sessionsError, setSessionsError] = useState("");
+  const [notesLoadError, setNotesLoadError] = useState("");
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("team");
   const [ideaText, setIdeaText] = useState("");
   const [selectedIdeaId, setSelectedIdeaId] = useState("");
@@ -123,15 +126,35 @@ export default function PartnersExperience({ initialConversationId, initialPartn
   }, [clearFollowUp]);
 
   useEffect(() => {
+    let active = true;
+    if (workflowAccount.status === "loading") {
+      setStorageReady(false);
+      setSavedIdeas([]);
+      setSelectedIdeaId("");
+      setIdeaText("");
+      return () => { active = false; };
+    }
+    setStorageReady(false);
+    setSavedIdeas([]);
+    setSelectedIdeaId("");
+    setIdeaText("");
+    setNotesLoadError("");
+    setSelectedDocumentContext(null);
+    clearLiveResponse();
+    setConversationIdsByPartner({});
+    setConversationFocusByPartner({});
+    void (async () => {
     try {
-      const documentContextKey = initialDocumentContext ? initialDocumentContextId ?? "legacy-document-context" : "";
+      const documentContextKey = initialDocumentContext ? `${partnerOwnerId ?? "signed-out"}:${initialDocumentContextId ?? "legacy-document-context"}` : "";
       if (!documentContextKey) processedDocumentContext.current = "";
       if (documentContextKey && processedDocumentContext.current === documentContextKey) return;
 
-      const records = readWorkspaceRecords({ getItem: key => key === IDEA_KEY || key === PLANNER_KEY ? window.localStorage.getItem(key) : null });
-      setSavedIdeas(records.ideas.data);
-      setRelatedTodos(records.planner.data.todos);
-      setRelatedEvents(records.planner.data.events);
+      const localRecords = readWorkspaceRecords({ getItem: key => key === PLANNER_KEY || (!partnerOwnerId && key === IDEA_KEY) ? window.localStorage.getItem(key) : null });
+      const savedNotes = partnerOwnerId ? (await loadCloudIdeas(partnerOwnerId)).notes : localRecords.ideas.data;
+      if (!active) return;
+      setSavedIdeas(savedNotes);
+      setRelatedTodos(localRecords.planner.data.todos);
+      setRelatedEvents(localRecords.planner.data.events);
       let selectedDocument: { id: string; title: string; classification: string; perspective: string; questions: string[]; risks: string[]; nextStep: string; uncertainty: string[] } | null = null;
       if (initialDocumentContext) {
         const rawContext = window.localStorage.getItem("aiask-document-team-context");
@@ -140,7 +163,7 @@ export default function PartnersExperience({ initialConversationId, initialPartn
         try { parsed = rawContext ? JSON.parse(rawContext) : null; } catch { /* Invalid handoff data is discarded below. */ }
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
           const value = parsed as Record<string, unknown>;
-          if (typeof value.id === "string" && (!initialDocumentContextId || value.id === initialDocumentContextId) && typeof value.title === "string" && typeof value.classification === "string" && typeof value.perspective === "string") {
+          if (partnerOwnerId && value.ownerId === partnerOwnerId && typeof value.id === "string" && (!initialDocumentContextId || value.id === initialDocumentContextId) && typeof value.title === "string" && typeof value.classification === "string" && typeof value.perspective === "string") {
             selectedDocument = {
               id: value.id,
               title: value.title.slice(0, 180),
@@ -177,13 +200,17 @@ export default function PartnersExperience({ initialConversationId, initialPartn
         }
         return;
       }
-      const selected = initialIdeaId ? records.ideas.data.find(item => item.id === initialIdeaId) : records.ideas.data[0];
+      const selected = initialIdeaId ? savedNotes.find(item => item.id === initialIdeaId) : savedNotes[0];
       setSelectedDocumentContext(null);
       if (selected) { setIdeaText(selected.text); setSelectedIdeaId(selected.id); }
-      else if (initialIdeaId) setLiveError("That saved note is not available in this browser. Choose another note or write a different thought.");
-    } catch {
+      else if (initialIdeaId) setLiveError(partnerOwnerId ? "That saved note is not available in this account. Open Notes & Ideas and choose another note." : "That saved note is not available in this browser. Choose another note or write a different thought.");
+    } catch (error) {
+      if (active && partnerOwnerId) {
+        setSavedIdeas([]);
+        setNotesLoadError(error instanceof Error ? error.message : "Cloud Notes & Ideas could not be loaded.");
+      }
       if (initialDocumentContext) {
-        processedDocumentContext.current = initialDocumentContextId ?? "legacy-document-context";
+        processedDocumentContext.current = `${partnerOwnerId ?? "signed-out"}:${initialDocumentContextId ?? "legacy-document-context"}`;
         clearLiveResponse();
         setConversationIdsByPartner({});
         setConversationFocusByPartner({});
@@ -194,9 +221,11 @@ export default function PartnersExperience({ initialConversationId, initialPartn
       }
       // The input remains available even if this browser cannot read Notes & Ideas.
     } finally {
-      setStorageReady(true);
+      if (active) setStorageReady(true);
     }
-  }, [initialIdeaId, initialDocumentContext, initialDocumentContextId, clearLiveResponse]);
+    })();
+    return () => { active = false; };
+  }, [workflowAccount.status, partnerOwnerId, initialIdeaId, initialDocumentContext, initialDocumentContextId, clearLiveResponse]);
 
   useEffect(() => () => {
     liveRequest.current?.abort();
@@ -688,6 +717,8 @@ export default function PartnersExperience({ initialConversationId, initialPartn
         </div>
         <div className="workspace-role-count"><Sparkles size={15} /><span>6 existing AI partners</span></div>
       </header>
+      <p className="partners-storage-note" role="status">{partnerOwnerId ? "Saved Notes & Ideas are loaded from your signed-in account. To-do and Calendar links remain local to this browser. A selected focus is sent to an AI partner only when you request a response." : "Demo mode: saved Notes & Ideas, To-do, and Calendar remain in this browser. A custom focus is sent to an AI partner only when you request a response."}</p>
+      {notesLoadError && <p className="partners-storage-error" role="alert">{notesLoadError} <Link href="/?view=inbox">Open Notes &amp; Ideas</Link> to retry.</p>}
 
       <div className="partners-workspace-grid">
         <aside className="partners-context-rail" aria-label="Workspace context">
