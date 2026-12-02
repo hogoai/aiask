@@ -109,7 +109,9 @@ export default function WorkspacePage() {
   useEffect(() => {
     let active = true;
     const readLocal = () => readWorkspaceRecords({
-      getItem: key => key === PLANNER_KEY || (!ownerId && key === IDEA_KEY) ? window.localStorage.getItem(key) : null,
+      getItem: key => key === PLANNER_KEY || (account.status === "ready" && !ownerId && key === IDEA_KEY)
+        ? window.localStorage.getItem(key)
+        : null,
     });
     const refresh = async () => {
       if (account.status === "loading") {
@@ -120,9 +122,9 @@ export default function WorkspacePage() {
       }
       const local = readLocal();
       if (!ownerId) {
-        setRecords(local);
+        setRecords(account.status === "unavailable" ? { ...local, ideas: { data: emptyIdeas, incomplete: true } } : local);
         setRecordsOwnerId(null);
-        setNotesLoadError("");
+        setNotesLoadError(account.status === "unavailable" ? "Your sign-in could not be verified. Sign in again to open cloud notes." : "");
         return;
       }
       setRecords(null);
@@ -413,7 +415,7 @@ export default function WorkspacePage() {
     </aside>
 
     <div className="workspace-main">
-      <div className="workspace-local-data-note" role="note"><b>Data &amp; privacy</b><span>{ownerId ? "Notes & Ideas and AI conversations use your signed-in account. To-do and Calendar remain in this browser. Browser notes stay separate until you review and confirm an import. Letters & Documents use your private Supabase library." : "This is demo mode. Notes & Ideas, To-do, and Calendar remain in this browser and are not synced to an account. Letters & Documents and AI conversations require sign-in."}</span></div>
+      <div className="workspace-local-data-note" role="note"><b>Data &amp; privacy</b><span>{account.status === "unavailable" ? "Sign in to access cloud notes, documents, and conversations. To-do and Calendar remain in this browser." : ownerId ? "Notes & Ideas and AI conversations use your signed-in account. To-do and Calendar remain in this browser. Browser notes stay separate until you review and confirm an import. Letters & Documents use your private Supabase library." : "This is demo mode. Notes & Ideas, To-do, and Calendar remain in this browser and are not synced to an account. Letters & Documents and AI conversations require sign-in."}</span></div>
       <SiteNavigation active="workspace" />
 
       <div className="workspace-content">
@@ -422,8 +424,10 @@ export default function WorkspacePage() {
 
 
         {error && <p className="workspace-error" role="alert">{error}</p>}
-        {notesLoadError && <p className="workspace-error" role="alert">{notesLoadError} <button type="button" onClick={() => setNotesRetryKey(value => value + 1)}>Retry Notes &amp; Ideas</button></p>}
-        {!ready ? <div className="workspace-loading"><span className="workspace-loading-dot" /> Gathering your thoughts and plans…</div> : <>
+        {notesLoadError && <p className="workspace-error" role="alert">{notesLoadError} {account.status === "unavailable"
+          ? <Link href="/login?next=%2Fworkspace">Sign in</Link>
+          : <button type="button" onClick={() => setNotesRetryKey(value => value + 1)}>Retry Notes &amp; Ideas</button>}</p>}
+        {!ready ? <div className="workspace-loading"><span className="workspace-loading-dot" /> Gathering your thoughts and plans…</div> : notesLoadError && tab === "Ideas" ? null : <>
           {tab === "Overview" && <>
       {records && <DailyBriefing records={records} />}
       <section className="workspace-panel document-summary-card" aria-labelledby="workspace-documents-title">

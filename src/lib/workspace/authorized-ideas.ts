@@ -15,7 +15,7 @@ export type AuthorizedWorkspaceIdea = {
 };
 
 export async function getAuthorizedWorkspaceIdeas() {
-  const { supabase, workspace, userId } = await getCurrentPersonalWorkspace();
+  const { supabase, workspace, userId, userEmail } = await getCurrentPersonalWorkspace();
   const countResult = await supabase.from("ideas")
     .select("id", { count: "exact", head: true })
     .eq("workspace_id", workspace.id);
@@ -26,6 +26,7 @@ export async function getAuthorizedWorkspaceIdeas() {
   if (countResult.count > MAX_AUTHORIZED_WORKSPACE_IDEAS) {
     return {
       userId,
+      userEmail,
       workspace: { id: workspace.id, name: workspace.name },
       notes: [] as AuthorizedWorkspaceIdea[],
       totalCount: countResult.count,
@@ -73,6 +74,7 @@ export async function getAuthorizedWorkspaceIdeas() {
 
   return {
     userId,
+    userEmail,
     workspace: { id: workspace.id, name: workspace.name },
     notes,
     totalCount: notes.length,

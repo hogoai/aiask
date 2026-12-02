@@ -3,16 +3,20 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ChangeEvent, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { createPortal } from "react-dom";
-import { ArrowLeft, ArrowRight, CalendarDays, Camera, Check, FileText, ImagePlus, LoaderCircle, Search, Sparkles, Trash2, UploadCloud, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, CalendarDays, Camera, Check, Download, FileText, ImagePlus, LoaderCircle, Search, Sparkles, Trash2, UploadCloud, X } from "lucide-react";
 import { createClient } from "../../lib/supabase/client";
 import { isSupabaseConfigured } from "../../lib/supabase/config";
 import { listPrivateDocuments } from "../../lib/documents/client";
 import { extractDocumentText } from "../../lib/documents/extract";
+import OfficeDocumentPreview from "./OfficeDocumentPreview";
 import {
   DOCUMENT_BUCKET,
   DOCUMENT_CLASSIFICATIONS,
   DOCUMENT_MIME_TYPES,
   MAX_DOCUMENT_BYTES,
+  isLegacyWordDocument,
+  isOfficeDocumentMimeType,
+  supportsDocumentTextExtraction,
   type DocumentClassification,
   type DocumentMimeType,
   type DocumentRecord,
@@ -21,6 +25,22 @@ import type { PartnerResponse } from "../../lib/ai/contracts";
 import "./documents.css";
 
 const allowedTypes = new Set<string>(DOCUMENT_MIME_TYPES);
+const officeMimeTypesByExtension: Record<string, DocumentMimeType> = {
+  doc: "application/msword",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  xls: "application/vnd.ms-excel",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+};
+const fileExtensionsByMimeType: Record<DocumentMimeType, string> = {
+  "application/pdf": "pdf",
+  "image/jpeg": "jpg",
+  "image/png": "png",
+  "image/webp": "webp",
+  "application/msword": "doc",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+  "application/vnd.ms-excel": "xls",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
+};
 const subscribeToClientMount = () => () => {};
 const getClientMountSnapshot = () => true;
 const getServerMountSnapshot = () => false;
@@ -31,15 +51,68 @@ function readableSize(bytes: number | null) {
 }
 
 function fileExtension(type: DocumentMimeType) {
-  return type === "application/pdf" ? "pdf" : type === "image/jpeg" ? "jpg" : type === "image/png" ? "png" : "webp";
+  return fileExtensionsByMimeType[type];
 }
 
-async function hasValidSignature(file: File) {
+function documentMimeType(file: File): DocumentMimeType | null {
+  const extension = file.name.toLowerCase().split(".").pop() ?? "";
+  const officeMimeType = officeMimeTypesByExtension[extension];
+  if (officeMimeType) {
+    const zipOfficeFile = extension === "docx" || extension === "xlsx";
+    const acceptedBrowserTypes = ["", officeMimeType, "application/octet-stream", ...(zipOfficeFile ? ["application/zip"] : [])];
+    return acceptedBrowserTypes.includes(file.type) ? officeMimeType : null;
+  }
+  return allowedTypes.has(file.type) ? file.type as DocumentMimeType : null;
+}
+
+async function zipContainsEntry(file: File, expectedEntry: string) {
+  const tailOffset = Math.max(0, file.size - 65_557);
+  const tail = new Uint8Array(await file.slice(tailOffset).arrayBuffer());
+  const tailView = new DataView(tail.buffer, tail.byteOffset, tail.byteLength);
+  let endOffset = -1;
+
+  for (let offset = tail.length - 22; offset >= 0; offset -= 1) {
+    if (tailView.getUint32(offset, true) !== 0x06054b50) continue;
+    if (offset + 22 + tailView.getUint16(offset + 20, true) === tail.length) {
+      endOffset = offset;
+      break;
+    }
+  }
+  if (endOffset < 0 || tailView.getUint16(endOffset + 4, true) !== 0 || tailView.getUint16(endOffset + 6, true) !== 0) return false;
+
+  const entryCount = tailView.getUint16(endOffset + 10, true);
+  const directorySize = tailView.getUint32(endOffset + 12, true);
+  const directoryOffset = tailView.getUint32(endOffset + 16, true);
+  if (!entryCount || directoryOffset + directorySize > file.size) return false;
+
+  const directory = new Uint8Array(await file.slice(directoryOffset, directoryOffset + directorySize).arrayBuffer());
+  const directoryView = new DataView(directory.buffer, directory.byteOffset, directory.byteLength);
+  let offset = 0;
+  for (let entry = 0; entry < entryCount; entry += 1) {
+    if (offset + 46 > directory.length || directoryView.getUint32(offset, true) !== 0x02014b50) return false;
+    const nameLength = directoryView.getUint16(offset + 28, true);
+    const extraLength = directoryView.getUint16(offset + 30, true);
+    const commentLength = directoryView.getUint16(offset + 32, true);
+    const nameStart = offset + 46;
+    const nameEnd = nameStart + nameLength;
+    if (nameEnd > directory.length) return false;
+    if (new TextDecoder().decode(directory.subarray(nameStart, nameEnd)) === expectedEntry) return true;
+    offset = nameEnd + extraLength + commentLength;
+  }
+  return false;
+}
+
+async function hasValidSignature(file: File, mimeType: DocumentMimeType) {
   const bytes = new Uint8Array(await file.slice(0, 12).arrayBuffer());
-  if (file.type === "application/pdf") return new TextDecoder().decode(bytes.slice(0, 5)) === "%PDF-";
-  if (file.type === "image/jpeg") return bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
-  if (file.type === "image/png") return [137, 80, 78, 71, 13, 10, 26, 10].every((value, index) => bytes[index] === value);
-  if (file.type === "image/webp") return new TextDecoder().decode(bytes.slice(0, 4)) === "RIFF" && new TextDecoder().decode(bytes.slice(8, 12)) === "WEBP";
+  if (mimeType === "application/pdf") return new TextDecoder().decode(bytes.slice(0, 5)) === "%PDF-";
+  if (mimeType === "image/jpeg") return bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  if (mimeType === "image/png") return [137, 80, 78, 71, 13, 10, 26, 10].every((value, index) => bytes[index] === value);
+  if (mimeType === "image/webp") return new TextDecoder().decode(bytes.slice(0, 4)) === "RIFF" && new TextDecoder().decode(bytes.slice(8, 12)) === "WEBP";
+  if (mimeType === "application/msword" || mimeType === "application/vnd.ms-excel") {
+    return [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1].every((value, index) => bytes[index] === value);
+  }
+  if (mimeType === "application/vnd.openxmlformats-officedocument.wordprocessingml.document") return bytes[0] === 0x50 && bytes[1] === 0x4b && await zipContainsEntry(file, "word/document.xml");
+  if (mimeType === "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet") return bytes[0] === 0x50 && bytes[1] === 0x4b && await zipContainsEntry(file, "xl/workbook.xml");
   return false;
 }
 
@@ -72,6 +145,11 @@ function suggestionKey(documentId: string, value: string) {
   return `${documentId}:${(hash >>> 0).toString(36)}`;
 }
 
+function PrivateDocumentImage({ src, alt }: { src: string; alt: string }) {
+  // eslint-disable-next-line @next/next/no-img-element -- Signed private URLs stay in this browser and bypass Next's image optimizer.
+  return <img src={src} alt={alt} />;
+}
+
 export default function DocumentLibrary({
   openCapture = false,
   openDocumentId,
@@ -88,10 +166,10 @@ export default function DocumentLibrary({
   const fileInput = useRef<HTMLInputElement>(null);
   const cameraInput = useRef<HTMLInputElement>(null);
   const supabaseConfigured = isSupabaseConfigured();
-  const [accountReady, setAccountReady] = useState(!supabaseConfigured);
+  const [accountReady, setAccountReady] = useState(!supabaseConfigured || (!ownerId && authState !== "loading"));
   const [userId, setUserId] = useState<string | null>(null);
   const [documents, setDocuments] = useState<DocumentRecord[]>([]);
-  const [loading, setLoading] = useState(supabaseConfigured);
+  const [loading, setLoading] = useState(supabaseConfigured && (Boolean(ownerId) || authState === "loading"));
   const [captureOpen, setCaptureOpen] = useState(openCapture);
   const [classification, setClassification] = useState<DocumentClassification | "">("");
   const [title, setTitle] = useState("");
@@ -102,7 +180,14 @@ export default function DocumentLibrary({
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [query, setQuery] = useState("");
-  const [preview, setPreview] = useState<{ document: DocumentRecord; url?: string } | null>(null);
+  const [preview, setPreview] = useState<{
+    document: DocumentRecord;
+    url?: string;
+    file?: File;
+    loading?: boolean;
+    renderFailed?: boolean;
+    failureMessage?: string;
+  } | null>(null);
   const [extracted, setExtracted] = useState<Record<string, { text: string; method: string }>>({});
   const [extractionStatus, setExtractionStatus] = useState<{ id: string; message: string } | null>(null);
   const [explanations, setExplanations] = useState<Record<string, PartnerResponse>>({});
@@ -117,56 +202,92 @@ export default function DocumentLibrary({
     }
   });
   const [explainBusyId, setExplainBusyId] = useState<string | null>(null);
-  const previousOwnerId = useRef<string | null | undefined>(undefined);
   const automaticPreviewId = useRef<string | null>(null);
+  const previewRequestId = useRef(0);
+  const previewObjectUrl = useRef<string | null>(null);
+
+  const clearPreviewObjectUrl = useCallback(() => {
+    if (previewObjectUrl.current) URL.revokeObjectURL(previewObjectUrl.current);
+    previewObjectUrl.current = null;
+  }, []);
+
+  const closePreview = useCallback(() => {
+    previewRequestId.current += 1;
+    clearPreviewObjectUrl();
+    setPreview(null);
+  }, [clearPreviewObjectUrl]);
+
+  useEffect(() => () => {
+    previewRequestId.current += 1;
+    clearPreviewObjectUrl();
+  }, [clearPreviewObjectUrl]);
 
   const openPreview = useCallback(async (document: DocumentRecord) => {
+    const requestId = ++previewRequestId.current;
+    clearPreviewObjectUrl();
     setError("");
     if (!document.storage_path) { setPreview({ document }); return; }
+
+    if (isOfficeDocumentMimeType(document.mime_type)) {
+      setPreview({ document, loading: true });
+      const storage = createClient().storage.from(DOCUMENT_BUCKET);
+      if (isLegacyWordDocument(document.mime_type, document.file_name)) {
+        try {
+          const { data, error: urlError } = await storage.createSignedUrl(
+            document.storage_path,
+            300,
+            { download: document.file_name ?? true },
+          );
+          if (requestId === previewRequestId.current) {
+            setPreview({ document, url: data?.signedUrl, renderFailed: true, failureMessage: "请另存为 .docx 或 PDF 以便在线预览" });
+          }
+          if (urlError) throw urlError;
+        } catch (previewError) {
+          if (requestId === previewRequestId.current) {
+            setPreview({ document, renderFailed: true, failureMessage: `请另存为 .docx 或 PDF 以便在线预览。${errorMessage(previewError, "")}` });
+          }
+        }
+        return;
+      }
+
+      try {
+        const { data, error: downloadError } = await storage.download(document.storage_path);
+        if (requestId !== previewRequestId.current) return;
+        if (downloadError || !data) throw downloadError ?? new Error("The private Office file could not be opened.");
+        const url = URL.createObjectURL(data);
+        previewObjectUrl.current = url;
+        const mimeType = document.mime_type;
+        if (!mimeType) throw new Error("This file has no recognized Office format.");
+        const file = new File([data], safeFileName(document.file_name ?? document.title), { type: mimeType });
+        if (!(await hasValidSignature(file, mimeType))) throw new Error("The stored file no longer matches its declared type.");
+        if (requestId !== previewRequestId.current) return;
+        setPreview({ document, file, url });
+      } catch (previewError) {
+        if (requestId !== previewRequestId.current) return;
+        let url = previewObjectUrl.current ?? undefined;
+        if (!url) {
+          const { data } = await storage.createSignedUrl(document.storage_path, 300, { download: document.file_name ?? true }).catch(() => ({ data: null }));
+          url = data?.signedUrl;
+        }
+        if (requestId === previewRequestId.current) {
+          setPreview({ document, url, renderFailed: true, failureMessage: errorMessage(previewError, "The Office preview could not be loaded.") });
+        }
+      }
+      return;
+    }
+
     try {
       const { data, error: urlError } = await createClient().storage.from(DOCUMENT_BUCKET).createSignedUrl(document.storage_path, 300);
       if (urlError || !data?.signedUrl) throw urlError ?? new Error("A private preview link could not be created.");
-      setPreview({ document, url: data.signedUrl });
+      if (requestId === previewRequestId.current) setPreview({ document, url: data.signedUrl });
     } catch (previewError) {
-      setError(errorMessage(previewError, "This document could not be previewed."));
+      if (requestId === previewRequestId.current) setError(errorMessage(previewError, "This document could not be previewed."));
     }
-  }, []);
-
-  useEffect(() => {
-    if (openCapture) setCaptureOpen(true);
-  }, [openCapture]);
+  }, [clearPreviewObjectUrl]);
 
   useEffect(() => {
     let active = true;
-    const previousId = previousOwnerId.current;
-    previousOwnerId.current = ownerId;
-    if (previousId && previousId !== ownerId) {
-      automaticPreviewId.current = null;
-      setDocuments([]);
-      setPreview(null);
-      setExtracted({});
-      setExplanations({});
-      setCaptureOpen(false);
-      setClassification("");
-      setTitle("");
-      setNoteText("");
-      setFile(null);
-      setError("");
-      if (fileInput.current) fileInput.current.value = "";
-      if (cameraInput.current) cameraInput.current.value = "";
-    }
-    if (!supabaseConfigured) return;
-    if (!ownerId) {
-      setUserId(null);
-      setDocuments([]);
-      setAccountReady(authState !== "loading");
-      setLoading(authState === "loading");
-      if (authState !== "loading") setError("");
-      return () => { active = false; };
-    }
-
-    setAccountReady(false);
-    setLoading(true);
+    if (!supabaseConfigured || !ownerId) return () => { active = false; };
     void (async () => {
       try {
         const data = await listPrivateDocuments(ownerId);
@@ -188,7 +309,7 @@ export default function DocumentLibrary({
     return () => {
       active = false;
     };
-  }, [ownerId, authState, supabaseConfigured]);
+  }, [ownerId, authState, supabaseConfigured, clearPreviewObjectUrl]);
 
   useEffect(() => {
     if (!openDocumentId || loading || !userId || userId !== ownerId) return;
@@ -208,20 +329,21 @@ export default function DocumentLibrary({
     event.preventDefault();
     setError("");
     setNotice("");
+    const mimeType = file ? documentMimeType(file) : null;
     if (!classification) { setError("Choose a classification before saving."); return; }
     if (!file && (classification !== "Note & Idea" || !noteText.trim())) {
-      setError("Add a photo or PDF. Text-only captures can be saved as Note & Idea.");
+      setError("Add a photo, PDF, Excel or Word file. Text-only captures can be saved as Note & Idea.");
       return;
     }
     if (!userId || userId !== ownerId || !isSupabaseConfigured()) { setError("Sign in and connect Supabase to save private documents."); return; }
-    if (file && (!allowedTypes.has(file.type) || file.size < 1 || file.size > MAX_DOCUMENT_BYTES)) {
-      setError("Choose a PDF or JPEG, PNG, or WebP image smaller than 10 MB.");
+    if (file && (!mimeType || file.size < 1 || file.size > MAX_DOCUMENT_BYTES)) {
+      setError("Choose a PDF, JPEG, PNG, WebP, Excel (.xls or .xlsx), or Word (.doc or .docx) file up to 10 MB.");
       return;
     }
-    if (file) {
+    if (file && mimeType) {
       try {
-        if (!(await hasValidSignature(file))) {
-          setError("The selected file does not match its file type. Choose a valid PDF or image.");
+        if (!(await hasValidSignature(file, mimeType))) {
+          setError("The selected file does not match its file type. Choose a valid PDF, image, Excel, or Word file.");
           return;
         }
       } catch {
@@ -237,12 +359,12 @@ export default function DocumentLibrary({
     const originalName = file ? safeFileName(file.name) : null;
     const displayTitle = (title.trim() || (originalName ? originalName.replace(/\.[^.]+$/, "") : noteText.trim().split(/\r?\n/).find(line => line.trim())) || "Untitled Note")
       .replace(/[\u0000-\u001f]/g, " ").trim().slice(0, 180);
-    const storagePath = file ? `${userId}/${id}.${fileExtension(file.type as DocumentMimeType)}` : null;
+    const storagePath = file && mimeType ? `${userId}/${id}.${fileExtension(mimeType)}` : null;
     let uploaded = false;
     try {
-      if (file && storagePath) {
+      if (file && mimeType && storagePath) {
         const { error: uploadError } = await client.storage.from(DOCUMENT_BUCKET).upload(storagePath, file, {
-          contentType: file.type,
+          contentType: mimeType,
           cacheControl: "3600",
           upsert: false,
         });
@@ -256,7 +378,7 @@ export default function DocumentLibrary({
         classification,
         note_text: noteText.trim() || null,
         file_name: originalName,
-        mime_type: file?.type ?? null,
+        mime_type: mimeType,
         byte_size: file?.size ?? null,
         storage_path: storagePath,
       };
@@ -288,7 +410,12 @@ export default function DocumentLibrary({
     event.currentTarget.value = "";
     setFile(selected);
     if (selected && !title.trim()) setTitle(selected.name.replace(/\.[^.]+$/, "").slice(0, 180));
-    setError("");
+    const mimeType = selected ? documentMimeType(selected) : null;
+    setError(selected && !mimeType
+      ? "Choose a PDF, image, Excel (.xls or .xlsx), or Word (.doc or .docx) file."
+      : selected && (selected.size < 1 || selected.size > MAX_DOCUMENT_BYTES)
+        ? "Choose a file larger than 0 bytes and no larger than 10 MB."
+        : "");
   }
 
   async function deleteDocument(document: DocumentRecord) {
@@ -312,13 +439,17 @@ export default function DocumentLibrary({
 
   async function getExtractedText(document: DocumentRecord) {
     if (extracted[document.id]) return extracted[document.id];
+    if (isLegacyWordDocument(document.mime_type, document.file_name)) {
+      throw new Error("This legacy .doc file can’t be read here. Save it as .docx or PDF, then try again.");
+    }
+    if (!supportsDocumentTextExtraction(document.mime_type, document.file_name)) throw new Error("Text extraction is not available for this file type.");
     if (!document.storage_path || !document.mime_type) throw new Error("This note has no attached file to scan.");
     setExtractionStatus({ id: document.id, message: "Opening the private file…" });
     const { data, error: downloadError } = await createClient().storage.from(DOCUMENT_BUCKET).download(document.storage_path);
     if (downloadError || !data) throw downloadError ?? new Error("The private file could not be opened.");
     if (data.size < 1 || data.size > MAX_DOCUMENT_BYTES) throw new Error("This file is outside the supported size limit.");
     const localFile = new File([data], document.file_name ?? document.title, { type: document.mime_type });
-    if (!(await hasValidSignature(localFile))) throw new Error("The stored file no longer matches its declared type.");
+    if (!(await hasValidSignature(localFile, document.mime_type))) throw new Error("The stored file no longer matches its declared type.");
     const result = await extractDocumentText(localFile, message => setExtractionStatus({ id: document.id, message }));
     setExtracted(previous => ({ ...previous, [document.id]: result }));
     setExtractionStatus(null);
@@ -405,6 +536,12 @@ export default function DocumentLibrary({
 
   const currentDocuments = userId === ownerId ? documents : [];
   const currentPreview = userId === ownerId ? preview : null;
+
+  const handleOfficePreviewFailure = useCallback((documentId: string, message: string) => {
+    setPreview(current => current?.document.id === documentId
+      ? { ...current, file: undefined, loading: false, renderFailed: true, failureMessage: message }
+      : current);
+  }, []);
   const visibleDocuments = currentDocuments.filter(document => `${document.title} ${document.classification} ${document.file_name ?? ""}`.toLowerCase().includes(query.trim().toLowerCase()));
 
   return <main className="documents-page wrap" translate="no">
@@ -424,10 +561,12 @@ export default function DocumentLibrary({
         <label className="documents-search"><Search size={15}/><span className="sr-only">Search documents</span><input value={query} onChange={event => setQuery(event.target.value)} placeholder="Search your library" /></label>
       </div>
       {loading ? <p className="documents-empty" role="status">Loading your private library…</p>
-        : visibleDocuments.length === 0 ? <div className="documents-empty"><span className="documents-empty-icon"><FileText size={21}/></span><h3>{currentDocuments.length ? "No documents match this search." : "Your private library is ready."}</h3><p>{currentDocuments.length ? "Try another search." : "Capture a letter, photo, PDF, or Note & Idea to get started."}</p>{userId === ownerId && userId && <button type="button" className="button button-outline-light" onClick={() => setCaptureOpen(true)}>Start a Quick Capture <ArrowRight size={14}/></button>}</div>
+        : visibleDocuments.length === 0 ? <div className="documents-empty"><span className="documents-empty-icon"><FileText size={21}/></span><h3>{currentDocuments.length ? "No documents match this search." : "Your private library is ready."}</h3><p>{currentDocuments.length ? "Try another search." : "Capture a letter, photo, Excel or Word file, or Note & Idea to get started."}</p>{userId === ownerId && userId && <button type="button" className="button button-outline-light" onClick={() => setCaptureOpen(true)}>Start a Quick Capture <ArrowRight size={14}/></button>}</div>
         : <div className="documents-list">{visibleDocuments.map(document => {
           const explanation = explanations[document.id];
           const extraction = extracted[document.id];
+          const canExtract = supportsDocumentTextExtraction(document.mime_type, document.file_name);
+          const needsWordConversion = isLegacyWordDocument(document.mime_type, document.file_name);
           return <article className="document-item" key={document.id}>
             <button type="button" className="document-open" onClick={() => void openPreview(document)} aria-label={`Preview ${document.title}`}>
               <span className="document-icon">{document.mime_type?.startsWith("image/") ? <ImagePlus size={18}/> : <FileText size={18}/>}</span>
@@ -435,8 +574,9 @@ export default function DocumentLibrary({
               <ArrowRight size={15} aria-hidden="true" />
             </button>
             <div className="document-actions">
-              {document.storage_path && <button type="button" onClick={() => void extractText(document)} disabled={extractionStatus?.id === document.id || explainBusyId === document.id}><Search size={13}/><span>{extractionStatus?.id === document.id ? extractionStatus.message : extraction ? "Text extracted" : "Extract text"}</span></button>}
-              {document.storage_path && <button type="button" onClick={() => void explainDocument(document)} disabled={explainBusyId === document.id || extractionStatus?.id === document.id}>{explainBusyId === document.id ? <LoaderCircle className="documents-spinner" size={13}/> : <Sparkles size={13}/>}<span>Explain with AI</span></button>}
+              {document.storage_path && needsWordConversion && <p className="document-extraction-hint" role="note">Legacy .doc files can’t be extracted here. Save as .docx or PDF to use text extraction and AI explanation.</p>}
+              {document.storage_path && canExtract && <button type="button" onClick={() => void extractText(document)} disabled={extractionStatus?.id === document.id || explainBusyId === document.id}><Search size={13}/><span>{extractionStatus?.id === document.id ? extractionStatus.message : extraction ? "Text extracted" : "Extract text"}</span></button>}
+              {document.storage_path && canExtract && <button type="button" onClick={() => void explainDocument(document)} disabled={explainBusyId === document.id || extractionStatus?.id === document.id}>{explainBusyId === document.id ? <LoaderCircle className="documents-spinner" size={13}/> : <Sparkles size={13}/>}<span>Explain with AI</span></button>}
               <button type="button" className="document-delete" onClick={() => void deleteDocument(document)}><Trash2 size={13}/><span>Delete</span></button>
             </div>
             {extraction && <details className="document-extracted"><summary>{extraction.method} · Show extracted text</summary><pre>{extraction.text}</pre></details>}
@@ -452,13 +592,13 @@ export default function DocumentLibrary({
 
     {clientMounted && captureOpen && userId === ownerId && createPortal(<div className="modal-backdrop documents-modal-backdrop" onClick={() => !saving && setCaptureOpen(false)}><section className="documents-capture-modal" role="dialog" aria-modal="true" aria-labelledby="documents-capture-title" onClick={event => event.stopPropagation()}>
       <button type="button" className="modal-close" onClick={() => !saving && setCaptureOpen(false)} aria-label="Close"><X size={18}/></button>
-      <span className="modal-symbol"><UploadCloud size={20}/></span><div className="section-kicker">QUICK CAPTURE</div><h2 id="documents-capture-title">Save it for when you need it.</h2><p className="modal-copy">Choose a photo or PDF, then confirm how you want it classified.</p>
+      <span className="modal-symbol"><UploadCloud size={20}/></span><div className="section-kicker">QUICK CAPTURE</div><h2 id="documents-capture-title">Save it for when you need it.</h2><p className="modal-copy">Choose a photo, PDF, Excel, or Word file, then confirm how you want it classified.</p>
       <form id="document-capture-form" onSubmit={saveCapture}>
         <label htmlFor="document-classification">Classification</label><select id="document-classification" required value={classification} onChange={event => setClassification(event.target.value as DocumentClassification | "")}><option value="" disabled>Choose one</option>{DOCUMENT_CLASSIFICATIONS.map(value => <option key={value} value={value}>{value}</option>)}</select>
-        <label htmlFor="document-file">Photo or PDF <span>Optional for Note &amp; Idea</span></label>
+        <label htmlFor="document-file">File <span>PDF, image, Excel, or Word · Optional for Note &amp; Idea</span></label>
         <div className="documents-file-choices">
           <button type="button" className="documents-camera-trigger" onClick={() => cameraInput.current?.click()}><Camera size={16}/>Take photo</button>
-          <input ref={fileInput} id="document-file" type="file" accept="application/pdf,image/jpeg,image/png,image/webp" onChange={handleFileSelection} />
+          <input ref={fileInput} id="document-file" type="file" accept="application/pdf,image/jpeg,image/png,image/webp,.doc,.docx,.xls,.xlsx" onChange={handleFileSelection} />
           <input ref={cameraInput} className="documents-camera-input" type="file" accept="image/*" capture="environment" onChange={handleFileSelection} tabIndex={-1} aria-hidden="true" />
         </div>
         {file && <p className="document-file-selected"><Check size={14}/>{safeFileName(file.name)} · {readableSize(file.size)}</p>}
@@ -469,15 +609,32 @@ export default function DocumentLibrary({
         {accountReady && (!userId || userId !== ownerId) && !error && isSupabaseConfigured() && <div className="documents-auth-help" role="status"><p>Sign in to save this capture. After signing in, choose the file again.</p><button type="button" onClick={() => router.push(`/login?next=${encodeURIComponent("/?view=documents&captureDocument=1")}`)}>Sign in to continue <ArrowRight size={13}/></button></div>}
         {error && <p className="storage-error" role="alert">{error}</p>}
       </form>
-      <div className="form-foot"><span>Maximum file size: 10 MB.</span><button className="button button-dark" type="submit" form="document-capture-form" disabled={saving || !userId || userId !== ownerId || !classification}>{saving ? busyMessage || "Saving…" : "Save capture"}<ArrowRight size={14}/></button></div>
+      <div className="form-foot"><span>Maximum file size: 10 MB.</span><button className="button button-dark" type="submit" form="document-capture-form" disabled={saving || !userId || userId !== ownerId || !classification || Boolean(file && (!documentMimeType(file) || file.size < 1 || file.size > MAX_DOCUMENT_BYTES))}>{saving ? busyMessage || "Saving…" : "Save capture"}<ArrowRight size={14}/></button></div>
     </section></div>, document.body)}
 
-    {currentPreview && <div className="modal-backdrop" onClick={() => setPreview(null)}><section className="document-preview-modal" role="dialog" aria-modal="true" aria-label={`Preview ${currentPreview.document.title}`} onClick={event => event.stopPropagation()}>
-      <header><div><div className="section-kicker">{currentPreview.document.classification}</div><h2>{currentPreview.document.title}</h2></div><button type="button" onClick={() => setPreview(null)} aria-label="Close preview"><X size={18}/></button></header>
+    {currentPreview && <div className="modal-backdrop" onClick={closePreview}><section className="document-preview-modal" role="dialog" aria-modal="true" aria-label={`Preview ${currentPreview.document.title}`} onClick={event => event.stopPropagation()}>
+      <header><div><div className="section-kicker">{currentPreview.document.classification}</div><h2>{currentPreview.document.title}</h2></div><div className="document-preview-header-actions">
+        {isOfficeDocumentMimeType(currentPreview.document.mime_type) && currentPreview.url && <a className="button button-outline-light" href={currentPreview.url} download={currentPreview.document.file_name ?? currentPreview.document.title}><Download size={14}/>Download original</a>}
+        <button type="button" onClick={closePreview} aria-label="Close preview"><X size={18}/></button>
+      </div></header>
       {currentPreview.document.note_text && <p className="document-preview-note">{currentPreview.document.note_text}</p>}
-      {currentPreview.url && currentPreview.document.mime_type?.startsWith("image/") && <img src={currentPreview.url} alt={currentPreview.document.title} />}
+      {currentPreview.url && currentPreview.document.mime_type?.startsWith("image/") && <PrivateDocumentImage src={currentPreview.url} alt={currentPreview.document.title} />}
       {currentPreview.url && currentPreview.document.mime_type === "application/pdf" && <iframe title={`PDF preview: ${currentPreview.document.title}`} src={currentPreview.url} />}
-      {!currentPreview.url && <p>This Note &amp; Idea contains text only.</p>}
+      {isOfficeDocumentMimeType(currentPreview.document.mime_type) && currentPreview.loading && <div className="document-local-preview-status" role="status"><LoaderCircle className="documents-spinner" size={17}/><span>{(currentPreview.document.byte_size ?? 0) > 5 * 1024 * 1024 ? "Large Office file over 5 MB. Downloading it for a local preview may take a moment…" : "Downloading the private file to this browser for local preview…"}</span></div>}
+      {currentPreview.file && !currentPreview.renderFailed && <OfficeDocumentPreview
+        key={currentPreview.document.id}
+        file={currentPreview.file}
+        fileName={currentPreview.document.file_name ?? currentPreview.document.title}
+        mimeType={currentPreview.document.mime_type ?? ""}
+        onFailure={message => handleOfficePreviewFailure(currentPreview.document.id, message)}
+      />}
+      {currentPreview.renderFailed && isOfficeDocumentMimeType(currentPreview.document.mime_type) && <div className="document-office-download">
+        <p>{isLegacyWordDocument(currentPreview.document.mime_type, currentPreview.document.file_name)
+          ? "请另存为 .docx 或 PDF 以便在线预览"
+          : "This Office file could not be displayed in the browser. You can download the original file and open it in a compatible app."}</p>
+        {currentPreview.failureMessage && !isLegacyWordDocument(currentPreview.document.mime_type, currentPreview.document.file_name) && <small>{currentPreview.failureMessage}</small>}
+      </div>}
+      {!currentPreview.document.storage_path && !currentPreview.url && <p>This Note &amp; Idea contains text only.</p>}
     </section></div>}
   </main>;
 }

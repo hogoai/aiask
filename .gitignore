@@ -5,6 +5,7 @@ out
 !.env.example
 *.log
 *.tsbuildinfo
+/.aiask-dev/
 
 # Local screenshots, test reports, and other artifacts may contain personal data.
 /artifacts/

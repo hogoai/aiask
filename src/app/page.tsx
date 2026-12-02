@@ -6,7 +6,7 @@ import PlannerAIChat from "./PlannerAIChat";
 import NotesAIChat from "./NotesAIChat";
 import { applyPlannerChange, buildCalendarPlannerContext, buildTodoPlannerContext } from "../lib/planner/ai-planner";
 
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowLeft, ArrowRight, ArrowUpRight, Bell, BookOpen, CalendarDays, Check, Clock3, Compass, FileText, Inbox, Lightbulb, Menu, MessageCircleQuestion, MoreHorizontal, Pencil, Plus, Send, Sparkles, Trash2, X } from "lucide-react";
@@ -143,8 +143,9 @@ function HomeContent() {
   const [saved, setSaved] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [storedIdeas, setStoredIdeas] = useState<IdeaRecord[]>([]);
+  const [notesReadFailed, setNotesReadFailed] = useState(false);
   const [ideasOwnerId, setIdeasOwnerId] = useState<string | null | undefined>();
-  const ideas = workflowAccount.status !== "loading" && ideasOwnerId === workflowOwnerId ? storedIdeas : [];
+  const ideas = workflowAccount.status === "ready" && ideasOwnerId === workflowOwnerId ? storedIdeas : [];
   const [ideasSaving, setIdeasSaving] = useState(false);
   const [workMemory, setWorkMemory] = useState<WorkMemoryItem[]>([]);
   const [workMemoryIncomplete, setWorkMemoryIncomplete] = useState(false);
@@ -199,6 +200,7 @@ function HomeContent() {
   const [pendingSection, setPendingSection] = useState<string | null>(null);
   const [homeIdea, setHomeIdea] = useState("");
   const [homeIdeaSaved, setHomeIdeaSaved] = useState(false);
+  const homeIdeaInputRef = useRef<HTMLTextAreaElement>(null);
   const [proactiveOpen, setProactiveOpen] = useState(false);
   const [checkInIdeaId, setCheckInIdeaId] = useState<string | null>(null);
   const [checkInStatus, setCheckInStatus] = useState<IdeaStatus>("Saved");
@@ -427,10 +429,20 @@ function HomeContent() {
     setIdeasIncomplete(false);
     setStoredIdeas([]);
     setIdeasOwnerId(undefined);
+    setNotesReadFailed(false);
     setSelectedIdea(null);
     setIdeaAnalysis(null);
     setIdeaAnalysisError(null);
     setChatNoteId(null);
+
+    if (workflowAccount.status === "unavailable") {
+      setWorkMemory([]);
+      setWorkMemoryIncomplete(false);
+      setNotesReadFailed(true);
+      setStorageError("Your sign-in could not be verified. Sign in again to open cloud notes.");
+      setStorageReady(true);
+      return () => { active = false; };
+    }
 
     const storedWorkMemory = readWorkMemory({ getItem: key => window.localStorage.getItem(key === WORK_MEMORY_KEY ? workMemoryKeyForAccount(workflowOwnerId) : key) });
     setWorkMemory(storedWorkMemory.data);
@@ -449,6 +461,7 @@ function HomeContent() {
         if (!active) return;
         setStoredIdeas([]);
         setIdeasOwnerId(workflowOwnerId);
+        setNotesReadFailed(true);
         setStorageError(error instanceof Error ? error.message : "Cloud Notes & Ideas could not be loaded.");
         setStorageReady(true);
       });
@@ -525,6 +538,7 @@ function HomeContent() {
   }, [openIdeaMenuId]);
 
   async function persistIdeas(nextIdeas: IdeaRecord[]) {
+    if (!storageReady || notesReadFailed || workflowAccount.status !== "ready") return false;
     if (ideasIncomplete) {
       setStorageError("Some saved notes could not be read safely. Editing is paused so the original data is not overwritten.");
       return false;
@@ -560,9 +574,9 @@ function HomeContent() {
           const current = await loadCloudIdeas(workflowOwnerId);
           setStoredIdeas(current.notes);
           setIdeasOwnerId(workflowOwnerId);
+          setNotesReadFailed(false);
         } catch {
-          setStoredIdeas([]);
-          setIdeasOwnerId(workflowOwnerId);
+          setNotesReadFailed(true);
         }
       }
       return false;
@@ -578,8 +592,10 @@ function HomeContent() {
       const result = await loadCloudIdeas(workflowOwnerId);
       setStoredIdeas(result.notes);
       setIdeasOwnerId(workflowOwnerId);
+      setNotesReadFailed(false);
       setStorageError("");
     } catch (error) {
+      setNotesReadFailed(true);
       setStorageError(error instanceof Error ? error.message : "Cloud Notes & Ideas could not be loaded.");
       throw error;
     } finally {
@@ -1218,29 +1234,31 @@ function HomeContent() {
     </aside>}
 
     {!hydrated || (isSupabaseConfigured() && !authReady) ? <div className="wrap auth-gate-loading" role="status">Checking your sign-in…</div> : <>
-    {view !== "documents" && <div className="wrap local-data-notice" role="status"><b>Data storage</b><span>{workflowOwnerId ? "Notes & Ideas save to your signed-in account. To-do and Calendar remain local to this browser. Browser notes stay separate until you review and confirm an import. Letters & Documents use your private Supabase library." : "This is demo mode. Notes & Ideas, To-do, and Calendar are stored only in this browser and are not synced to an account. Letters & Documents require sign-in."}</span></div>}
+    {view !== "documents" && <div className="wrap local-data-notice" role="status"><b>Data storage</b><span>{workflowAccount.status === "unavailable" ? "Sign in to access cloud Notes & Ideas and your private documents. To-do and Calendar remain in this browser." : workflowOwnerId ? "Notes & Ideas save to your signed-in account. To-do and Calendar remain local to this browser. Browser notes stay separate until you review and confirm an import. Letters & Documents use your private Supabase library." : "This is demo mode. Notes & Ideas, To-do, and Calendar are stored only in this browser and are not synced to an account. Letters & Documents require sign-in."}</span></div>}
     {(view === "calendar" || view === "todos") && <TaskCreationBridge />}
 
-    {view === "documents" ? <DocumentLibrary openCapture={searchParams.get("captureDocument") === "1"} openDocumentId={searchParams.get("documentId") ?? undefined} ownerId={workflowOwnerId} authState={workflowAccount.status} /> : view === "inbox" ? (
+    {view === "documents" ? <DocumentLibrary key={`${workflowOwnerId ?? workflowAccount.status}:${searchParams.get("captureDocument") === "1" ? "capture" : "library"}`} openCapture={searchParams.get("captureDocument") === "1"} openDocumentId={searchParams.get("documentId") ?? undefined} ownerId={workflowOwnerId} authState={workflowAccount.status} /> : view === "inbox" ? (
       <section className="idea-box wrap">
         <button className="inbox-back" type="button" onClick={() => { setView("home"); setSelectedIdea(null); setOpenIdeaMenuId(null); }}><ArrowLeft size={15}/> Back to AIASK</button>
 
-        <div className="notes-page-heading"><div><span className="section-kicker">CAPTURE EVERYTHING. DISCOVER WHAT MATTERS.</span><h1>Notes &amp; Ideas</h1><p>Save it first. Decide what it means when you are ready.</p></div><span className="idea-inbox-count">{ideas.length} {ideas.length === 1 ? "record" : "records"}</span></div>
-        <div className={`notes-storage-status${workflowOwnerId ? " cloud" : " demo"}`} role="status"><b>{workflowOwnerId ? "Cloud Notes & Ideas" : "Local demo Notes & Ideas"}</b><span>{workflowOwnerId ? "Saved to your signed-in account. Sign in on another device to access these notes." : "Saved only in this browser. These notes are not synced to an account."}</span></div>
+        <div className="notes-page-heading"><div><span className="section-kicker">CAPTURE EVERYTHING. DISCOVER WHAT MATTERS.</span><h1>Notes &amp; Ideas</h1><p>Save it first. Decide what it means when you are ready.</p></div>{storageReady && !notesReadFailed && <span className="idea-inbox-count">{ideas.length} {ideas.length === 1 ? "record" : "records"}</span>}</div>
+        {workflowAccount.status === "ready" && <div className={`notes-storage-status${workflowOwnerId ? " cloud" : " demo"}`} role="status"><b>{workflowOwnerId ? "Cloud Notes & Ideas" : "Local demo Notes & Ideas"}</b><span>{workflowOwnerId ? "Saved to your signed-in account. Sign in on another device to access these notes." : "Saved only in this browser. These notes are not synced to an account."}</span></div>}
         {workflowOwnerId && storageReady && <NotesMigration userId={workflowOwnerId} onImported={reloadCloudNotes} />}
-        {storageError && storageReady && <div className="notes-load-error" role="alert"><span>{storageError}</span>{workflowOwnerId && <button type="button" onClick={() => setNotesReloadKey(value => value + 1)}>Retry</button>}</div>}
+        {storageError && storageReady && <div className="notes-load-error" role="alert"><span>{storageError}</span>{workflowAccount.status === "unavailable"
+          ? <button type="button" onClick={() => router.push("/login?next=%2F%3Fview%3Dinbox")}>Sign in</button>
+          : workflowOwnerId && <button type="button" onClick={() => setNotesReloadKey(value => value + 1)}>Retry</button>}</div>}
         {noteWorkflowNotice && <div className={`planner-sync-notice note-workflow-notice${noteWorkflowNotice.error ? " error" : ""}`} role={noteWorkflowNotice.error ? "alert" : "status"} aria-live="polite">{noteWorkflowNotice.error ? <X size={15}/> : <Check size={15}/>}<span>{noteWorkflowNotice.message}</span>{noteWorkflowNotice.undoTodoId && <button type="button" className="note-workflow-undo" onClick={undoNoteToDo}>Undo</button>}<button type="button" onClick={() => setNoteWorkflowNotice(null)} aria-label="Dismiss notification"><X size={14}/></button></div>}
 
         <form className="idea-quick-capture" onSubmit={event => captureFromHome(event, "Quick Note")}>
           <div className="idea-quick-capture-heading">
-            <span className="quick-capture-icon"><Plus size={15}/></span>
+            <button type="button" className="quick-capture-icon" aria-label="Focus quick note text box" onClick={() => homeIdeaInputRef.current?.focus()}><Plus size={15}/></button>
             <div><b>Quick Capture</b><small>Start with a note. Organize it later.</small></div>
           </div>
           <label className="sr-only" htmlFor="idea-inbox-capture">Capture a note, thought, or idea</label>
-          <textarea id="idea-inbox-capture" value={homeIdea} onChange={event => { setHomeIdea(event.target.value); setHomeIdeaSaved(false); }} placeholder="What's on your mind? Capture a note, thought, or idea…" rows={2}/>
+          <textarea ref={homeIdeaInputRef} id="idea-inbox-capture" value={homeIdea} onChange={event => { setHomeIdea(event.target.value); setHomeIdeaSaved(false); }} placeholder="What's on your mind? Capture a note, thought, or idea…" rows={2}/>
           <div className="idea-quick-capture-footer">
             <span>Saved as a Quick Note. You can change its type later.</span>
-            <button className="button button-dark" type="submit" disabled={!homeIdea.trim() || !storageReady || ideasIncomplete || ideasSaving}>{ideasSaving ? "Saving…" : "Save note"} <ArrowUpRight size={15}/></button>
+            <button className="button button-dark" type="submit" disabled={!homeIdea.trim() || !storageReady || notesReadFailed || ideasIncomplete || ideasSaving}>{ideasSaving ? "Saving…" : "Save note"} <ArrowUpRight size={15}/></button>
           </div>
         </form>
         {homeIdeaSaved && <div className="idea-capture-confirm" role="status"><Check size={15}/> Note saved.</div>}
@@ -1256,13 +1274,13 @@ function HomeContent() {
           </div>
           {notesView === "daily" && <div className="notes-date-navigation"><button type="button" aria-label="Previous day" onClick={() => setSelectedNoteDate(date => addDays(date, -1))}><ArrowLeft size={14}/></button><label><span className="sr-only">Browse notes by date</span><input type="date" value={selectedNoteDate} onChange={event => event.target.value && setSelectedNoteDate(event.target.value)}/></label><button type="button" aria-label="Next day" onClick={() => setSelectedNoteDate(date => addDays(date, 1))}><ArrowRight size={14}/></button><button type="button" onClick={() => setSelectedNoteDate(toDateInputValue(new Date()))}>Today</button></div>}
           <div className="idea-inbox-filters notes-type-filters" role="group" aria-label="Filter by record type">
-            {(["All", "Quick Note", "Idea", "Reflection", "Action Item"] as const).map(filter => <button key={filter} type="button" className={(noteTypeFilter === filter ? "selected" : "")} aria-pressed={noteTypeFilter === filter} onClick={() => setNoteTypeFilter(filter)}>{filter === "Quick Note" ? "Quick Notes" : filter === "Idea" ? "Ideas" : filter === "Reflection" ? "Reflections" : filter === "Action Item" ? "Action Items" : filter}<span>{filter === "All" ? ideas.length : ideas.filter(item => noteType(item) === filter).length}</span></button>)}
+            {(["All", "Quick Note", "Idea", "Reflection", "Action Item"] as const).map(filter => <button key={filter} type="button" className={(noteTypeFilter === filter ? "selected" : "")} aria-pressed={noteTypeFilter === filter} onClick={() => setNoteTypeFilter(filter)}>{filter === "Quick Note" ? "Quick Notes" : filter === "Idea" ? "Ideas" : filter === "Reflection" ? "Reflections" : filter === "Action Item" ? "Action Items" : filter}{storageReady && !notesReadFailed && <span>{filter === "All" ? ideas.length : ideas.filter(item => noteType(item) === filter).length}</span>}</button>)}
           </div>
           <div className="idea-inbox-filters notes-status-filters" role="group" aria-label="Filter by progress">
             {ideaInboxFilters.map(filter => <button key={filter} type="button" className={ideaInboxFilter === filter ? "selected" : ""} aria-pressed={ideaInboxFilter === filter} onClick={() => { setIdeaInboxFilter(filter); setOpenIdeaMenuId(null); }}>{filter === "All" ? "All progress" : filter}</button>)}
           </div>
 
-          {!storageReady ? <div className="inbox-loading" role="status">Opening Notes &amp; Ideas...</div> : visibleInboxIdeas.length === 0 ? (
+          {!storageReady ? <div className="inbox-loading" role="status">Opening Notes &amp; Ideas...</div> : notesReadFailed ? null : visibleInboxIdeas.length === 0 ? (
             <div className="idea-inbox-empty">
               <span className="empty-icon"><Lightbulb size={21}/></span>
               <h2>{ideas.length === 0 ? "Your Notes & Ideas space is ready." : notesView === "daily" ? "No notes for this day." : "No notes match these filters."}</h2>

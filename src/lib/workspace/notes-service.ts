@@ -73,11 +73,10 @@ async function verifyExpectedUser(expectedUserId: string) {
 }
 
 export async function listCloudIdeas() {
-  const context = await getCurrentPersonalWorkspace();
   const result = await getAuthorizedWorkspaceIdeas();
   return {
-    userId: context.userId,
-    accountEmail: context.userEmail,
+    userId: result.userId,
+    accountEmail: result.userEmail,
     workspace: result.workspace,
     notes: result.notes,
     totalCount: result.totalCount,
