@@ -64,6 +64,8 @@ async function main() {
     console.log('DEV shutdown requested.'); return;
   }
   config(); // Validate before probing or starting the application.
+  const swcCache = process.env.AIASK_SWC_CACHE || path.join(root,'.swc');
+  if (!path.isAbsolute(swcCache)) throw new Error('AIASK_SWC_CACHE must be an absolute directory path.');
   if (state && alive(state.pid)) throw new Error(`Managed DEV already running (PID ${state.pid}). Open http://127.0.0.1:3001 or use stop-aiask-dev.cmd.`);
   for (const port of [3000,3001]) {
     for (const host of ['127.0.0.1','::']) {
@@ -105,7 +107,7 @@ async function main() {
   });
   await new Promise((resolve,reject)=>{control.once('error',reject);control.listen(0,'127.0.0.1',resolve);});
   fs.writeFileSync(statePath,JSON.stringify({pid:process.pid,controlPort:control.address().port,token,mode}));
-  const env={...process.env,...config(),SWC_NATIVE_BINDING_CACHE:path.join(root,'.swc'),NEXT_TELEMETRY_DISABLED:'1',
+  const env={...process.env,...config(),SWC_NATIVE_BINDING_CACHE:swcCache,NEXT_TELEMETRY_DISABLED:'1',
     OPENAI_API_KEY:'your_openai_api_key_here',OPENAI_BASE_URL:'http://127.0.0.1:1',OPENAI_MODEL:'dev-disabled',
     DEEPSEEK_API_KEY:'your_deepseek_api_key_here',DEEPSEEK_BASE_URL:'http://127.0.0.1:1',DEEPSEEK_MODEL:'dev-disabled',AI_RATE_LIMIT_OVERRIDES:'{}'};
   fs.mkdirSync(env.SWC_NATIVE_BINDING_CACHE,{recursive:true});
