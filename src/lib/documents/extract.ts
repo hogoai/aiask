@@ -2,6 +2,8 @@ import { MAX_EXTRACTED_CHARACTERS } from "./types";
 
 export type ExtractionProgress = (message: string) => void;
 
+const LEGACY_WORD_CONVERSION_MESSAGE = "This legacy .doc file can’t be read here. Save it as .docx or PDF, then try again.";
+
 function limitedText(chunks: string[]) {
   return chunks.join("\n\n").replace(/[\t ]+\n/g, "\n").trim().slice(0, MAX_EXTRACTED_CHARACTERS);
 }
@@ -11,6 +13,72 @@ function textFromPdfItems(items: unknown[]) {
 }
 
 export async function extractDocumentText(file: File, onProgress: ExtractionProgress = () => {}) {
+  if (typeof window === "undefined") throw new Error("Document text extraction runs in your browser only.");
+  const extension = file.name.toLowerCase().split(".").pop();
+  const isLegacyWord = extension === "doc" || file.type === "application/msword";
+  if (isLegacyWord) throw new Error(LEGACY_WORD_CONVERSION_MESSAGE);
+
+  const isDocx = extension === "docx" || file.type === "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+  const isSpreadsheet = extension === "xls" || extension === "xlsx"
+    || file.type === "application/vnd.ms-excel"
+    || file.type === "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+
+  if (isDocx) {
+    onProgress("Reading Word document…");
+    const mammoth = await import("mammoth");
+    const result = await mammoth.extractRawText({ arrayBuffer: await file.arrayBuffer() });
+    const text = limitedText([result.value]);
+    if (!text) throw new Error("No readable text was found in this Word document.");
+    return { text, method: "Word text extraction" as const };
+  }
+
+  if (isSpreadsheet) {
+    onProgress("Opening spreadsheet…");
+    const XLSX = await import("xlsx");
+    const workbook = XLSX.read(await file.arrayBuffer(), { type: "array" });
+    const sheetNames = workbook.SheetNames;
+    if (sheetNames.length === 0) throw new Error("This spreadsheet has no worksheets.");
+
+    const sheetHeaders = sheetNames.map(name => `Sheet: ${name}\n`);
+    const separatorCharacters = Math.max(0, sheetNames.length - 1) * 2;
+    const csvCharacters = MAX_EXTRACTED_CHARACTERS - separatorCharacters - sheetHeaders.reduce((total, header) => total + header.length, 0);
+    if (csvCharacters < 0) throw new Error("This workbook has too many worksheets to fit in the text preview.");
+    const perSheetCharacters = Math.floor(csvCharacters / sheetNames.length);
+    const sheetTexts = sheetNames.map((name, index) => {
+      onProgress(`Reading worksheet ${index + 1} of ${sheetNames.length}…`);
+      const sheet = workbook.Sheets[name];
+      if (!sheet) return `Sheet: ${name}\n[Worksheet could not be read]`;
+      const rangeRef = sheet["!ref"];
+      const sourceRange = rangeRef ? XLSX.utils.decode_range(rangeRef) : { s: { r: 0, c: 0 }, e: { r: 0, c: 0 } };
+      const boundedRange = {
+        s: sourceRange.s,
+        e: {
+          r: Math.min(sourceRange.e.r, sourceRange.s.r + 499),
+          c: Math.min(sourceRange.e.c, sourceRange.s.c + 49),
+        },
+      };
+      const rows: unknown[][] = XLSX.utils.sheet_to_json(sheet, {
+        header: 1,
+        raw: false,
+        range: boundedRange,
+        blankrows: false,
+        defval: "",
+      });
+      const csv = rows.map(row => row.map(cell => {
+        const value = cell === null || cell === undefined ? "" : String(cell);
+        return /[",\r\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
+      }).join(",")).join("\n");
+      const bounded = sourceRange.e.r - sourceRange.s.r >= 500 || sourceRange.e.c - sourceRange.s.c >= 50;
+      const needsNotice = bounded || csv.length > perSheetCharacters;
+      const previewNotice = needsNotice && perSheetCharacters >= 20 ? "\n[Preview truncated]" : "";
+      const csvText = (csv || "[Empty worksheet]").slice(0, Math.max(0, perSheetCharacters - previewNotice.length));
+      return `${sheetHeaders[index]}${csvText}${previewNotice}`;
+    });
+    const text = limitedText(sheetTexts);
+    if (!text) throw new Error("No readable cell content was found in this spreadsheet.");
+    return { text, method: "Spreadsheet CSV extraction" as const };
+  }
+
   async function createOcrWorker() {
     const { createWorker } = await import("tesseract.js");
     return createWorker("eng+deu+chi_sim", 1, {

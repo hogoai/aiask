@@ -96,6 +96,44 @@ function readIdea(value: unknown): IdeaRecord | null {
   return { ...value, id, text, createdAt, status, updatedAt: optionalText(value.updatedAt), nextStep: optionalText(value.nextStep), progressUpdatedAt: optionalText(value.progressUpdatedAt), type } as IdeaRecord;
 }
 
+export function validateIdeaRecord(value: unknown): IdeaRecord | null {
+  const record = readIdea(value);
+  return record && record.id.length <= 200 ? record : null;
+}
+
+export type LocalIdeasInspection = {
+  records: IdeaRecord[];
+  totalRecords: number;
+  invalidCount: number;
+  storageAvailable: boolean;
+};
+
+/** Inspect legacy notes without modifying or uploading the browser record. */
+export function inspectLocalIdeas(storage: Pick<Storage, "getItem">): LocalIdeasInspection {
+  try {
+    const raw = storage.getItem(IDEA_KEY);
+    if (raw === null) return { records: [], totalRecords: 0, invalidCount: 0, storageAvailable: true };
+    const value: unknown = JSON.parse(raw);
+    if (!Array.isArray(value)) return { records: [], totalRecords: 1, invalidCount: 1, storageAvailable: true };
+    const records: IdeaRecord[] = [];
+    const seen = new Set<string>();
+    for (const entry of value) {
+      const record = readIdea(entry);
+      if (!record || seen.has(record.id) || record.id.length > 200) continue;
+      seen.add(record.id);
+      records.push(record);
+    }
+    return {
+      records,
+      totalRecords: value.length,
+      invalidCount: value.length - records.length,
+      storageAvailable: true,
+    };
+  } catch {
+    return { records: [], totalRecords: 0, invalidCount: 0, storageAvailable: false };
+  }
+}
+
 function readEvent(value: unknown): PlannerEvent | null {
   if (!isObject(value) || typeof value.id !== "string" || !value.id || typeof value.title !== "string") return null;
   const scheduledDate = dateKey(value.scheduledDate);

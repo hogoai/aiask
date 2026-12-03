@@ -18,6 +18,7 @@ import { WorkflowConnect } from "./WorkflowConnection";
 import { useWorkspaceAccount } from "./useWorkspaceAccount";
 import type { WorkflowCoachRequest, WorkflowConversationLink } from "../../lib/proactive/coach";
 import { emptyIdeas, emptyPlanner, IDEA_KEY, localDateKey, PLANNER_KEY, readWorkspaceRecords, toggleStoredTodo, type IdeaRecord, type IdeaStatus, type PlannerTodo, type WorkspaceRecords } from "../../lib/workspace/browser-records";
+import { loadCloudIdeas } from "../../lib/workspace/notes-client";
 import { listPrivateDocumentSummaries, type DocumentSummary } from "../../lib/documents/client";
 import { isSupabaseConfigured } from "../../lib/supabase/config";
 
@@ -78,12 +79,15 @@ export default function WorkspacePage() {
   }, [workflowRequest]);
   const tReview = useTranslations("weeklyReview");
   const [records, setRecords] = useState<WorkspaceRecords | null>(null);
+  const [recordsOwnerId, setRecordsOwnerId] = useState<string | null | undefined>();
+  const [notesLoadError, setNotesLoadError] = useState("");
+  const [notesRetryKey, setNotesRetryKey] = useState(0);
   const [documentSummary, setDocumentSummary] = useState<DocumentSummaryState>({ status: "loading" });
   const visibleDocumentSummary: DocumentSummaryState = documentSummary.status === "ready" && documentSummary.ownerId !== ownerId
     ? { status: "loading" }
     : documentSummary;
-  const ready = records !== null;
-  const ideas = records?.ideas.data ?? emptyIdeas;
+  const ready = records !== null && account.status !== "loading" && recordsOwnerId === ownerId;
+  const ideas = ready ? records?.ideas.data ?? emptyIdeas : emptyIdeas;
   const planner = records?.planner.data ?? emptyPlanner;
   const [tab, setTab] = useState<WorkspaceTab>("Overview");
   const [ideaFilter, setIdeaFilter] = useState<IdeaFilter>("All");
@@ -103,19 +107,54 @@ export default function WorkspacePage() {
   const [followUpNotice, setFollowUpNotice] = useState("");
 
   useEffect(() => {
-    // Read each key independently, including when storage access itself is blocked.
-    const refresh = () => setRecords(readWorkspaceRecords({ getItem: key => window.localStorage.getItem(key) }));
+    let active = true;
+    const readLocal = () => readWorkspaceRecords({
+      getItem: key => key === PLANNER_KEY || (account.status === "ready" && !ownerId && key === IDEA_KEY)
+        ? window.localStorage.getItem(key)
+        : null,
+    });
+    const refresh = async () => {
+      if (account.status === "loading") {
+        setRecords(null);
+        setRecordsOwnerId(undefined);
+        setNotesLoadError("");
+        return;
+      }
+      const local = readLocal();
+      if (!ownerId) {
+        setRecords(account.status === "unavailable" ? { ...local, ideas: { data: emptyIdeas, incomplete: true } } : local);
+        setRecordsOwnerId(null);
+        setNotesLoadError(account.status === "unavailable" ? "Your sign-in could not be verified. Sign in again to open cloud notes." : "");
+        return;
+      }
+      setRecords(null);
+      setRecordsOwnerId(undefined);
+      setNotesLoadError("");
+      try {
+        const cloud = await loadCloudIdeas(ownerId);
+        if (!active) return;
+        setRecords({ ideas: { data: cloud.notes, incomplete: false }, planner: local.planner });
+        setRecordsOwnerId(ownerId);
+      } catch (loadError) {
+        if (!active) return;
+        setRecords({ ideas: { data: emptyIdeas, incomplete: true }, planner: local.planner });
+        setRecordsOwnerId(ownerId);
+        setNotesLoadError(loadError instanceof Error ? loadError.message : "Cloud Notes & Ideas could not be loaded.");
+      }
+    };
+    const onFocus = () => { void refresh(); };
     const onStorage = (event: StorageEvent) => {
-      if (event.key === null || event.key === IDEA_KEY || event.key === PLANNER_KEY) refresh();
+      if (event.key === null || event.key === PLANNER_KEY || (!ownerId && event.key === IDEA_KEY)) void refresh();
     };
-    refresh();
+    void refresh();
     window.addEventListener("storage", onStorage);
-    window.addEventListener("focus", refresh);
+    window.addEventListener("focus", onFocus);
     return () => {
+      active = false;
       window.removeEventListener("storage", onStorage);
-      window.removeEventListener("focus", refresh);
+      window.removeEventListener("focus", onFocus);
     };
-  }, []);
+  }, [account.status, ownerId, notesRetryKey]);
 
   useEffect(() => {
     let active = true;
@@ -376,7 +415,7 @@ export default function WorkspacePage() {
     </aside>
 
     <div className="workspace-main">
-      <div className="workspace-local-data-note" role="note"><b>Data &amp; privacy</b><span>Letters &amp; Documents use your signed-in private Supabase library. AI conversations require sign-in and the Supabase conversation migration. Notes &amp; Ideas, To-do, and Calendar remain browser-only demo data.</span></div>
+      <div className="workspace-local-data-note" role="note"><b>Data &amp; privacy</b><span>{account.status === "unavailable" ? "Sign in to access cloud notes, documents, and conversations. To-do and Calendar remain in this browser." : ownerId ? "Notes & Ideas and AI conversations use your signed-in account. To-do and Calendar remain in this browser. Browser notes stay separate until you review and confirm an import. Letters & Documents use your private Supabase library." : "This is demo mode. Notes & Ideas, To-do, and Calendar remain in this browser and are not synced to an account. Letters & Documents and AI conversations require sign-in."}</span></div>
       <SiteNavigation active="workspace" />
 
       <div className="workspace-content">
@@ -385,7 +424,10 @@ export default function WorkspacePage() {
 
 
         {error && <p className="workspace-error" role="alert">{error}</p>}
-        {!ready ? <div className="workspace-loading"><span className="workspace-loading-dot" /> Gathering your thoughts and plans…</div> : <>
+        {notesLoadError && <p className="workspace-error" role="alert">{notesLoadError} {account.status === "unavailable"
+          ? <Link href="/login?next=%2Fworkspace">Sign in</Link>
+          : <button type="button" onClick={() => setNotesRetryKey(value => value + 1)}>Retry Notes &amp; Ideas</button>}</p>}
+        {!ready ? <div className="workspace-loading"><span className="workspace-loading-dot" /> Gathering your thoughts and plans…</div> : notesLoadError && tab === "Ideas" ? null : <>
           {tab === "Overview" && <>
       {records && <DailyBriefing records={records} />}
       <section className="workspace-panel document-summary-card" aria-labelledby="workspace-documents-title">

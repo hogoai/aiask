@@ -33,7 +33,7 @@ type Props = {
   accountStatus: "ready" | "loading" | "unavailable";
   panelOpen: boolean;
   onTogglePanel: () => void;
-  onConfirmAction: (action: NotesChatAction, scope: ContextScope) => ActionResult;
+  onConfirmAction: (action: NotesChatAction, scope: ContextScope) => ActionResult | Promise<ActionResult>;
 };
 
 type WorkspaceNoteScope = { id: string; name: string; totalCount: number; complete: boolean; contextCharacters: number | null };
@@ -376,7 +376,7 @@ export default function NotesAIChat({ note, currentViewNotes, currentViewKey, cu
     void sendMessage(draft);
   }
 
-  function applySuggestedAction(messageId: string, actionIndex: number, action: NotesChatAction) {
+  async function applySuggestedAction(messageId: string, actionIndex: number, action: NotesChatAction) {
     const key = `${messageId}:${actionIndex}`;
     if (actionResults[key] || handledActionsRef.current.has(key)) return;
     handledActionsRef.current.add(key);
@@ -386,7 +386,7 @@ export default function NotesAIChat({ note, currentViewNotes, currentViewKey, cu
       setActionResults(current => ({ ...current, [key]: { ok: true, message: "Question added to the message box." } }));
       return;
     }
-    const result = onConfirmAction(action, scope);
+    const result = await onConfirmAction(action, scope);
     if (!result.ok) handledActionsRef.current.delete(key);
     setActionResults(current => ({ ...current, [key]: result }));
   }
@@ -452,7 +452,7 @@ export default function NotesAIChat({ note, currentViewNotes, currentViewKey, cu
               {action.content && <blockquote>{action.content}</blockquote>}
               {unsupported ? <small className="notes-ai-action-limitation">Workspace Notes cannot be edited here; treat this as a suggestion.</small>
                 : result ? <small className={result.ok ? "notes-ai-action-result" : "notes-ai-action-error"} role="status">{result.message}</small>
-                  : <button type="button" disabled={sending || historyLoading} onClick={() => applySuggestedAction(message.id, index, action)}>{buttonLabel}</button>}
+                  : <button type="button" disabled={sending || historyLoading} onClick={() => void applySuggestedAction(message.id, index, action)}>{buttonLabel}</button>}
             </section>;
           })}</div> : null}
           {message.role === "user" && (message.status === "failed" || message.status === "save_failed") && <button type="button" className="notes-ai-retry" disabled={sending} onClick={() => void sendMessage(message.content, { localId: message.id, ...(message.retryMessageId ? { messageId: message.retryMessageId } : {}) })}>Retry message</button>}

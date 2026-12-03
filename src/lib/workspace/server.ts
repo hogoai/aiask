@@ -1,3 +1,4 @@
+import { isAuthSessionMissingError } from "@supabase/supabase-js";
 import { createClient } from "../supabase/server";
 import { isSupabaseConfigured } from "../supabase/config";
 
@@ -24,7 +25,26 @@ export class WorkspaceResolutionError extends Error {
 type SupabaseResult<T> = {
   data: T;
   error: unknown;
+  status?: number;
 };
+
+function logSupabaseQueryError(stage: WorkspaceResolutionErrorCode, error: unknown, status?: number) {
+  const detail = error as {
+    code?: unknown;
+    status?: unknown;
+    statusCode?: unknown;
+  };
+  const code = typeof detail?.code === "string" && /^[a-z0-9_]{2,64}$/i.test(detail.code) ? detail.code : null;
+  console.error("workspace.supabase_query.failed", {
+    stage,
+    code,
+    status: status ?? (typeof detail?.status === "number"
+      ? detail.status
+      : typeof detail?.statusCode === "number"
+        ? detail.statusCode
+        : null),
+  });
+}
 
 async function resolveSupabaseQuery<T>(
   run: () => PromiseLike<SupabaseResult<T>>,
@@ -32,8 +52,9 @@ async function resolveSupabaseQuery<T>(
   message: string,
 ): Promise<T> {
   try {
-    const { data, error } = await run();
+    const { data, error, status } = await run();
     if (error) {
+      logSupabaseQueryError(code, error, status);
       throw new WorkspaceResolutionError(code, message);
     }
     return data;
@@ -41,6 +62,7 @@ async function resolveSupabaseQuery<T>(
     if (error instanceof WorkspaceResolutionError) {
       throw error;
     }
+    logSupabaseQueryError(code, error);
     throw new WorkspaceResolutionError(code, message);
   }
 }
@@ -70,7 +92,14 @@ export async function getCurrentPersonalWorkspace() {
   const authData = await resolveSupabaseQuery<
     Awaited<ReturnType<typeof supabase.auth.getUser>>["data"]
   >(
-    () => supabase.auth.getUser(),
+    async () => {
+      const result = await supabase.auth.getUser();
+      const code = result.error?.code;
+      if (isAuthSessionMissingError(result.error) || code === "session_not_found" || code === "refresh_token_not_found" || code === "bad_jwt") {
+        throw new WorkspaceResolutionError("sign_in_required", "Sign in to access a personal Workspace.");
+      }
+      return result;
+    },
     "authentication_failed",
     "The current account could not be verified.",
   );
@@ -142,6 +171,7 @@ export async function getCurrentPersonalWorkspace() {
   return {
     supabase,
     userId: authData.user.id,
+    userEmail: authData.user.email ?? null,
     workspace: {
       id: workspace.id,
       name: workspace.name,
