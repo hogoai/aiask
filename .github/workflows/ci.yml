@@ -1,0 +1,188 @@
+name: AIASK CI
+
+on:
+  push:
+    branches:
+      - dev/office-stabilization
+  pull_request:
+    branches:
+      - dev/office-stabilization
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aiask-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux-build:
+    name: Linux verification and production build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      NEXT_PUBLIC_SUPABASE_URL: https://ci.invalid
+      NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ci-placeholder-not-a-credential
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js LTS
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.13.1
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install locked dependencies without lifecycle scripts
+        run: npm ci --ignore-scripts
+
+      - name: Verify native and browser dependency resolution
+        run: >-
+          node -e "const swc = require('@swc/core');
+          const result = swc.transformSync('const answer: number = 42',
+          { jsc: { parser: { syntax: 'typescript' } } });
+          if (!result.code) process.exit(1);
+          require('@parcel/watcher'); require.resolve('tesseract.js');
+          console.log('SWC and Parcel watcher load; Tesseract.js resolves.');"
+
+      - name: TypeScript
+        run: node node_modules/typescript/bin/tsc --noEmit
+
+      - name: Automated tests
+        run: node --test
+
+      - name: Targeted ESLint
+        run: >-
+          node node_modules/eslint/bin/eslint.js
+          src/app/documents/DocumentLibrary.tsx
+          src/app/documents/OfficeDocumentPreview.tsx
+          src/lib/documents/extract.ts
+          src/lib/documents/types.ts
+          scripts/dev-aiask.cjs
+
+      - name: Compare lint baseline across all tracked application source
+        shell: bash
+        run: |
+          node <<'NODE'
+          const { execFileSync } = require('node:child_process');
+          const fs = require('node:fs');
+          const { ESLint } = require('eslint');
+
+          (async () => {
+            const baseline = 'b302672a74b1e119fdad66ff83792b5ffccfb48c';
+            execFileSync('git', ['merge-base', '--is-ancestor', baseline, 'HEAD'], { stdio: 'ignore' });
+
+            const readList = (args) => execFileSync('git', args, { encoding: 'utf8' })
+              .split(/\r?\n/)
+              .filter((file) => /\.(?:js|jsx|ts|tsx|mjs|cjs|mts|cts)$/i.test(file));
+            const baselineFiles = new Set(readList(['ls-tree', '-r', '--name-only', baseline, '--', 'src']));
+            const currentFiles = new Set(readList(['ls-files', '--', 'src']));
+            const allFiles = [...new Set([...baselineFiles, ...currentFiles])].sort();
+            const eslint = new ESLint();
+            const fingerprint = (message) => JSON.stringify([message.severity, message.ruleId, message.message]);
+            const counts = (messages) => messages.reduce((map, message) => {
+              const key = fingerprint(message);
+              map.set(key, (map.get(key) || 0) + 1);
+              return map;
+            }, new Map());
+            let regressionCount = 0;
+
+            for (const file of allFiles) {
+              const beforeText = baselineFiles.has(file)
+                ? execFileSync('git', ['show', baseline + ':' + file], { encoding: 'utf8' })
+                : '';
+              const afterText = currentFiles.has(file) ? fs.readFileSync(file, 'utf8') : '';
+              const beforeResult = (await eslint.lintText(beforeText, { filePath: file }))[0] || { messages: [] };
+              const afterResult = (await eslint.lintText(afterText, { filePath: file }))[0] || { messages: [] };
+              const beforeCounts = counts(beforeResult.messages);
+              const afterCounts = counts(afterResult.messages);
+
+              for (const [finding, oldCount] of beforeCounts) {
+                const currentCount = afterCounts.get(finding) || 0;
+                console.log('BASELINE ' + file + ' ' + finding + ' (baseline ' + oldCount + ', current ' + currentCount + ')');
+              }
+
+              for (const [finding, currentCount] of afterCounts) {
+                const oldCount = beforeCounts.get(finding) || 0;
+                if (currentCount > oldCount) {
+                  regressionCount += currentCount - oldCount;
+                  console.error('NEW ' + file + ' ' + finding + ' (baseline ' + oldCount + ', current ' + currentCount + ')');
+                }
+              }
+            }
+
+            console.log('Compared ' + allFiles.length + ' tracked application source files; new lint findings: ' + regressionCount + '.');
+            if (regressionCount > 0) process.exitCode = 1;
+          })().catch((error) => {
+            console.error(error);
+            process.exitCode = 1;
+          });
+          NODE
+      - name: Dependency security audit
+        run: npm audit --audit-level=low
+
+      - name: Production dependency security audit
+        run: npm audit --omit=dev --audit-level=low
+
+      - name: Check patch whitespace
+        run: git diff --check b302672a74b1e119fdad66ff83792b5ffccfb48c...HEAD
+
+      - name: Production build
+        run: npm run build
+
+  windows-compatibility:
+    name: Windows native compatibility and build
+    needs: linux-build
+    runs-on: windows-2025
+    timeout-minutes: 40
+    env:
+      NEXT_PUBLIC_SUPABASE_URL: https://ci.invalid
+      NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ci-placeholder-not-a-credential
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js LTS
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.13.1
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install locked dependencies without lifecycle scripts
+        run: npm ci --ignore-scripts
+
+      - name: Verify native and browser dependency resolution
+        run: >-
+          node -e "const swc = require('@swc/core');
+          const result = swc.transformSync('const answer: number = 42',
+          { jsc: { parser: { syntax: 'typescript' } } });
+          if (!result.code) process.exit(1);
+          require('@parcel/watcher'); require.resolve('tesseract.js');
+          console.log('SWC and Parcel watcher load; Tesseract.js resolves.');"
+
+      - name: TypeScript
+        run: node node_modules/typescript/bin/tsc --noEmit
+
+      - name: Automated tests
+        run: node --test
+
+      - name: Targeted ESLint
+        run: >-
+          node node_modules/eslint/bin/eslint.js
+          src/app/documents/DocumentLibrary.tsx
+          src/app/documents/OfficeDocumentPreview.tsx
+          src/lib/documents/extract.ts
+          src/lib/documents/types.ts
+          scripts/dev-aiask.cjs
+
+      - name: Production build compatibility
+        run: npm run build
