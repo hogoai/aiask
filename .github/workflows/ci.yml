@@ -50,6 +50,9 @@ jobs:
           require('@parcel/watcher'); require.resolve('tesseract.js');
           console.log('SWC and Parcel watcher load; Tesseract.js resolves.');"
 
+      - name: Generate Next.js route types
+        run: node node_modules/next/dist/bin/next typegen
+
       - name: TypeScript
         run: node node_modules/typescript/bin/tsc --noEmit
 
@@ -168,6 +171,9 @@ jobs:
           if (!result.code) process.exit(1);
           require('@parcel/watcher'); require.resolve('tesseract.js');
           console.log('SWC and Parcel watcher load; Tesseract.js resolves.');"
+
+      - name: Generate Next.js route types
+        run: node node_modules/next/dist/bin/next typegen
 
       - name: TypeScript
         run: node node_modules/typescript/bin/tsc --noEmit
