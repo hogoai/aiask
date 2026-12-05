@@ -1,0 +1,160 @@
+-- DRAFT ONLY — AIASK V0.1 Phase 2A To-do cloud persistence.
+-- Prepared for review; do not apply without separate approval.
+-- This extends tasks only. Calendar event rows remain browser-local.
+-- Transactional task-import RPCs and application routes are not included; they
+-- remain part of the post-approval implementation and must be reviewed before
+-- any cloud migration is applied.
+
+do $$
+begin
+  if to_regclass('public.tasks') is null
+     or to_regclass('public.workspaces') is null
+     or to_regclass('public.documents') is null
+     or to_regclass('public.ai_conversations') is null then
+    raise exception 'Task cloud persistence requires migrations 0001, 0002, and 0005.';
+  end if;
+end;
+$$;
+
+alter table public.tasks
+  add column if not exists description text not null default '',
+  add column if not exists updated_at timestamptz not null default now(),
+  add column if not exists source_document_id uuid,
+  add column if not exists origin_conversation_id uuid;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+    where conrelid = 'public.tasks'::regclass
+      and conname = 'tasks_description_length_check'
+  ) then
+    alter table public.tasks
+      add constraint tasks_description_length_check
+      check (char_length(description) <= 4000);
+  end if;
+
+  if not exists (
+    select 1 from pg_constraint
+    where conrelid = 'public.tasks'::regclass
+      and conname = 'tasks_source_document_id_fkey'
+  ) then
+    alter table public.tasks
+      add constraint tasks_source_document_id_fkey
+      foreign key (source_document_id)
+      references public.documents(id)
+      on delete set null;
+  end if;
+
+  if not exists (
+    select 1 from pg_constraint
+    where conrelid = 'public.tasks'::regclass
+      and conname = 'tasks_origin_conversation_id_fkey'
+  ) then
+    alter table public.tasks
+      add constraint tasks_origin_conversation_id_fkey
+      foreign key (origin_conversation_id)
+      references public.ai_conversations(id)
+      on delete set null;
+  end if;
+end;
+$$;
+
+create index if not exists tasks_workspace_status_due_date_idx
+  on public.tasks(workspace_id, status, due_date)
+  where status = 'open';
+
+create index if not exists tasks_source_document_id_idx
+  on public.tasks(source_document_id)
+  where source_document_id is not null;
+
+create index if not exists tasks_origin_conversation_id_idx
+  on public.tasks(origin_conversation_id)
+  where origin_conversation_id is not null;
+
+create or replace function public.set_task_updated_at()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+  new.updated_at := now();
+  return new;
+end;
+$$;
+
+drop trigger if exists set_task_updated_at on public.tasks;
+create trigger set_task_updated_at
+  before update on public.tasks
+  for each row execute function public.set_task_updated_at();
+
+-- Keep the existing workspace membership checks and additionally ensure a
+-- private source reference belongs to the authenticated user. The document
+-- and conversation tables apply their own owner RLS policies to these checks.
+drop policy if exists "Members can create workspace tasks" on public.tasks;
+create policy "Members can create workspace tasks" on public.tasks
+  for insert to authenticated
+  with check (
+    exists (
+      select 1 from public.workspace_members m
+      where m.workspace_id = tasks.workspace_id
+        and m.user_id = (select auth.uid())
+    )
+    and (
+      tasks.source_document_id is null
+      or exists (
+        select 1 from public.documents d
+        where d.id = tasks.source_document_id
+          and d.user_id = (select auth.uid())
+      )
+    )
+    and (
+      tasks.origin_conversation_id is null
+      or exists (
+        select 1 from public.ai_conversations c
+        where c.id = tasks.origin_conversation_id
+          and c.user_id = (select auth.uid())
+      )
+    )
+  );
+
+drop policy if exists "Members can update workspace tasks" on public.tasks;
+create policy "Members can update workspace tasks" on public.tasks
+  for update to authenticated
+  using (
+    exists (
+      select 1 from public.workspace_members m
+      where m.workspace_id = tasks.workspace_id
+        and m.user_id = (select auth.uid())
+    )
+  )
+  with check (
+    exists (
+      select 1 from public.workspace_members m
+      where m.workspace_id = tasks.workspace_id
+        and m.user_id = (select auth.uid())
+    )
+    and (
+      tasks.source_document_id is null
+      or exists (
+        select 1 from public.documents d
+        where d.id = tasks.source_document_id
+          and d.user_id = (select auth.uid())
+      )
+    )
+    and (
+      tasks.origin_conversation_id is null
+      or exists (
+        select 1 from public.ai_conversations c
+        where c.id = tasks.origin_conversation_id
+          and c.user_id = (select auth.uid())
+      )
+    )
+  );
+
+comment on column public.tasks.due_date is
+  'Canonical date-only task deadline; due_at remains for legacy compatibility.';
+comment on column public.tasks.source_document_id is
+  'Optional reference to an owner-authorized private document; no title or file content is copied.';
+comment on column public.tasks.origin_conversation_id is
+  'Optional owner-authorized source conversation reference; task text remains independent.';

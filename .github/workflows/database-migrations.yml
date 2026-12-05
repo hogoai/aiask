@@ -1,0 +1,140 @@
+name: AIASK database migration validation
+
+on:
+  push:
+    branches:
+      - 'dev/**'
+    paths:
+      - 'supabase/migrations/**'
+      - 'supabase/tests/**'
+      - '.github/workflows/database-migrations.yml'
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'supabase/migrations/**'
+      - 'supabase/tests/**'
+      - '.github/workflows/database-migrations.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aiask-database-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  postgres17-migration-validation:
+    name: Supabase migrations and task RPC tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      DB_WORKDIR: ${{ runner.temp }}/aiask-database-ci
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up pinned Supabase CLI
+        uses: supabase/setup-cli@689adcfb80d947100a1eab127289b97d1fb07b13 # v3.2.0
+        with:
+          version: 3.4.0
+
+      - name: Prepare disposable Supabase workspace
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$DB_WORKDIR/supabase/migrations" "$DB_WORKDIR/supabase/tests"
+
+          # Only active .sql migrations are copied. Archived .draft files and
+          # the repository's Supabase link/cache state are deliberately excluded.
+          cp "$GITHUB_WORKSPACE"/supabase/migrations/*.sql "$DB_WORKDIR/supabase/migrations/"
+          cp "$GITHUB_WORKSPACE"/supabase/tests/task-cloud-persistence.test.sql \
+            "$DB_WORKDIR/supabase/tests/"
+          if [[ ! -f "$DB_WORKDIR/supabase/migrations/20261204210125_tasks_cloud_persistence.sql" ]]; then
+            echo "::error::Required canonical migration 20261204210125_tasks_cloud_persistence.sql is missing from this branch; refusing to validate a partial migration chain."
+            exit 1
+          fi
+          test ! -e "$DB_WORKDIR/supabase/migrations/20261204120000_task_import_versioning.sql"
+
+          cat > "$DB_WORKDIR/supabase/config.toml" <<'TOML'
+          project_id = "aiask-migration-ci"
+
+          [api]
+          enabled = false
+
+          [db]
+          port = 54322
+          shadow_port = 54320
+          major_version = 17
+
+          [db.migrations]
+          enabled = true
+
+          [db.seed]
+          enabled = false
+
+          [auth]
+          enabled = true
+
+          [storage]
+          enabled = true
+
+          [studio]
+          enabled = false
+          TOML
+
+      - name: Start minimal Supabase PostgreSQL 17 stack
+        id: supabase-start
+        working-directory: ${{ runner.temp }}/aiask-database-ci
+        run: >-
+          supabase start
+          --exclude realtime,imgproxy,kong,mailpit,postgrest,postgres-meta,studio,edge-runtime,logflare,vector,supavisor
+
+      - name: Apply the complete migration chain to the disposable database
+        working-directory: ${{ runner.temp }}/aiask-database-ci
+        run: supabase db reset --no-seed
+
+      - name: Run PostgreSQL runtime and security tests
+        working-directory: ${{ runner.temp }}/aiask-database-ci
+        run: supabase test db
+
+      - name: Verify failed migrations roll back atomically
+        shell: bash
+        working-directory: ${{ runner.temp }}/aiask-database-ci
+        run: |
+          set -euo pipefail
+          probe="supabase/migrations/20990101000000_ci_atomicity_probe.sql"
+          log="$RUNNER_TEMP/aiask-db-rollback-probe.log"
+          test ! -e "$probe"
+          cat > "$probe" <<'SQL'
+          create table public.aiask_ci_atomicity_probe (id integer primary key);
+          select 1 / 0;
+          SQL
+
+          if supabase db push --local >"$log" 2>&1; then
+            cat "$log"
+            echo "The intentionally invalid disposable migration unexpectedly succeeded." >&2
+            exit 1
+          fi
+          if ! grep -Fq 'division by zero' "$log"; then
+            cat "$log"
+            echo "The disposable migration failed for a reason other than the expected SQL error." >&2
+            exit 1
+          fi
+          cat "$log"
+
+          # The command is local-only: this temporary workspace has no link
+          # metadata, project token, database password, or remote URL.
+          supabase db query --local --read-only \
+            "select 1 / case when to_regclass('public.aiask_ci_atomicity_probe') is null and not exists (select 1 from supabase_migrations.schema_migrations where version = '20990101000000') then 1 else 0 end as rollback_verified"
+
+      - name: Stop disposable Supabase stack
+        if: always()
+        continue-on-error: true
+        working-directory: ${{ runner.temp }}/aiask-database-ci
+        run: supabase stop --no-backup
