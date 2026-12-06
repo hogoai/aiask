@@ -124,16 +124,29 @@ select ok(
   'all authenticated task RPCs are executable only by authenticated users'
 );
 select ok(
-  to_regprocedure('public.start_idea_import_batch(jsonb,integer,boolean)') is not null
-  and to_regprocedure('public.import_local_idea(uuid,text,text,text)') is not null
-  and exists(
-    select 1 from pg_catalog.pg_constraint
-    where conrelid = 'public.workspace_import_items'::regclass
-      and conname = 'workspace_import_items_record_type_check'
-      and pg_catalog.pg_get_constraintdef(oid) like '%idea%'
-       and pg_catalog.pg_get_constraintdef(oid) like '%task%'
+  pg_catalog.to_regprocedure('public.start_idea_import_batch(text,integer)') is not null,
+  'the legacy Notes import-batch RPC retains its declared signature'
+);
+select ok(
+  pg_catalog.to_regprocedure('public.import_local_idea(uuid,text,text,uuid,text,text,text,text,timestamptz,timestamptz,timestamptz)') is not null,
+  'the legacy Notes import-item RPC retains its declared signature'
+);
+select ok(
+  exists(
+    select 1
+    from pg_catalog.pg_constraint c
+    join pg_catalog.pg_attribute a
+      on a.attrelid = c.conrelid
+     and a.attnum = any(c.conkey)
+     and a.attname = 'record_type'
+    where c.conrelid = 'public.workspace_import_items'::regclass
+      and c.contype = 'c'
+      and pg_catalog.pg_get_constraintdef(c.oid) like '%= ANY%'
+      and pg_catalog.pg_get_constraintdef(c.oid) like '%idea%'
+      and pg_catalog.pg_get_constraintdef(c.oid) like '%task%'
+      and pg_catalog.pg_get_constraintdef(c.oid) like '%calendar_event%'
   ),
-  'the shared import ledger retains the existing Notes and Ideas import contract'
+  'the record_type CHECK retains the legacy idea and calendar_event values and supports task imports'
 );
 
 insert into auth.users
