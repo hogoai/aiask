@@ -67,7 +67,7 @@ select ok(
 select ok(
   exists(select 1 from pg_catalog.pg_policies
          where schemaname = 'public' and tablename = 'tasks'
-           and cmd = 'SELECT' and roles @> array['authenticated']),
+           and cmd = 'SELECT' and roles @> ARRAY['authenticated'::name]),
   'authenticated task reads remain policy-controlled'
 );
 select ok(

@@ -1,0 +1,3 @@
+# Preserve the exact archived draft bytes used by integrity tests on all platforms.
+supabase/migration-drafts/phase-2a/20261201113401_tasks_cloud_persistence.sql.draft -text
+supabase/migration-drafts/phase-2a/20261204120000_task_import_versioning.sql.draft -text
