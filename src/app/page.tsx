@@ -6,7 +6,7 @@ import PlannerAIChat from "./PlannerAIChat";
 import NotesAIChat from "./NotesAIChat";
 import { applyPlannerChange, buildCalendarPlannerContext, buildTodoPlannerContext } from "../lib/planner/ai-planner";
 
-import { Suspense, useEffect, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowLeft, ArrowRight, ArrowUpRight, Bell, BookOpen, CalendarDays, Check, Clock3, Compass, FileText, Inbox, Lightbulb, Menu, MessageCircleQuestion, MoreHorizontal, Pencil, Plus, Send, Sparkles, Trash2, X } from "lucide-react";
@@ -25,13 +25,14 @@ import { PARTNER_ROLE_ID, validateAIASKOutput, type NotesChatAction, type Partne
 import { IDEA_KEY, inspectLocalIdeas, synchronizePlannerData, type IdeaRecord, type IdeaStatus, type NoteType } from "../lib/workspace/browser-records";
 import { deleteCloudIdea, createCloudIdea, loadCloudIdeas, updateCloudIdea } from "../lib/workspace/notes-client";
 import { readWorkMemory, validateExtractedWorkMemory, workMemoryDuplicateKey, workMemoryKeyForAccount, WORK_MEMORY_KEY, type WorkMemoryItem, type WorkMemoryStatus } from "../lib/workspace/work-memory";
+import { TaskClientError, useCloudTasks, type ClientTask, type ClientTaskChanges, type ClientTaskWrite } from "../lib/tasks/client";
 
 type IdeaInboxFilter = "All" | "Inbox" | "In progress" | "Done";
 type NotesView = "daily" | "all";
 type DocumentSource = { id: string; title: string };
 type DocumentPlannerDraft = { title: string; description: string; sourceDocument?: DocumentSource };
-type PlannerEvent = { ownerId?: string; id: string; ideaId: string | null; todoId: string | null; title: string; scheduledDate: string; scheduledTime: string | null; description: string; priority?: TaskPriority; completed?: boolean; createdAt: string; origin?: "calendar" | "task-deadline"; sourceDocumentId?: string; sourceDocumentTitle?: string };
-type PlannerTodo = { ownerId?: string; originConversationId?: string; id: string; ideaId: string | null; eventId: string | null; title: string; description?: string; dueDate: string; status: "Open" | "Done"; priority?: TaskPriority; createdAt?: string; completedAt?: string; updatedAt?: string; remindAt?: string; remindedAt?: string; reminderPending?: boolean; sourceDocumentId?: string; sourceDocumentTitle?: string };
+type PlannerEvent = { ownerId?: string; cloudTaskId?: string; id: string; ideaId: string | null; todoId: string | null; title: string; scheduledDate: string; scheduledTime: string | null; description: string; priority?: TaskPriority; completed?: boolean; createdAt: string; origin?: "calendar" | "task-deadline"; sourceDocumentId?: string; sourceDocumentTitle?: string };
+type PlannerTodo = { ownerId?: string; originConversationId?: string; id: string; ideaId: string | null; eventId: string | null; title: string; description?: string; dueDate: string; status: "Open" | "Done"; priority?: TaskPriority; createdAt?: string; completedAt?: string; updatedAt?: string; remindAt?: string; remindedAt?: string; reminderPending?: boolean; sourceDocumentId?: string; sourceDocumentTitle?: string; version?: number };
 type PlannerData = { events: PlannerEvent[]; todos: PlannerTodo[] };
 
 function parseDocumentPlannerDraft(raw: string | null): DocumentPlannerDraft | null {
@@ -81,6 +82,11 @@ function toDateTimeLocalValue(date: Date) {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 }
 
+function isFutureReminderTime(value: string) {
+  const timestamp = new Date(value).getTime();
+  return Number.isFinite(timestamp) && timestamp > Date.now();
+}
+
 function noteType(item: IdeaRecord): NoteType { return item.type ?? "Idea"; }
 
 function workflowTitleFromNote(item: IdeaRecord) {
@@ -122,6 +128,28 @@ function countEventPriorities(events: PlannerEvent[], todos: PlannerTodo[]) {
   }, { urgent: 0, attention: 0, onTrack: 0 });
 }
 
+function plannerTodoFromCloud(task: ClientTask, ownerId: string): PlannerTodo {
+  return {
+    ownerId, id: task.id, ideaId: task.ideaId, eventId: null, title: task.title,
+    description: task.description, dueDate: task.dueDate ?? "", status: task.status === "done" ? "Done" : "Open",
+    priority: task.priority, createdAt: task.createdAt, updatedAt: task.updatedAt, completedAt: task.completedAt ?? undefined,
+    remindAt: task.remindAt ?? undefined, remindedAt: task.remindedAt ?? undefined,
+    reminderPending: task.reminderPending ?? undefined, sourceDocumentId: task.sourceDocumentId ?? undefined,
+    originConversationId: task.originConversationId ?? undefined, version: task.version,
+  };
+}
+
+function cloudWriteFromPlanner(todo: PlannerTodo): ClientTaskWrite {
+  return {
+    title: todo.title.trim(), description: todo.description?.trim() ?? "",
+    status: todo.status === "Done" ? "done" : "open", priority: getTaskPriority(todo.priority),
+    dueDate: todo.dueDate || null, remindAt: todo.remindAt ?? null, remindedAt: todo.remindedAt ?? null,
+    reminderPending: todo.reminderPending ?? null, completedAt: todo.status === "Done" ? todo.completedAt ?? null : null,
+    ideaId: todo.ideaId, sourceDocumentId: todo.sourceDocumentId ?? null,
+    originConversationId: todo.originConversationId ?? null,
+  };
+}
+
 
 export default function Home() {
   return <Suspense fallback={<main className="wrap auth-gate-loading" role="status">Opening AIASK…</main>}><HomeContent /></Suspense>;
@@ -130,6 +158,9 @@ export default function Home() {
 function HomeContent() {
   const workflowAccount = useWorkspaceAccount();
   const workflowOwnerId = workflowAccount.status === "ready" ? workflowAccount.userId : null;
+  const cloudTaskMode = isSupabaseConfigured();
+  const taskCloud = useCloudTasks(workflowOwnerId, cloudTaskMode && workflowAccount.status === "ready" && Boolean(workflowOwnerId));
+  const { update: updateCloudTask } = taskCloud;
   const router = useRouter();
   const searchParams = useSearchParams();
   const queryString = searchParams.toString();
@@ -153,6 +184,13 @@ function HomeContent() {
   const [workMemoryFeedback, setWorkMemoryFeedback] = useState<{ memoId: string; message: string; error?: boolean } | null>(null);
   const [draftOrigin, setDraftOrigin] = useState<{ ownerId: string; conversationId: string } | null>(null);
   const [plannerData, setPlannerData] = useState<PlannerData>({ events: [], todos: [] });
+  const pendingCloudCreateRef = useRef<{ fingerprint: string; requestId: string } | null>(null);
+  const [editingTodoId, setEditingTodoId] = useState<string | null>(null);
+  const [editingTodoOwnerKey, setEditingTodoOwnerKey] = useState<string | null>(null);
+  const [editTodoTitle, setEditTodoTitle] = useState("");
+  const [editTodoDescription, setEditTodoDescription] = useState("");
+  const [editTodoDueDate, setEditTodoDueDate] = useState("");
+  const [editTodoReminderAt, setEditTodoReminderAt] = useState("");
   const [todayDate, setTodayDate] = useState("");
   const [calendarCursor, setCalendarCursor] = useState(() => new Date(new Date().getFullYear(), new Date().getMonth(), 1));
   const [selectedCalendarDate, setSelectedCalendarDate] = useState(() => toDateInputValue(new Date()));
@@ -165,12 +203,15 @@ function HomeContent() {
   const [eventIdeaId, setEventIdeaId] = useState("");
   const [todoTitle, setTodoTitle] = useState("");
   const [todoDescription, setTodoDescription] = useState("");
+  const [todoDraftScopeKey, setTodoDraftScopeKey] = useState<string | null>(null);
   const [todoSourceDocument, setTodoSourceDocument] = useState<DocumentSource | null>(null);
   const [todoDueDate, setTodoDueDate] = useState("");
   const [todoReminderAt, setTodoReminderAt] = useState("");
   const [reminderError, setReminderError] = useState("");
   const [notificationPermission, setNotificationPermission] = useState<NotificationPermission | "unsupported">("default");
   const [activeReminderId, setActiveReminderId] = useState<string | null>(null);
+  const [activeReminderOwnerKey, setActiveReminderOwnerKey] = useState<string | null>(null);
+  const activeBrowserNotificationRef = useRef<Notification | null>(null);
   const [rescheduleReminderAt, setRescheduleReminderAt] = useState("");
   const [rescheduleOpen, setRescheduleOpen] = useState(false);
   const [todoIdeaId, setTodoIdeaId] = useState("");
@@ -180,10 +221,10 @@ function HomeContent() {
   const [notesReloadKey, setNotesReloadKey] = useState(0);
   const [ideasIncomplete, setIdeasIncomplete] = useState(false);
   const [storageError, setStorageError] = useState("");
-  const [plannerNotice, setPlannerNotice] = useState("");
+  const [plannerNoticeState, setPlannerNoticeState] = useState<{ scopeKey: string | null; message: string } | null>(null);
   const [linkDocumentDraft, setLinkDocumentDraft] = useState<DocumentPlannerDraft | null>(null);
   const [linkExistingTodoId, setLinkExistingTodoId] = useState("");
-  const [noteWorkflowNotice, setNoteWorkflowNotice] = useState<{ message: string; undoTodoId?: string; error?: boolean } | null>(null);
+  const [noteWorkflowNoticeState, setNoteWorkflowNoticeState] = useState<{ scopeKey: string | null; message: string; undoTodoId?: string; error?: boolean } | null>(null);
   const [selectedIdea, setSelectedIdea] = useState<IdeaRecord | null>(null);
   const [ideaAnalysis, setIdeaAnalysis] = useState<{ ideaId: string; partnerRole: PartnerRole; result: PartnerResponse; saved: boolean } | null>(null);
   const [analyzingIdeaId, setAnalyzingIdeaId] = useState<string | null>(null);
@@ -238,21 +279,70 @@ function HomeContent() {
     ? [[selectedNoteDate, visibleInboxIdeas] as const]
     : inboxNoteDates.map(date => [date, visibleInboxIdeas.filter(item => toDateInputValue(new Date(item.createdAt)) === date)] as const);
   const currentViewKey = notesViewContextKey(visibleInboxIdeas);
+  const plannerScopeReady = workflowAccount.status === "ready" && (!cloudTaskMode || Boolean(workflowOwnerId));
+  const plannerScopeKey = !cloudTaskMode ? "local-demo" : plannerScopeReady ? "user:" + workflowOwnerId : null;
+  const plannerNotice = plannerNoticeState?.scopeKey === plannerScopeKey ? plannerNoticeState.message : "";
+  const setPlannerNotice = useCallback((message: string) => {
+    setPlannerNoticeState(message ? { scopeKey: plannerScopeKey, message } : null);
+  }, [plannerScopeKey]);
+  const noteWorkflowNotice = noteWorkflowNoticeState?.scopeKey === plannerScopeKey ? noteWorkflowNoticeState : null;
+  function setNoteWorkflowNotice(notice: { message: string; undoTodoId?: string; error?: boolean } | null) {
+    setNoteWorkflowNoticeState(notice ? { ...notice, scopeKey: plannerScopeKey } : null);
+  }
+  const todoDraftBelongsToScope = todoDraftScopeKey === plannerScopeKey;
+  const beginTodoDraftForCurrentScope = useCallback(() => {
+    if (todoDraftScopeKey !== plannerScopeKey) {
+      setTodoTitle("");
+      setTodoDescription("");
+      setTodoSourceDocument(null);
+      setTodoDueDate("");
+      setTodoReminderAt("");
+      setTodoIdeaId("");
+      setDraftOrigin(null);
+    }
+    setTodoDraftScopeKey(plannerScopeKey);
+  }, [plannerScopeKey, todoDraftScopeKey]);
+  const visibleTodos = useMemo(() => {
+    if (!cloudTaskMode) return plannerData.todos;
+    if (!workflowOwnerId || workflowAccount.status !== "ready" || taskCloud.ownerId !== workflowOwnerId) return [];
+    return taskCloud.tasks.map(task => plannerTodoFromCloud(task, workflowOwnerId));
+  }, [cloudTaskMode, plannerData.todos, taskCloud.ownerId, taskCloud.tasks, workflowAccount.status, workflowOwnerId]);
+  const cloudTaskIds = useMemo(() => new Set(visibleTodos.map(todo => todo.id)), [visibleTodos]);
+  const cloudDeadlineEvents = useMemo<PlannerEvent[]>(() => cloudTaskMode ? visibleTodos.filter(todo => todo.dueDate
+    && !plannerData.events.some(event => event.cloudTaskId === todo.id && event.scheduledDate === todo.dueDate)).map(todo => ({
+    ownerId: todo.ownerId, id: `cloud-task-deadline:${todo.id}`, todoId: todo.id, ideaId: todo.ideaId,
+    title: todo.title, scheduledDate: todo.dueDate, scheduledTime: null, description: todo.title,
+    priority: getTaskPriority(todo.priority), createdAt: todo.createdAt ?? "",
+    origin: "task-deadline", sourceDocumentId: todo.sourceDocumentId,
+  })) : [], [cloudTaskMode, plannerData.events, visibleTodos]);
+  const calendarEvents = useMemo(() => [
+    ...plannerData.events.filter(event => !(event.origin === "task-deadline" && event.todoId && cloudTaskIds.has(event.todoId)))
+      .map(event => event.cloudTaskId ? { ...event, completed: visibleTodos.find(todo => todo.id === event.cloudTaskId)?.status === "Done", priority: visibleTodos.find(todo => todo.id === event.cloudTaskId)?.priority ?? event.priority } : event),
+    ...cloudDeadlineEvents,
+  ], [cloudDeadlineEvents, cloudTaskIds, plannerData.events, visibleTodos]);
   const monthStart = new Date(calendarCursor.getFullYear(), calendarCursor.getMonth(), 1);
   const calendarGridStart = new Date(monthStart.getFullYear(), monthStart.getMonth(), 1 - ((monthStart.getDay() + 6) % 7));
   const calendarDates = Array.from({ length: 42 }, (_, index) => {
     const day = new Date(calendarGridStart.getFullYear(), calendarGridStart.getMonth(), calendarGridStart.getDate() + index);
     return { date: toDateInputValue(day), day: day.getDate(), inMonth: day.getMonth() === calendarCursor.getMonth() };
   });
-  const selectedDateEvents = plannerData.events.filter(event => event.scheduledDate === selectedCalendarDate).sort((a, b) => (a.scheduledTime ?? "").localeCompare(b.scheduledTime ?? ""));
+  const selectedDateEvents = calendarEvents.filter(event => event.scheduledDate === selectedCalendarDate).sort((a, b) => (a.scheduledTime ?? "").localeCompare(b.scheduledTime ?? ""));
   function priorityForEvent(event: PlannerEvent) {
-    return getTaskPriority(plannerData.todos.find(todo => todo.id === event.todoId || todo.eventId === event.id)?.priority ?? event.priority);
+    return getTaskPriority(visibleTodos.find(todo => todo.id === event.todoId || todo.eventId === event.id)?.priority ?? event.priority);
   }
-  const openTodos = plannerData.todos.filter(todo => todo.status !== "Done");
-  const doneTodos = plannerData.todos.filter(todo => todo.status === "Done");
-  const activeReminder = plannerData.todos.find(todo => todo.id === activeReminderId && todo.status !== "Done") ?? null;
-  const calendarAIContext = buildCalendarPlannerContext(selectedCalendarDate, plannerData.events, plannerData.todos, ideas);
-  const todosAIContext = buildTodoPlannerContext(plannerData.todos, plannerData.events, ideas);
+  const openTodos = visibleTodos.filter(todo => todo.status !== "Done");
+  const doneTodos = visibleTodos.filter(todo => todo.status === "Done");
+  const accountScopedTodos = useMemo(() => plannerScopeReady ? visibleTodos : [], [plannerScopeReady, visibleTodos]);
+  const accountOpenTodoCount = accountScopedTodos.filter(todo => todo.status !== "Done").length;
+  const activeReminder = activeReminderOwnerKey === plannerScopeKey
+    ? accountScopedTodos.find(todo => todo.id === activeReminderId && todo.status !== "Done") ?? null
+    : null;
+  const activateReminder = useCallback((id: string) => {
+    setActiveReminderOwnerKey(plannerScopeKey);
+    setActiveReminderId(id);
+  }, [plannerScopeKey]);
+  const calendarAIContext = buildCalendarPlannerContext(selectedCalendarDate, calendarEvents, visibleTodos, ideas);
+  const todosAIContext = buildTodoPlannerContext(visibleTodos, calendarEvents, ideas);
 
   function selectNoteForAIChat(id: string) {
     setChatNoteId(id);
@@ -278,16 +368,36 @@ function HomeContent() {
   }, []);
 
   useEffect(() => {
-    if (!storageReady || activeReminderId) return;
+    activeBrowserNotificationRef.current?.close();
+    activeBrowserNotificationRef.current = null;
+    return () => {
+      activeBrowserNotificationRef.current?.close();
+      activeBrowserNotificationRef.current = null;
+    };
+  }, [plannerScopeKey]);
+
+  useEffect(() => {
+    if (!storageReady || !plannerScopeReady || activeReminder) return;
     function checkForReminder() {
-      const pendingTodo = plannerData.todos.find(todo => todo.status !== "Done" && todo.reminderPending);
+      const pendingTodo = accountScopedTodos.find(todo => todo.status !== "Done" && todo.reminderPending);
       if (pendingTodo) {
-        setActiveReminderId(pendingTodo.id);
+        activateReminder(pendingTodo.id);
         return;
       }
       const now = Date.now();
-      const dueTodo = plannerData.todos.find(todo => todo.status !== "Done" && todo.remindAt && !todo.remindedAt && new Date(todo.remindAt).getTime() <= now);
+      const dueTodo = accountScopedTodos.find(todo => todo.status !== "Done" && todo.remindAt && !todo.remindedAt && new Date(todo.remindAt).getTime() <= now);
       if (!dueTodo) return;
+      if (cloudTaskMode) {
+        activateReminder(dueTodo.id);
+        if (dueTodo.version) void updateCloudTask(dueTodo.id, dueTodo.version, { remindedAt: new Date().toISOString(), reminderPending: true }).catch(error => setPlannerNotice(error instanceof Error ? error.message : "The reminder status could not be saved."));
+        if ("Notification" in window && Notification.permission === "granted" && document.visibilityState !== "visible") {
+          try {
+            activeBrowserNotificationRef.current?.close();
+            activeBrowserNotificationRef.current = new Notification("AIASK reminder", { body: "Next step: " + dueTodo.title });
+          } catch { /* The in-app reminder remains available. */ }
+        }
+        return;
+      }
       const nextPlanner: PlannerData = {
         ...plannerData,
         todos: plannerData.todos.map(todo => todo.id === dueTodo.id ? { ...todo, remindedAt: new Date().toISOString(), reminderPending: true } : todo),
@@ -298,15 +408,18 @@ function HomeContent() {
       } catch {
         setStorageError("The reminder appeared, but its status couldn’t be saved in this browser.");
       }
-      setActiveReminderId(dueTodo.id);
+      activateReminder(dueTodo.id);
       if ("Notification" in window && Notification.permission === "granted" && document.visibilityState !== "visible") {
-        try { new Notification("AIASK reminder", { body: `Next step: ${dueTodo.title}` }); } catch { /* The in-app reminder remains available. */ }
+        try {
+          activeBrowserNotificationRef.current?.close();
+          activeBrowserNotificationRef.current = new Notification("AIASK reminder", { body: "Next step: " + dueTodo.title });
+        } catch { /* The in-app reminder remains available. */ }
       }
     }
     checkForReminder();
     const timer = window.setInterval(checkForReminder, 10000);
     return () => window.clearInterval(timer);
-  }, [activeReminderId, plannerData, storageReady]);
+  }, [activeReminder, plannerData, accountScopedTodos, plannerScopeReady, storageReady, cloudTaskMode, updateCloudTask, activateReminder, setPlannerNotice]);
 
   useEffect(() => {
     const params = new URLSearchParams(queryString);
@@ -318,6 +431,7 @@ function HomeContent() {
         const documentDraft = parseDocumentPlannerDraft(rawDocumentDraft);
         const nextStep = documentDraft?.title || window.localStorage.getItem("aiask-next-step-draft")?.trim();
         if (nextStep) {
+          beginTodoDraftForCurrentScope();
           setTodoTitle(nextStep);
           if (documentDraft) {
             setTodoDescription(documentDraft.description);
@@ -352,7 +466,7 @@ function HomeContent() {
     } catch {
       setStorageError("We couldn’t read your next-step draft from this browser.");
     }
-  }, [queryString, workflowAccount.status, workflowOwnerId]);
+  }, [queryString, workflowAccount.status, workflowOwnerId, beginTodoDraftForCurrentScope, setPlannerNotice]);
 
   useEffect(() => {
     if (new URLSearchParams(queryString).get("continueCalendar") !== "1") return;
@@ -371,7 +485,7 @@ function HomeContent() {
     } catch {
       setStorageError("We couldn’t read the Calendar draft from this browser.");
     }
-  }, [queryString]);
+  }, [queryString, setPlannerNotice]);
 
   useEffect(() => {
     let active = true;
@@ -476,7 +590,7 @@ function HomeContent() {
       setStorageReady(true);
     }
     return () => { active = false; };
-  }, [workflowAccount.status, workflowOwnerId, notesReloadKey]);
+  }, [workflowAccount.status, workflowOwnerId, notesReloadKey, setPlannerNotice]);
 
   useEffect(() => {
     if (!isSupabaseConfigured() || (view === "home" && !captureOpen)) { setAuthReady(true); return; }
@@ -798,7 +912,7 @@ function HomeContent() {
       }
       setSelectedIdea(next.find(item => item.id === checkInIdea.id) ?? null);
 
-      const matchingTodo = plannerData.todos.some(todo => todo.ideaId === checkInIdea.id && todo.title.trim() === nextStep);
+      const matchingTodo = visibleTodos.some(todo => todo.ideaId === checkInIdea.id && todo.title.trim() === nextStep);
       if (nextStep && !matchingTodo) {
         const todo: PlannerTodo = {
           id: crypto.randomUUID(),
@@ -811,8 +925,10 @@ function HomeContent() {
           createdAt: now,
           updatedAt: now,
         };
-        if (!persistPlanner({ ...plannerData, todos: [todo, ...plannerData.todos] })) {
-          setCheckInSaveError("Progress was saved. The next step couldn’t be added to To-do. Please check your browser storage and try saving again.");
+        if (cloudTaskMode ? !await createCloudTodo(todo) : !persistPlanner({ ...plannerData, todos: [todo, ...plannerData.todos] })) {
+          setCheckInSaveError(cloudTaskMode
+            ? "Progress was saved, but the next step couldn’t be added to cloud To-do. Review the error and try again."
+            : "Progress was saved. The next step couldn’t be added to To-do. Please check your browser storage and try saving again.");
           return;
         }
       }
@@ -839,13 +955,63 @@ function HomeContent() {
     }
   }
 
+  async function createCloudTodo(todo: PlannerTodo): Promise<PlannerTodo | null> {
+    if (!workflowOwnerId || taskCloud.ownerId !== workflowOwnerId) {
+      setPlannerNotice("Your signed-in account is still being verified. The task was not saved.");
+      return null;
+    }
+    const write = cloudWriteFromPlanner(todo);
+    const fingerprint = JSON.stringify(write);
+    const pending = pendingCloudCreateRef.current;
+    const requestId = pending?.fingerprint === fingerprint ? pending.requestId : crypto.randomUUID();
+    pendingCloudCreateRef.current = { fingerprint, requestId };
+    try {
+      const created = await taskCloud.create(requestId, write);
+      pendingCloudCreateRef.current = null;
+      return plannerTodoFromCloud(created, workflowOwnerId);
+    } catch (error) {
+      setPlannerNotice(error instanceof Error ? error.message : "The task could not be saved. Its result has not been confirmed.");
+      return null;
+    }
+  }
+
+  async function updateCloudTodo(todo: PlannerTodo, changes: ClientTaskChanges): Promise<PlannerTodo | null> {
+    if (!workflowOwnerId || taskCloud.ownerId !== workflowOwnerId || !todo.version) {
+      setPlannerNotice("This task is not ready to update. Reload the list and try again.");
+      return null;
+    }
+    try {
+      const updated = await taskCloud.update(todo.id, todo.version, changes);
+      return plannerTodoFromCloud(updated, workflowOwnerId);
+    } catch (error) {
+      if (error instanceof TaskClientError && error.status === 409) void taskCloud.reload();
+      setPlannerNotice(error instanceof Error ? error.message : "The task update could not be confirmed.");
+      return null;
+    }
+  }
+
+  async function deleteCloudTodo(todo: PlannerTodo): Promise<boolean> {
+    if (!workflowOwnerId || taskCloud.ownerId !== workflowOwnerId || !todo.version) {
+      setPlannerNotice("This task is not ready to delete. Reload the list and try again.");
+      return false;
+    }
+    try {
+      await taskCloud.remove(todo.id, todo.version);
+      return true;
+    } catch (error) {
+      if (error instanceof TaskClientError && error.status === 409) void taskCloud.reload();
+      setPlannerNotice(error instanceof Error ? error.message : "The task deletion could not be confirmed.");
+      return false;
+    }
+  }
+
   async function confirmNotesChatAction(action: NotesChatAction, scope: "selected-note" | "current-view" | "workspace-notes") {
     if (action.action === "create_todo") {
       const title = action.title.trim();
       if (!title) return { ok: false, message: "The suggested task has no title." };
       const linkedIdea = scope === "workspace-notes" ? null : ideas.find(item => item.id === action.noteId) ?? null;
       const dueDate = action.dueDate ?? "";
-      const duplicate = plannerData.todos.some(todo => todo.status === "Open"
+      const duplicate = visibleTodos.some(todo => todo.status === "Open"
         && todo.title.trim().replace(/\s+/g, " ").toLocaleLowerCase() === title.replace(/\s+/g, " ").toLocaleLowerCase()
         && todo.dueDate === dueDate);
       if (duplicate) return { ok: false, message: "A matching open To-do already exists. Review it before adding another." };
@@ -853,12 +1019,16 @@ function HomeContent() {
       const todoId = crypto.randomUUID();
       const eventId = dueDate ? crypto.randomUUID() : null;
       const ownerId = workflowAccount.status === "ready" ? workflowAccount.userId ?? undefined : undefined;
-      const todo: PlannerTodo = { ownerId, id: todoId, eventId, ideaId: linkedIdea?.id ?? null, title, dueDate, status: "Open", priority: "onTrack", createdAt: now, updatedAt: now };
+      const todo: PlannerTodo = { ownerId, id: todoId, eventId: cloudTaskMode ? null : eventId, ideaId: linkedIdea?.id ?? null, title, dueDate, status: "Open", priority: "onTrack", createdAt: now, updatedAt: now };
       const event: PlannerEvent | null = eventId ? { ownerId, id: eventId, todoId, ideaId: linkedIdea?.id ?? null, title, scheduledDate: dueDate, scheduledTime: null, description: title, priority: "onTrack", createdAt: now, origin: "task-deadline" } : null;
-      if (!persistPlanner({ todos: [todo, ...plannerData.todos], events: event ? [...plannerData.events, event] : plannerData.events })) {
-        return { ok: false, message: "The To-do could not be saved. Check browser storage and try again." };
+      if (cloudTaskMode) {
+        if (!await createCloudTodo(todo)) return { ok: false, message: "The To-do could not be saved. Review the error and try again." };
+      } else {
+        if (!persistPlanner({ todos: [todo, ...plannerData.todos], events: event ? [...plannerData.events, event] : plannerData.events })) {
+          return { ok: false, message: "The To-do could not be saved. Check browser storage and try again." };
+        }
       }
-      window.dispatchEvent(new CustomEvent(TASK_CREATED_EVENT, { detail: { record: todo, createdAt: now } }));
+      if (!cloudTaskMode) window.dispatchEvent(new CustomEvent(TASK_CREATED_EVENT, { detail: { record: todo, createdAt: now } }));
       if (dueDate) {
         const due = dateFromInput(dueDate);
         setSelectedCalendarDate(dueDate);
@@ -895,6 +1065,7 @@ function HomeContent() {
   }
 
   function confirmAIPlannerChange(change: PlannerChange, conversationId: string): string | null {
+    if (cloudTaskMode) return "AI Planner task changes are unavailable until this signed-in task is connected to its cloud write workflow.";
     const applied = applyPlannerChange(plannerData, change, {
       now: new Date().toISOString(),
       ownerId: workflowOwnerId ?? undefined,
@@ -917,9 +1088,9 @@ function HomeContent() {
     return null;
   }
 
-  function linkSelectedTaskToDocument() {
+  async function linkSelectedTaskToDocument() {
     const source = linkDocumentDraft?.sourceDocument;
-    const task = plannerData.todos.find(item => item.id === linkExistingTodoId);
+    const task = visibleTodos.find(item => item.id === linkExistingTodoId);
     if (!source || !task) return;
     if (task.sourceDocumentId === source.id) {
       setPlannerNotice("This To-do is already linked to the selected document.");
@@ -927,6 +1098,13 @@ function HomeContent() {
     }
     if (task.sourceDocumentId) {
       setPlannerNotice("This To-do is already linked to another document. Review it in the document library before changing its source.");
+      return;
+    }
+    if (cloudTaskMode) {
+      if (!await updateCloudTodo(task, { sourceDocumentId: source.id })) return;
+      setPlannerNotice(`“${task.title}” is now linked to “${source.title}”.`);
+      setLinkDocumentDraft(null);
+      setLinkExistingTodoId("");
       return;
     }
     const todos = plannerData.todos.map(item => item.id === task.id
@@ -942,7 +1120,7 @@ function HomeContent() {
     }
   }
 
-  function addCalendarEvent(event: React.FormEvent<HTMLFormElement>) {
+  async function addCalendarEvent(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!eventTitle.trim() || !eventDate) return;
     const reminderDate = eventReminderAt ? new Date(eventReminderAt) : null;
@@ -961,21 +1139,32 @@ function HomeContent() {
     const todoId = crypto.randomUUID();
     const ownerId = workflowAccount.status === "ready" ? workflowAccount.userId ?? undefined : undefined;
     const calendarEvent: PlannerEvent = { ownerId, id: eventId, todoId, ideaId: eventIdeaId || null, title: eventTitle.trim(), scheduledDate: eventDate, scheduledTime: eventTime || null, description: eventDescription.trim() || eventTitle.trim(), priority: eventPriority, createdAt: now, origin: "calendar", sourceDocumentId: eventSourceDocument?.id };
-    const linkedTodo: PlannerTodo = { ownerId, id: todoId, eventId, ideaId: eventIdeaId || null, title: eventTitle.trim(), description: eventDescription.trim(), dueDate: eventDate, status: "Open", priority: eventPriority, createdAt: now, remindAt: reminderDate?.toISOString(), sourceDocumentId: eventSourceDocument?.id };
-    if (persistPlanner({ events: [...plannerData.events, calendarEvent], todos: [...plannerData.todos, linkedTodo] })) {
+    const linkedTodo: PlannerTodo = { ownerId, id: todoId, eventId: cloudTaskMode ? null : eventId, ideaId: eventIdeaId || null, title: eventTitle.trim(), description: eventDescription.trim(), dueDate: eventDate, status: "Open", priority: eventPriority, createdAt: now, remindAt: reminderDate?.toISOString(), sourceDocumentId: eventSourceDocument?.id };
+    let saved = false;
+    let calendarSaved = true;
+    if (cloudTaskMode) {
+      const savedTodo = await createCloudTodo(linkedTodo);
+      if (savedTodo) {
+        saved = true;
+        calendarSaved = persistPlanner({ events: [...plannerData.events, { ...calendarEvent, cloudTaskId: savedTodo.id, todoId: null }], todos: plannerData.todos });
+      }
+    } else saved = persistPlanner({ events: [...plannerData.events, calendarEvent], todos: [...plannerData.todos, linkedTodo] });
+    if (saved) {
       setSelectedCalendarDate(eventDate);
       setCalendarCursor(new Date(dateFromInput(eventDate).getFullYear(), dateFromInput(eventDate).getMonth(), 1));
-      window.dispatchEvent(new CustomEvent(TASK_CREATED_EVENT, { detail: { record: linkedTodo, createdAt: now } }));
+      if (!cloudTaskMode) window.dispatchEvent(new CustomEvent(TASK_CREATED_EVENT, { detail: { record: linkedTodo, createdAt: now } }));
       setEventTitle(""); setEventDescription(""); setEventTime(""); setEventReminderAt(""); setEventSourceDocument(null); setEventIdeaId(""); setNewEventPriority("onTrack");
-      setPlannerNotice(`“${calendarEvent.title}” was added to Calendar and To-do for ${formatScheduleDate(eventDate)}${reminderDate ? `, with a reminder for ${formatDate(reminderDate.toISOString())}` : ""}.`);
+      setPlannerNotice(calendarSaved
+        ? `“${calendarEvent.title}” was added to Calendar and To-do for ${formatScheduleDate(eventDate)}${reminderDate ? `, with a reminder for ${formatDate(reminderDate.toISOString())}` : ""}.`
+        : "The task was saved to your cloud account, but its timed Calendar event could not be saved in this browser. Its due date still appears on Calendar.");
     }
   }
 
-  function addTodo(event: React.FormEvent<HTMLFormElement>) {
+  async function addTodo(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!todoTitle.trim()) return;
+    if (!plannerScopeKey || !todoDraftBelongsToScope || !todoTitle.trim()) return;
     const titleKey = todoTitle.trim().replace(/\s+/g, " ").toLocaleLowerCase();
-    if (todoSourceDocument && plannerData.todos.some(item => item.sourceDocumentId === todoSourceDocument.id && item.title.trim().replace(/\s+/g, " ").toLocaleLowerCase() === titleKey)) {
+    if (todoSourceDocument && visibleTodos.some(item => item.sourceDocumentId === todoSourceDocument.id && item.title.trim().replace(/\s+/g, " ").toLocaleLowerCase() === titleKey)) {
       setPlannerNotice("A matching To-do from this document already exists. Review it before adding another.");
       return;
     }
@@ -990,14 +1179,15 @@ function HomeContent() {
     const eventId = todoDueDate ? crypto.randomUUID() : null;
     const ownerId = workflowAccount.status === "ready" ? workflowAccount.userId ?? undefined : undefined;
     const hasDraftOrigin = workflowAccount.status === "ready" && workflowAccount.userId === draftOrigin?.ownerId;
-    const todo: PlannerTodo = { ownerId, originConversationId: hasDraftOrigin ? draftOrigin?.conversationId : undefined, id: todoId, eventId, ideaId: todoIdeaId || null, title: todoTitle.trim(), description: todoDescription.trim(), dueDate: todoDueDate, status: "Open", priority: todoPriority, createdAt: now, updatedAt: now, remindAt: reminderDate?.toISOString(), sourceDocumentId: todoSourceDocument?.id };
+    const todo: PlannerTodo = { ownerId, originConversationId: hasDraftOrigin ? draftOrigin?.conversationId : undefined, id: todoId, eventId: cloudTaskMode ? null : eventId, ideaId: todoIdeaId || null, title: todoTitle.trim(), description: todoDescription.trim(), dueDate: todoDueDate, status: "Open", priority: todoPriority, createdAt: now, updatedAt: now, remindAt: reminderDate?.toISOString(), sourceDocumentId: todoSourceDocument?.id };
     const calendarEvent: PlannerEvent | null = eventId ? { ownerId, id: eventId, todoId, ideaId: todoIdeaId || null, title: todo.title, scheduledDate: todoDueDate, scheduledTime: null, description: todo.description || todo.title, priority: todoPriority, createdAt: now, origin: "task-deadline", sourceDocumentId: todoSourceDocument?.id } : null;
     const nextPlanner: PlannerData = {
       todos: [todo, ...plannerData.todos],
       events: calendarEvent ? [...plannerData.events, calendarEvent] : plannerData.events,
     };
-    if (persistPlanner(nextPlanner)) {
-      window.dispatchEvent(new CustomEvent(TASK_CREATED_EVENT, { detail: { record: todo, createdAt: now } }));
+    const savedTodo = cloudTaskMode ? await createCloudTodo(todo) : persistPlanner(nextPlanner) ? todo : null;
+    if (savedTodo) {
+      if (!cloudTaskMode) window.dispatchEvent(new CustomEvent(TASK_CREATED_EVENT, { detail: { record: savedTodo, createdAt: now } }));
       if (todoDueDate) {
         const dueDate = dateFromInput(todoDueDate);
         setSelectedCalendarDate(todoDueDate);
@@ -1008,6 +1198,42 @@ function HomeContent() {
         ? `“${todo.title}” was added to To-do and Calendar for ${formatScheduleDate(todoDueDate)}${reminderDate ? `, with a reminder for ${formatDate(reminderDate.toISOString())}` : ""}.`
         : `“${todo.title}” was added to To-do${reminderDate ? `, with a reminder for ${formatDate(reminderDate.toISOString())}` : ". Add a due date to also place it on Calendar."}`);
     }
+  }
+
+  function beginEditTodo(todo: PlannerTodo) {
+    setEditingTodoId(todo.id);
+    setEditingTodoOwnerKey(plannerScopeKey);
+    setEditTodoTitle(todo.title);
+    setEditTodoDescription(todo.description ?? "");
+    setEditTodoDueDate(todo.dueDate);
+    setEditTodoReminderAt(todo.remindAt ? toDateTimeLocalValue(new Date(todo.remindAt)) : "");
+    setPlannerNotice("");
+  }
+
+  async function saveTodoEdit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const todo = visibleTodos.find(item => item.id === editingTodoId);
+    if (!todo || !editTodoTitle.trim()) return;
+    const reminder = editTodoReminderAt ? new Date(editTodoReminderAt) : null;
+    if (reminder && !isFutureReminderTime(editTodoReminderAt)) {
+      setPlannerNotice("Choose a reminder time in the future.");
+      return;
+    }
+    const title = editTodoTitle.trim();
+    const description = editTodoDescription.trim();
+    const remindAt = reminder?.toISOString() ?? null;
+    if (cloudTaskMode) {
+      const updated = await updateCloudTodo(todo, {
+        title, description, dueDate: editTodoDueDate || null, remindAt,
+        remindedAt: null, reminderPending: false,
+      });
+      if (!updated) return;
+    } else {
+      const updated = { ...todo, title, description, dueDate: editTodoDueDate, remindAt: remindAt ?? undefined, remindedAt: undefined, reminderPending: false, updatedAt: new Date().toISOString() };
+      if (!persistPlanner({ events: plannerData.events, todos: plannerData.todos.map(item => item.id === todo.id ? updated : item) })) return;
+    }
+    setEditingTodoId(null);
+    setPlannerNotice(`“${title}” was updated.`);
   }
 
   async function enableBrowserNotifications() {
@@ -1021,7 +1247,10 @@ function HomeContent() {
   }
 
   function dismissReminder() {
+    activeBrowserNotificationRef.current?.close();
+    activeBrowserNotificationRef.current = null;
     setActiveReminderId(null);
+    setActiveReminderOwnerKey(null);
     setRescheduleOpen(false);
     setRescheduleReminderAt("");
     setReminderError("");
@@ -1029,15 +1258,26 @@ function HomeContent() {
 
   function startReminder() {
     if (!activeReminder) return;
+    if (cloudTaskMode) {
+      void updateCloudTodo(activeReminder, { reminderPending: false }).then(updated => { if (updated) { dismissReminder(); setView("todos"); } });
+      return;
+    }
     const nextPlanner: PlannerData = { ...plannerData, todos: plannerData.todos.map(todo => todo.id === activeReminder.id ? { ...todo, reminderPending: false } : todo) };
     persistPlanner(nextPlanner);
     dismissReminder();
     setView("todos");
   }
 
-  function snoozeReminder(minutes: number) {
+  async function snoozeReminder(minutes: number) {
     if (!activeReminder) return;
     const remindAt = new Date(Date.now() + minutes * 60_000).toISOString();
+    if (cloudTaskMode) {
+      if (await updateCloudTodo(activeReminder, { remindAt, remindedAt: null, reminderPending: false })) {
+        setPlannerNotice(`“${activeReminder.title}” will come back in ${minutes} minutes.`);
+        dismissReminder();
+      }
+      return;
+    }
     const nextPlanner: PlannerData = { ...plannerData, todos: plannerData.todos.map(todo => todo.id === activeReminder.id ? { ...todo, remindAt, remindedAt: undefined, reminderPending: false } : todo) };
     if (persistPlanner(nextPlanner)) {
       setPlannerNotice(`“${activeReminder.title}” will come back in ${minutes} minutes.`);
@@ -1045,12 +1285,20 @@ function HomeContent() {
     }
   }
 
-  function saveRescheduledReminder(event: React.FormEvent<HTMLFormElement>) {
+  async function saveRescheduledReminder(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!activeReminder || !rescheduleReminderAt) return;
     const nextTime = new Date(rescheduleReminderAt);
     if (!Number.isFinite(nextTime.getTime()) || nextTime.getTime() <= Date.now()) {
       setReminderError("Choose a reminder time in the future.");
+      return;
+    }
+    if (cloudTaskMode) {
+      if (await updateCloudTodo(activeReminder, { remindAt: nextTime.toISOString(), remindedAt: null, reminderPending: false })) {
+        setPlannerNotice(`Reminder for “${activeReminder.title}” moved to ${formatDate(nextTime.toISOString())}.`);
+        setReminderError("");
+        dismissReminder();
+      }
       return;
     }
     const nextPlanner: PlannerData = { ...plannerData, todos: plannerData.todos.map(todo => todo.id === activeReminder.id ? { ...todo, remindAt: nextTime.toISOString(), remindedAt: undefined, reminderPending: false } : todo) };
@@ -1062,16 +1310,31 @@ function HomeContent() {
   }
 
   function deleteCalendarEvent(eventId: string) {
-    const event = plannerData.events.find(item => item.id === eventId);
+    const event = calendarEvents.find(item => item.id === eventId);
     if (!event) return;
+    if (event.id.startsWith("cloud-task-deadline:")) {
+      const todo = visibleTodos.find(item => item.id === event.todoId);
+      if (todo) void updateCloudTodo(todo, { dueDate: null });
+      return;
+    }
+    if (event.cloudTaskId) {
+      persistPlanner({ events: plannerData.events.filter(item => item.id !== eventId), todos: plannerData.todos });
+      return;
+    }
     persistPlanner({
       events: plannerData.events.filter(item => item.id !== eventId),
       todos: plannerData.todos.filter(todo => todo.id !== event.todoId && todo.eventId !== eventId),
     });
   }
 
-  function deleteTodo(todoId: string) {
-    const todo = plannerData.todos.find(item => item.id === todoId);
+  async function deleteTodo(todoId: string) {
+    const todo = visibleTodos.find(item => item.id === todoId);
+    if (cloudTaskMode) {
+      if (!todo || !await deleteCloudTodo(todo)) return;
+      if (activeReminderId === todoId) dismissReminder();
+      if (editingTodoId === todoId) setEditingTodoId(null);
+      return;
+    }
     persistPlanner({
       todos: plannerData.todos.filter(item => item.id !== todoId),
       events: plannerData.events.filter(event => event.id !== todo?.eventId && event.todoId !== todoId),
@@ -1086,16 +1349,28 @@ function HomeContent() {
   }
 
 
-  function togglePlannerTodo(todoId: string) {
-    const currentTodo = plannerData.todos.find(todo => todo.id === todoId);
+  async function togglePlannerTodo(todoId: string) {
+    const currentTodo = visibleTodos.find(todo => todo.id === todoId);
+    if (cloudTaskMode) {
+      if (!currentTodo) return;
+      const completing = currentTodo.status !== "Done";
+      if (await updateCloudTodo(currentTodo, { status: completing ? "done" : "open", ...(completing ? { reminderPending: false } : {}) })) {
+        if (completing && activeReminderId === todoId) dismissReminder();
+      }
+      return;
+    }
     const now = new Date().toISOString();
     const nextPlanner: PlannerData = { ...plannerData, todos: plannerData.todos.map(todo => todo.id === todoId ? { ...todo, status: todo.status === "Done" ? "Open" : "Done", completedAt: todo.status === "Done" ? undefined : now, updatedAt: now, reminderPending: todo.status === "Done" ? todo.reminderPending : false } : todo) };
     persistPlanner(nextPlanner);
     if (currentTodo?.status === "Open" && activeReminderId === todoId) dismissReminder();
   }
 
-  function setTodoPriority(todoId: string, priority: TaskPriority) {
-    const todo = plannerData.todos.find(item => item.id === todoId);
+  async function setTodoPriority(todoId: string, priority: TaskPriority) {
+    const todo = visibleTodos.find(item => item.id === todoId);
+    if (cloudTaskMode) {
+      if (todo && todo.priority !== priority) await updateCloudTodo(todo, { priority });
+      return;
+    }
     const now = new Date().toISOString();
     const nextPlanner: PlannerData = {
       todos: plannerData.todos.map(item => item.id === todoId && item.priority !== priority ? { ...item, priority, updatedAt: now } : item),
@@ -1104,10 +1379,15 @@ function HomeContent() {
     persistPlanner(nextPlanner);
   }
 
-  function setEventPriority(eventId: string, priority: TaskPriority) {
-    const calendarEvent = plannerData.events.find(item => item.id === eventId);
+  async function setEventPriority(eventId: string, priority: TaskPriority) {
+    const calendarEvent = calendarEvents.find(item => item.id === eventId);
     if (!calendarEvent) return;
-    const linkedTodo = plannerData.todos.find(todo => todo.id === calendarEvent.todoId || todo.eventId === eventId) ?? null;
+    const linkedTodo = visibleTodos.find(todo => todo.id === calendarEvent.todoId || todo.eventId === eventId || todo.id === calendarEvent.cloudTaskId) ?? null;
+    if (cloudTaskMode && linkedTodo) {
+      await updateCloudTodo(linkedTodo, { priority });
+      if (calendarEvent.cloudTaskId) persistPlanner({ events: plannerData.events.map(event => event.id === eventId ? { ...event, priority } : event), todos: plannerData.todos });
+      return;
+    }
     const now = new Date().toISOString();
     const nextPlanner: PlannerData = {
       events: plannerData.events.map(event => event.id === eventId ? { ...event, priority } : event),
@@ -1132,6 +1412,7 @@ function HomeContent() {
     if (await persistIdeas(next)) setSelectedIdea(next.find(record => record.id === item.id) ?? null);
   }
   function prepareTodoFromNote(item: IdeaRecord) {
+    beginTodoDraftForCurrentScope();
     setTodoTitle(workflowTitleFromNote(item));
     setTodoIdeaId(item.id);
     setSelectedIdea(null);
@@ -1139,7 +1420,7 @@ function HomeContent() {
     setView("todos");
   }
 
-  function addNoteToTodo(item: IdeaRecord) {
+  async function addNoteToTodo(item: IdeaRecord) {
     setOpenIdeaMenuId(null);
     const title = workflowTitleFromNote(item);
     if (!title) {
@@ -1147,7 +1428,7 @@ function HomeContent() {
       return;
     }
     const normalizedTitle = title.replace(/\s+/g, " ").toLocaleLowerCase();
-    const existing = plannerData.todos.find(todo => todo.status === "Open" && todo.ideaId === item.id
+    const existing = visibleTodos.find(todo => todo.status === "Open" && todo.ideaId === item.id
       && todo.title.trim().replace(/\s+/g, " ").toLocaleLowerCase() === normalizedTitle);
     if (existing) {
       setNoteWorkflowNotice({ message: `“${existing.title}” is already linked to this Memo.` });
@@ -1167,19 +1448,28 @@ function HomeContent() {
       createdAt: now,
       updatedAt: now,
     };
-    if (!persistPlanner({ ...plannerData, todos: [todo, ...plannerData.todos] })) {
-      setNoteWorkflowNotice({ message: "This To-do could not be saved. Check browser storage and try again.", error: true });
+    let savedTodo: PlannerTodo | null = null;
+    if (cloudTaskMode) savedTodo = await createCloudTodo(todo);
+    else if (persistPlanner({ ...plannerData, todos: [todo, ...plannerData.todos] })) savedTodo = todo;
+    if (!savedTodo) {
+      setNoteWorkflowNotice({ message: cloudTaskMode
+        ? "This To-do could not be saved to your cloud account. Review the error and try again."
+        : "This To-do could not be saved. Check browser storage and try again.", error: true });
       return;
     }
-    window.dispatchEvent(new CustomEvent(TASK_CREATED_EVENT, { detail: { record: todo, createdAt: now } }));
-    setNoteWorkflowNotice({ message: `“${title}” was added to To-do and linked to this Memo.`, undoTodoId: todo.id });
+    if (!cloudTaskMode) window.dispatchEvent(new CustomEvent(TASK_CREATED_EVENT, { detail: { record: savedTodo, createdAt: now } }));
+    setNoteWorkflowNotice({ message: `“${title}” was added to To-do and linked to this Memo.`, undoTodoId: savedTodo.id });
   }
 
-  function undoNoteToDo() {
+  async function undoNoteToDo() {
     const todoId = noteWorkflowNotice?.undoTodoId;
     if (!todoId) return;
-    const linkedTodo = plannerData.todos.find(todo => todo.id === todoId);
+    const linkedTodo = visibleTodos.find(todo => todo.id === todoId);
     if (!linkedTodo) { setNoteWorkflowNotice(null); return; }
+    if (cloudTaskMode) {
+      if (await deleteCloudTodo(linkedTodo)) setNoteWorkflowNotice({ message: "The To-do was removed." });
+      return;
+    }
     const nextPlanner = {
       todos: plannerData.todos.filter(todo => todo.id !== todoId),
       events: plannerData.events.filter(event => event.todoId !== todoId && event.id !== linkedTodo.eventId),
@@ -1218,7 +1508,7 @@ function HomeContent() {
       <nav className={menuOpen ? "nav-links open" : "nav-links"}>
         <a href="/partners" onClick={() => setMenuOpen(false)}>AI Team</a><a href="/workspace" onClick={() => setMenuOpen(false)}>My Workspace</a>
         <button className={view === "calendar" ? "nav-cta active" : "nav-cta"} onClick={() => { setView("calendar"); setMenuOpen(false); }}><CalendarDays size={15}/> Calendar</button>
-        <button className={view === "todos" ? "nav-cta active" : "nav-cta"} onClick={() => { setView("todos"); setMenuOpen(false); }}><Check size={15}/> To-do{openTodos.length > 0 && <span className="nav-count">{openTodos.length}</span>}</button>
+        <button className={view === "todos" ? "nav-cta active" : "nav-cta"} onClick={() => { setView("todos"); setMenuOpen(false); }}><Check size={15}/> To-do{accountOpenTodoCount > 0 && <span className="nav-count">{accountOpenTodoCount}</span>}</button>
         <button className={view === "inbox" ? "nav-cta active" : "nav-cta"} onClick={() => { setView(view === "inbox" ? "home" : "inbox"); setSelectedIdea(null); setMenuOpen(false); }}><Inbox size={15}/> Notes &amp; Ideas{ideas.length > 0 && <span className="nav-count">{ideas.length}</span>}</button>
         <button className={view === "documents" ? "nav-cta active" : "nav-cta"} onClick={() => { setView("documents"); setMenuOpen(false); }}><FileText size={15}/> Letters &amp; Documents</button>
         <button className="nav-cta share-cta" onClick={() => { setIdeaTypeDraft("Quick Note"); setCaptureOpen(true); }}>Quick Capture <Plus size={15} /></button>
@@ -1234,7 +1524,7 @@ function HomeContent() {
     </aside>}
 
     {!hydrated || (isSupabaseConfigured() && !authReady) ? <div className="wrap auth-gate-loading" role="status">Checking your sign-in…</div> : <>
-    {view !== "documents" && <div className="wrap local-data-notice" role="status"><b>Data storage</b><span>{workflowAccount.status === "unavailable" ? "Sign in to access cloud Notes & Ideas and your private documents. To-do and Calendar remain in this browser." : workflowOwnerId ? "Notes & Ideas save to your signed-in account. To-do and Calendar remain local to this browser. Browser notes stay separate until you review and confirm an import. Letters & Documents use your private Supabase library." : "This is demo mode. Notes & Ideas, To-do, and Calendar are stored only in this browser and are not synced to an account. Letters & Documents require sign-in."}</span></div>}
+    {view !== "documents" && <div className="wrap local-data-notice" role="status"><b>Data storage</b><span>{workflowAccount.status === "unavailable" ? "Sign in to access cloud Notes & Ideas, To-do and your private documents. Calendar and existing browser To-dos remain local." : workflowOwnerId ? "Notes & Ideas and new To-dos save to your signed-in account. Calendar remains local. Existing browser To-dos stay separate until reviewed; browser notes stay separate until you confirm an import. Letters & Documents use your private Supabase library." : "This is demo mode. Notes & Ideas, To-do, and Calendar are stored only in this browser and are not synced to an account. Letters & Documents require sign-in."}</span></div>}
     {(view === "calendar" || view === "todos") && <TaskCreationBridge />}
 
     {view === "documents" ? <DocumentLibrary key={`${workflowOwnerId ?? workflowAccount.status}:${searchParams.get("captureDocument") === "1" ? "capture" : "library"}`} openCapture={searchParams.get("captureDocument") === "1"} openDocumentId={searchParams.get("documentId") ?? undefined} ownerId={workflowOwnerId} authState={workflowAccount.status} /> : view === "inbox" ? (
@@ -1327,14 +1617,14 @@ function HomeContent() {
         </div>
       </section>
     ) : view === "calendar" ? <section className="planner-page wrap">
-      <button className="planner-back" onClick={() => setView("home")}><ArrowLeft size={14}/> Back to AIASK</button><div className="planner-page-heading"><div><div className="section-kicker">YOUR TIME, IN ONE PLACE</div><h1>AIASK <em>Calendar.</em></h1><p>Plans and next steps connected to the ideas behind them.</p></div><div className="planner-total"><CalendarDays size={17}/><span>{plannerData.events.length} {plannerData.events.length === 1 ? "event" : "events"}</span></div></div>
+      <button className="planner-back" onClick={() => setView("home")}><ArrowLeft size={14}/> Back to AIASK</button><div className="planner-page-heading"><div><div className="section-kicker">YOUR TIME, IN ONE PLACE</div><h1>AIASK <em>Calendar.</em></h1><p>Plans and next steps connected to the ideas behind them.</p></div><div className="planner-total"><CalendarDays size={17}/><span>{calendarEvents.length} {plannerData.events.length === 1 ? "event" : "events"}</span></div></div>
       <PlannerAIChat key={workflowOwnerId ?? "local"} scope="calendar" context={calendarAIContext} userId={workflowOwnerId} onConfirm={(change, conversationId) => confirmAIPlannerChange(change, conversationId)} />
       {plannerNotice && <div className="planner-sync-notice" role="status" aria-live="polite"><Check size={15}/><span>{plannerNotice}</span><button type="button" onClick={() => setPlannerNotice("")} aria-label="Dismiss notification"><X size={14}/></button></div>}
-      <div className="calendar-layout"><section className="calendar-panel"><div className="calendar-toolbar"><button aria-label="Previous month" onClick={() => changeCalendarMonth(-1)}><ArrowLeft size={15}/></button><h2>{new Intl.DateTimeFormat(defaultLocale, { month: "long", year: "numeric" }).format(calendarCursor)}</h2><button aria-label="Next month" onClick={() => changeCalendarMonth(1)}><ArrowRight size={15}/></button><button className="calendar-today" onClick={() => { const today = new Date(); setCalendarCursor(new Date(today.getFullYear(), today.getMonth(), 1)); setSelectedCalendarDate(toDateInputValue(today)); }}>Today</button></div><div className="calendar-priority-legend" aria-label="Priority color key"><span><i className="priority-urgent"/>Urgent</span><span><i className="priority-attention"/>Attention</span><span><i className="priority-onTrack"/>On Track</span></div><div className="calendar-weekdays">{["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map(day => <span key={day}>{day}</span>)}</div><div className="calendar-grid">{calendarDates.map(day => { const dayEvents = plannerData.events.filter(event => event.scheduledDate === day.date); const priorityCounts = countEventPriorities(dayEvents, plannerData.todos); const prioritySummary = (["urgent", "attention", "onTrack"] as const).filter(priority => priorityCounts[priority] > 0); const accessibleSummary = prioritySummary.map(priority => `${priorityCounts[priority]} ${priority === "urgent" ? "urgent" : priority === "attention" ? "attention" : "on track"}`).join(", "); return <button key={day.date} aria-label={`${formatScheduleDate(day.date)}${dayEvents.length ? `, ${accessibleSummary}` : ", no events"}`} className={`calendar-day${day.inMonth ? "" : " outside"}${selectedCalendarDate === day.date ? " selected" : ""}${day.date === toDateInputValue(new Date()) ? " today" : ""}`} onClick={() => setSelectedCalendarDate(day.date)}><span>{day.day}</span>{prioritySummary.length > 0 ? <span className="calendar-priority-summary" aria-hidden="true">{prioritySummary.map(priority => <span className={`calendar-priority-count priority-${priority}`} key={priority}><i />{priorityCounts[priority]}</span>)}</span> : <span className="calendar-no-events" aria-hidden="true">—</span>}</button>; })}</div></section>
+      <div className="calendar-layout"><section className="calendar-panel"><div className="calendar-toolbar"><button aria-label="Previous month" onClick={() => changeCalendarMonth(-1)}><ArrowLeft size={15}/></button><h2>{new Intl.DateTimeFormat(defaultLocale, { month: "long", year: "numeric" }).format(calendarCursor)}</h2><button aria-label="Next month" onClick={() => changeCalendarMonth(1)}><ArrowRight size={15}/></button><button className="calendar-today" onClick={() => { const today = new Date(); setCalendarCursor(new Date(today.getFullYear(), today.getMonth(), 1)); setSelectedCalendarDate(toDateInputValue(today)); }}>Today</button></div><div className="calendar-priority-legend" aria-label="Priority color key"><span><i className="priority-urgent"/>Urgent</span><span><i className="priority-attention"/>Attention</span><span><i className="priority-onTrack"/>On Track</span></div><div className="calendar-weekdays">{["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map(day => <span key={day}>{day}</span>)}</div><div className="calendar-grid">{calendarDates.map(day => { const dayEvents = calendarEvents.filter(event => event.scheduledDate === day.date); const priorityCounts = countEventPriorities(dayEvents, visibleTodos); const prioritySummary = (["urgent", "attention", "onTrack"] as const).filter(priority => priorityCounts[priority] > 0); const accessibleSummary = prioritySummary.map(priority => `${priorityCounts[priority]} ${priority === "urgent" ? "urgent" : priority === "attention" ? "attention" : "on track"}`).join(", "); return <button key={day.date} aria-label={`${formatScheduleDate(day.date)}${dayEvents.length ? `, ${accessibleSummary}` : ", no events"}`} className={`calendar-day${day.inMonth ? "" : " outside"}${selectedCalendarDate === day.date ? " selected" : ""}${day.date === toDateInputValue(new Date()) ? " today" : ""}`} onClick={() => setSelectedCalendarDate(day.date)}><span>{day.day}</span>{prioritySummary.length > 0 ? <span className="calendar-priority-summary" aria-hidden="true">{prioritySummary.map(priority => <span className={`calendar-priority-count priority-${priority}`} key={priority}><i />{priorityCounts[priority]}</span>)}</span> : <span className="calendar-no-events" aria-hidden="true">—</span>}</button>; })}</div></section>
         <aside className="calendar-agenda">
           <div className="agenda-heading"><div><div className="section-kicker">DAY AGENDA</div><h2>{formatScheduleDate(selectedCalendarDate)}</h2></div><span>{selectedDateEvents.length}</span></div>
           {selectedDateEvents.length === 0 ? <div className="agenda-empty">Nothing planned for this day yet.</div> : selectedDateEvents.map(event => {
-            const linkedTodo = plannerData.todos.find(todo => todo.id === event.todoId || todo.eventId === event.id);
+            const linkedTodo = visibleTodos.find(todo => todo.id === event.todoId || todo.eventId === event.id || todo.id === event.cloudTaskId);
             const priority = getTaskPriority(linkedTodo?.priority ?? event.priority);
             const lateDays = linkedTodo?.status === "Open" ? overdueDays(linkedTodo.dueDate, todayDate) : 0;
             return <article className={`agenda-event priority-event-${priority}`} key={event.id}>
@@ -1356,12 +1646,23 @@ function HomeContent() {
     </section> : view === "todos" ? <section className="planner-page wrap">
       <button className="planner-back" onClick={() => setView("home")}><ArrowLeft size={14}/> Back to AIASK</button><div className="planner-page-heading"><div><div className="section-kicker">SMALL STEPS, KEPT VISIBLE</div><h1>Your <em>To-do list.</em></h1><p>Set a due date to add the task to Calendar automatically. Add a reminder and AIASK will bring the next step back at the time you choose.</p></div><div className="planner-total"><Check size={17}/><span>{openTodos.length} open</span></div></div>
       <PlannerAIChat key={workflowOwnerId ?? "local"} scope="todos" context={todosAIContext} userId={workflowOwnerId} onConfirm={(change, conversationId) => confirmAIPlannerChange(change, conversationId)} />
+      {cloudTaskMode && <div className="planner-sync-hint" role="status">Cloud To-dos are saved to your signed-in account. Existing browser To-dos remain here and are not imported automatically.</div>}
+      {cloudTaskMode && taskCloud.error && <div className="reminder-error" role="alert">{taskCloud.error} <button type="button" onClick={() => void taskCloud.reload()} disabled={taskCloud.loading}>Retry</button></div>}
+      {cloudTaskMode && taskCloud.loading && visibleTodos.length === 0 && <p role="status">Loading your cloud To-dos…</p>}
+      {editingTodoId && editingTodoOwnerKey === plannerScopeKey && <form className="planner-form todo-edit-form" onSubmit={saveTodoEdit}>
+        <div className="section-kicker">EDIT TO-DO</div>
+        <label htmlFor="edit-todo-title">Title</label><input id="edit-todo-title" required maxLength={240} value={editTodoTitle} onChange={event => setEditTodoTitle(event.target.value)} />
+        <label htmlFor="edit-todo-description">Description</label><textarea id="edit-todo-description" maxLength={4000} rows={3} value={editTodoDescription} onChange={event => setEditTodoDescription(event.target.value)} />
+        <label htmlFor="edit-todo-date">Due date</label><input id="edit-todo-date" type="date" value={editTodoDueDate} onChange={event => setEditTodoDueDate(event.target.value)} />
+        <label htmlFor="edit-todo-reminder">Reminder</label><input id="edit-todo-reminder" type="datetime-local" value={editTodoReminderAt} onChange={event => setEditTodoReminderAt(event.target.value)} />
+        <div className="document-link-actions"><button className="button button-dark" type="submit" disabled={taskCloud.mutating}>Save changes</button><button className="button button-outline-light" type="button" onClick={() => { setEditingTodoId(null); setEditingTodoOwnerKey(null); }}>Cancel</button></div>
+      </form>}
       {plannerNotice && <div className="planner-sync-notice" role="status" aria-live="polite"><Check size={15}/><span>{plannerNotice}</span><button type="button" onClick={() => setPlannerNotice("")} aria-label="Dismiss notification"><X size={14}/></button></div>}
-      {linkDocumentDraft?.sourceDocument && <section className="document-link-review" aria-labelledby="document-link-title"><div><span className="section-kicker">DOCUMENT FOLLOW-UP</span><h2 id="document-link-title">Link an existing To-do</h2><p>Selected source: <Link href={`/?view=documents&documentId=${encodeURIComponent(linkDocumentDraft.sourceDocument.id)}`}>{linkDocumentDraft.sourceDocument.title}</Link>. This stores only the document reference on the browser-based task.</p></div>{plannerData.todos.length === 0 ? <p className="planner-sync-hint">There are no To-dos to link yet.</p> : <><label htmlFor="link-existing-todo">Choose a To-do</label><select id="link-existing-todo" value={linkExistingTodoId} onChange={event => setLinkExistingTodoId(event.target.value)}><option value="">Choose a task</option>{plannerData.todos.map(item => <option key={item.id} value={item.id} disabled={Boolean(item.sourceDocumentId && item.sourceDocumentId !== linkDocumentDraft.sourceDocument?.id)}>{item.title} · {item.status}{item.sourceDocumentId ? " · already linked" : ""}</option>)}</select><div className="document-link-actions"><button type="button" className="button button-dark" disabled={!linkExistingTodoId} onClick={linkSelectedTaskToDocument}>Link selected task</button><button type="button" className="button button-outline-light" onClick={() => { setLinkDocumentDraft(null); setLinkExistingTodoId(""); setTodoSourceDocument(null); }}>Cancel</button></div></>}</section>}
-      <div className="todo-layout"><form className="planner-form todo-create-form" onSubmit={addTodo}><div className="section-kicker">ADD A TO-DO</div>{openTodos.length === 0 && doneTodos.length === 0 && <p className="reminder-first-use">Start with one real task. AIASK can remind you when it is time to take the next step.</p>}<label htmlFor="todo-title">What needs doing?</label><input id="todo-title" required value={todoTitle} onChange={event => setTodoTitle(event.target.value)} placeholder="Write a clear next step"/><label htmlFor="todo-description">Description <span>Optional</span></label><textarea id="todo-description" value={todoDescription} onChange={event => setTodoDescription(event.target.value)} rows={3} placeholder="Add details for this task"/>{todoSourceDocument && <p className="planner-source-reference">Source document: <Link href={`/?view=documents&documentId=${encodeURIComponent(todoSourceDocument.id)}`}>{todoSourceDocument.title}</Link>. Only its reference is linked.</p>}<label htmlFor="todo-date">Due date <span>Optional</span></label><input id="todo-date" type="date" value={todoDueDate} onChange={event => setTodoDueDate(event.target.value)}/><small className="planner-sync-hint">{todoDueDate ? "This task will also appear on Calendar as an all-day item." : "Choose a date to link this task to Calendar."}</small><label htmlFor="todo-reminder">Remind me <span>Optional</span></label><input id="todo-reminder" type="datetime-local" min={toDateTimeLocalValue(new Date(Date.now() + 60_000))} value={todoReminderAt} onChange={event => { setTodoReminderAt(event.target.value); setReminderError(""); }}/><small className="planner-sync-hint">AIASK checks reminders while this page is open. You can enable browser notifications for a desktop alert.</small><div className="notification-permission-row">{notificationPermission === "default" && <button type="button" onClick={enableBrowserNotifications}><Bell size={13}/> Enable browser notifications</button>}{notificationPermission === "granted" && <span><Bell size={13}/> Browser notifications enabled</span>}{notificationPermission === "denied" && <span>Browser notifications are blocked. In-app reminders still work while AIASK is open.</span>}{notificationPermission === "unsupported" && <span>In-app reminders work while AIASK is open.</span>}</div>{reminderError && <p className="reminder-error" role="alert">{reminderError}</p>}<label htmlFor="todo-idea">Related idea <span>Optional</span></label><select id="todo-idea" value={todoIdeaId} onChange={event => setTodoIdeaId(event.target.value)}><option value="">No linked idea</option>{ideas.map(item => <option key={item.id} value={item.id}>{item.text.replace(/\s+/g, " ").slice(0, 60)}</option>)}</select><PriorityControl value={todoPriority} onChange={setNewTodoPriority} label="Priority for new to-do" className="priority-form-control"/><button className="button button-dark" type="submit"><Plus size={14}/> {todoDueDate ? "Add to-do & Calendar" : "Add to-do"}</button></form>
+      {linkDocumentDraft?.sourceDocument && <section className="document-link-review" aria-labelledby="document-link-title"><div><span className="section-kicker">DOCUMENT FOLLOW-UP</span><h2 id="document-link-title">Link an existing To-do</h2><p>Selected source: <Link href={`/?view=documents&documentId=${encodeURIComponent(linkDocumentDraft.sourceDocument.id)}`}>{linkDocumentDraft.sourceDocument.title}</Link>. This stores only the document reference on the {cloudTaskMode ? "cloud task" : "browser-based task"}.</p></div>{visibleTodos.length === 0 ? <p className="planner-sync-hint">There are no To-dos to link yet.</p> : <><label htmlFor="link-existing-todo">Choose a To-do</label><select id="link-existing-todo" value={linkExistingTodoId} onChange={event => setLinkExistingTodoId(event.target.value)}><option value="">Choose a task</option>{visibleTodos.map(item => <option key={item.id} value={item.id} disabled={Boolean(item.sourceDocumentId && item.sourceDocumentId !== linkDocumentDraft.sourceDocument?.id)}>{item.title} · {item.status}{item.sourceDocumentId ? " · already linked" : ""}</option>)}</select><div className="document-link-actions"><button type="button" className="button button-dark" disabled={!linkExistingTodoId || taskCloud.mutating} onClick={linkSelectedTaskToDocument}>Link selected task</button><button type="button" className="button button-outline-light" onClick={() => { setLinkDocumentDraft(null); setLinkExistingTodoId(""); setTodoSourceDocument(null); }}>Cancel</button></div></>}</section>}
+      <div className="todo-layout"><form className="planner-form todo-create-form" onSubmit={addTodo}><div className="section-kicker">ADD A TO-DO</div>{openTodos.length === 0 && doneTodos.length === 0 && <p className="reminder-first-use">Start with one real task. AIASK can remind you when it is time to take the next step.</p>}<label htmlFor="todo-title">What needs doing?</label><input id="todo-title" required value={todoDraftBelongsToScope ? todoTitle : ""} onChange={event => { beginTodoDraftForCurrentScope(); setTodoTitle(event.target.value); }} placeholder="Write a clear next step"/><label htmlFor="todo-description">Description <span>Optional</span></label><textarea id="todo-description" value={todoDraftBelongsToScope ? todoDescription : ""} onChange={event => { beginTodoDraftForCurrentScope(); setTodoDescription(event.target.value); }} rows={3} placeholder="Add details for this task"/>{todoDraftBelongsToScope && todoSourceDocument && <p className="planner-source-reference">Source document: <Link href={`/?view=documents&documentId=${encodeURIComponent(todoSourceDocument.id)}`}>{todoSourceDocument.title}</Link>. Only its reference is linked.</p>}<label htmlFor="todo-date">Due date <span>Optional</span></label><input id="todo-date" type="date" value={todoDraftBelongsToScope ? todoDueDate : ""} onChange={event => { beginTodoDraftForCurrentScope(); setTodoDueDate(event.target.value); }}/><small className="planner-sync-hint">{todoDueDate ? "This task will also appear on Calendar as an all-day item." : "Choose a date to link this task to Calendar."}</small><label htmlFor="todo-reminder">Remind me <span>Optional</span></label><input id="todo-reminder" type="datetime-local" min={toDateTimeLocalValue(new Date(Date.now() + 60_000))} value={todoDraftBelongsToScope ? todoReminderAt : ""} onChange={event => { beginTodoDraftForCurrentScope(); setTodoReminderAt(event.target.value); setReminderError(""); }}/><small className="planner-sync-hint">AIASK checks reminders while this page is open. You can enable browser notifications for a desktop alert.</small><div className="notification-permission-row">{notificationPermission === "default" && <button type="button" onClick={enableBrowserNotifications}><Bell size={13}/> Enable browser notifications</button>}{notificationPermission === "granted" && <span><Bell size={13}/> Browser notifications enabled</span>}{notificationPermission === "denied" && <span>Browser notifications are blocked. In-app reminders still work while AIASK is open.</span>}{notificationPermission === "unsupported" && <span>In-app reminders work while AIASK is open.</span>}</div>{reminderError && <p className="reminder-error" role="alert">{reminderError}</p>}<label htmlFor="todo-idea">Related idea <span>Optional</span></label><select id="todo-idea" value={todoDraftBelongsToScope ? todoIdeaId : ""} onChange={event => { beginTodoDraftForCurrentScope(); setTodoIdeaId(event.target.value); }}><option value="">No linked idea</option>{ideas.map(item => <option key={item.id} value={item.id}>{item.text.replace(/\s+/g, " ").slice(0, 60)}</option>)}</select><PriorityControl value={todoPriority} onChange={setNewTodoPriority} label="Priority for new to-do" className="priority-form-control"/><button className="button button-dark" type="submit"><Plus size={14}/> {todoDueDate ? "Add to-do & Calendar" : "Add to-do"}</button></form>
         <div className="todo-list-panel">
           <div className="todo-list-heading"><div><div className="section-kicker">UP NEXT</div><h2>{openTodos.length} open {openTodos.length === 1 ? "task" : "tasks"}</h2></div></div>
-          {openTodos.length === 0 && doneTodos.length === 0 ? <div className="todo-empty"><span className="empty-icon"><Check size={21}/></span><h3>Your list is clear.</h3><p>Add a next step or create one from a calendar event.</p></div> : <>
+          {cloudTaskMode && taskCloud.loading && visibleTodos.length === 0 ? <div className="todo-empty" role="status">Loading your cloud To-dos…</div> : cloudTaskMode && taskCloud.error && visibleTodos.length === 0 ? <div className="todo-empty" role="alert">Your cloud task list is unavailable. Use Retry above after the connection recovers.</div> : openTodos.length === 0 && doneTodos.length === 0 ? <div className="todo-empty"><span className="empty-icon"><Check size={21}/></span><h3>Your list is clear.</h3><p>Add a next step or create one from a calendar event.</p></div> : <>
             {openTodos.slice().sort((a, b) => (a.dueDate || "9999").localeCompare(b.dueDate || "9999")).map(todo => {
               const lateDays = overdueDays(todo.dueDate, todayDate);
               return <article className="todo-item" key={todo.id}>
@@ -1378,11 +1679,12 @@ function HomeContent() {
                   {todo.description && <p className="todo-description">{todo.description}</p>}
                   {todo.sourceDocumentId && <Link className="planner-document-source-link" href={`/?view=documents&documentId=${encodeURIComponent(todo.sourceDocumentId)}`}>Open source document</Link>}
                 </div>
+                <button type="button" className="button button-outline-light" onClick={() => beginEditTodo(todo)} disabled={taskCloud.mutating}><Pencil size={13}/> Edit</button>
                 <PriorityControl value={todo.priority} onChange={value => setTodoPriority(todo.id, value)} label={`Priority for ${todo.title}`}/>
                 <button className="todo-delete" aria-label="Delete to-do" onClick={() => deleteTodo(todo.id)}><Trash2 size={14}/></button>
               </article>;
             })}
-            {doneTodos.length > 0 && <><div className="section-kicker todo-done-heading">COMPLETED · {doneTodos.length}</div>{doneTodos.map(todo => <article className="todo-item done" key={todo.id}><button className="todo-check-button checked" aria-label="Reopen to-do" onClick={() => togglePlannerTodo(todo.id)}><Check size={13}/></button><div className="todo-item-copy"><h3>{todo.title}</h3><div className="todo-item-meta"><span>Completed</span>{todo.dueDate && <span>Due {formatScheduleDate(todo.dueDate)}</span>}</div></div><PriorityControl value={todo.priority} onChange={value => setTodoPriority(todo.id, value)} label={`Priority for ${todo.title}`}/><button className="todo-delete" aria-label="Delete to-do" onClick={() => deleteTodo(todo.id)}><Trash2 size={14}/></button></article>)}</>}
+            {doneTodos.length > 0 && <><div className="section-kicker todo-done-heading">COMPLETED · {doneTodos.length}</div>{doneTodos.map(todo => <article className="todo-item done" key={todo.id}><button className="todo-check-button checked" aria-label="Reopen to-do" onClick={() => togglePlannerTodo(todo.id)}><Check size={13}/></button><div className="todo-item-copy"><h3>{todo.title}</h3><div className="todo-item-meta"><span>Completed</span>{todo.dueDate && <span>Due {formatScheduleDate(todo.dueDate)}</span>}</div></div><button type="button" className="button button-outline-light" onClick={() => beginEditTodo(todo)} disabled={taskCloud.mutating}><Pencil size={13}/> Edit</button><PriorityControl value={todo.priority} onChange={value => setTodoPriority(todo.id, value)} label={`Priority for ${todo.title}`}/><button className="todo-delete" aria-label="Delete to-do" onClick={() => deleteTodo(todo.id)}><Trash2 size={14}/></button></article>)}</>}
           </>}
         </div>
       </div>
@@ -1445,8 +1747,8 @@ function HomeContent() {
               {selectedMemoWorkMemory.filter(memory => memory.status === "dismissed").length > 0 && <details className="work-memory-dismissed"><summary>Dismissed ({selectedMemoWorkMemory.filter(memory => memory.status === "dismissed").length})</summary>{selectedMemoWorkMemory.filter(memory => memory.status === "dismissed").map(memory => <div key={memory.id}><span>{memory.type}</span><p><b>{memory.label}:</b> {memory.value}</p><button type="button" onClick={() => updateWorkMemoryStatus(memory.id, "suggested")} disabled={workMemoryIncomplete}>Restore suggestion</button></div>)}</details>}
             </section>
 
-            {plannerData.events.filter(event => event.ideaId === selectedIdea.id).map(event => <div className="detail-schedule" key={event.id}><span><CalendarDays size={14}/> CALENDAR &amp; TO-DO</span><b>{event.title}</b><small>{formatScheduleDate(event.scheduledDate)}{event.scheduledTime ? " - " + event.scheduledTime : " - All day"} - {plannerData.todos.find(todo => todo.id === event.todoId)?.status ?? "Open"}</small></div>)}
-            {plannerData.todos.filter(todo => todo.ideaId === selectedIdea.id && !todo.eventId).map(todo => <div className="detail-schedule" key={todo.id}><span><Check size={14}/> LINKED TO-DO</span><b>{todo.title}</b><small>{todo.dueDate ? "Due " + formatScheduleDate(todo.dueDate) : "No due date"} - {todo.status}</small></div>)}
+            {calendarEvents.filter(event => event.ideaId === selectedIdea.id).map(event => <div className="detail-schedule" key={event.id}><span><CalendarDays size={14}/> CALENDAR &amp; TO-DO</span><b>{event.title}</b><small>{formatScheduleDate(event.scheduledDate)}{event.scheduledTime ? " - " + event.scheduledTime : " - All day"} - {visibleTodos.find(todo => todo.id === event.todoId || todo.id === event.cloudTaskId)?.status ?? "Open"}</small></div>)}
+            {visibleTodos.filter(todo => todo.ideaId === selectedIdea.id && !todo.eventId).map(todo => <div className="detail-schedule" key={todo.id}><span><Check size={14}/> LINKED TO-DO</span><b>{todo.title}</b><small>{todo.dueDate ? "Due " + formatScheduleDate(todo.dueDate) : "No due date"} - {todo.status}</small></div>)}
             {selectedIdea.progressUpdatedAt && <p className="idea-drawer-updated">Last check-in {formatDate(selectedIdea.progressUpdatedAt)}</p>}
             {selectedIdea.updatedAt && !selectedIdea.progressUpdatedAt && <p className="idea-drawer-updated">Edited {formatDate(selectedIdea.updatedAt)}</p>}
 

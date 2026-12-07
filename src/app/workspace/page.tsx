@@ -21,6 +21,7 @@ import { emptyIdeas, emptyPlanner, IDEA_KEY, localDateKey, PLANNER_KEY, readWork
 import { loadCloudIdeas } from "../../lib/workspace/notes-client";
 import { listPrivateDocumentSummaries, type DocumentSummary } from "../../lib/documents/client";
 import { isSupabaseConfigured } from "../../lib/supabase/config";
+import { TaskClientError, useCloudTasks } from "../../lib/tasks/client";
 
 type WorkspaceTab = "Overview" | "Ideas" | "Actions" | "Outcomes" | "Conversations";
 type IdeaFilter = "All" | IdeaStatus;
@@ -68,6 +69,8 @@ function ideaStatus(idea: IdeaRecord): IdeaStatus { return idea.status ?? "Saved
 export default function WorkspacePage() {
   const account = useWorkspaceAccount();
   const ownerId = account.status === "ready" ? account.userId : null;
+  const cloudTaskMode = isSupabaseConfigured();
+  const cloudTasks = useCloudTasks(ownerId, cloudTaskMode && account.status === "ready" && Boolean(ownerId));
   const [coachRequest, setCoachRequest] = useState<WorkflowCoachRequest | undefined>();
   const workflowRequest = coachRequest?.ownerId === ownerId ? coachRequest : undefined;
   const [conversationLink, setConversationLink] = useState<WorkflowConversationLink | null>(null);
@@ -88,7 +91,18 @@ export default function WorkspacePage() {
     : documentSummary;
   const ready = records !== null && account.status !== "loading" && recordsOwnerId === ownerId;
   const ideas = ready ? records?.ideas.data ?? emptyIdeas : emptyIdeas;
-  const planner = records?.planner.data ?? emptyPlanner;
+  const localPlanner = records?.planner.data ?? emptyPlanner;
+  const planner = useMemo(() => {
+    if (!cloudTaskMode) return localPlanner;
+    const todos = !ownerId || cloudTasks.ownerId !== ownerId ? [] : cloudTasks.tasks.map(task => ({
+      ownerId, id: task.id, ideaId: task.ideaId, eventId: null, title: task.title, description: task.description,
+      dueDate: task.dueDate ?? "", status: task.status === "done" ? "Done" as const : "Open" as const,
+      priority: task.priority, createdAt: task.createdAt, updatedAt: task.updatedAt, completedAt: task.completedAt ?? undefined,
+      sourceDocumentId: task.sourceDocumentId ?? undefined,
+    }));
+    return { events: localPlanner.events, todos };
+  }, [cloudTaskMode, cloudTasks.ownerId, cloudTasks.tasks, localPlanner, ownerId]);
+  const activeRecords = useMemo(() => records ? { ...records, planner: { ...records.planner, data: planner } } : null, [planner, records]);
   const [tab, setTab] = useState<WorkspaceTab>("Overview");
   const [ideaFilter, setIdeaFilter] = useState<IdeaFilter>("All");
   const [search, setSearch] = useState("");
@@ -374,7 +388,19 @@ export default function WorkspacePage() {
     }
   }
 
-  function toggleTodo(todoId: string) {
+  async function toggleTodo(todoId: string) {
+    if (cloudTaskMode) {
+      const task = cloudTasks.tasks.find(item => item.id === todoId);
+      if (!task) return;
+      try {
+        await cloudTasks.update(task.id, task.version, { status: task.status === "done" ? "open" : "done", ...(task.status === "done" ? {} : { reminderPending: false }) });
+        setError("");
+      } catch (toggleError) {
+        if (toggleError instanceof TaskClientError && toggleError.status === 409) void cloudTasks.reload();
+        setError(toggleError instanceof Error ? toggleError.message : "That task change could not be confirmed.");
+      }
+      return;
+    }
     try {
       const storage = window.localStorage;
       if (!toggleStoredTodo(storage, todoId)) {
@@ -423,13 +449,14 @@ export default function WorkspacePage() {
 
 
 
-        {error && <p className="workspace-error" role="alert">{error}</p>}
+         {cloudTaskMode && cloudTasks.loading && <p role="status">Loading cloud tasks…</p>}
+         {(error || (cloudTaskMode ? cloudTasks.error : "")) && <p className="workspace-error" role="alert">{error || cloudTasks.error}</p>}
         {notesLoadError && <p className="workspace-error" role="alert">{notesLoadError} {account.status === "unavailable"
           ? <Link href="/login?next=%2Fworkspace">Sign in</Link>
           : <button type="button" onClick={() => setNotesRetryKey(value => value + 1)}>Retry Notes &amp; Ideas</button>}</p>}
         {!ready ? <div className="workspace-loading"><span className="workspace-loading-dot" /> Gathering your thoughts and plans…</div> : notesLoadError && tab === "Ideas" ? null : <>
           {tab === "Overview" && <>
-      {records && <DailyBriefing records={records} />}
+       {activeRecords && <DailyBriefing records={activeRecords} />}
       <section className="workspace-panel document-summary-card" aria-labelledby="workspace-documents-title">
         <div className="workspace-panel-heading"><div><span className="panel-kicker">PRIVATE LIBRARY</span><h2 id="workspace-documents-title">Letters &amp; Documents{documentSummary.status === "ready" && <small className="document-summary-count">{documentSummary.documents.length}</small>}</h2></div><Link className="panel-link" href="/?view=documents">Open document library <ArrowRight size={13} /></Link></div>
         {visibleDocumentSummary.status === "loading" ? <p className="workspace-panel-empty" role="status">Loading your saved documents…</p>
@@ -507,7 +534,7 @@ export default function WorkspacePage() {
 
           {tab === "Actions" && <section className="workspace-list-view"><div className="list-view-heading"><div><span className="panel-kicker">PLANS YOU CHOSE TO MAKE</span><h2>Actions and calendar</h2><p>Tasks stay connected to the ideas they serve. Nothing here needs to become a rigid project plan.</p></div><Link className="workspace-add-button" href="/"><ArrowUpRight size={14} /> Back to AIASK</Link></div><div className="actions-columns"><section className="workspace-panel"><div className="workspace-panel-heading"><div><span className="panel-kicker">TO-DO</span><h3>Open actions <small>{openTasks.length}</small></h3></div></div>{openTasks.length ? <div className="workspace-task-list">{openTasks.map(todo => <TaskRow key={todo.id} todo={todo} ideas={ideas} onToggle={toggleTodo} />)}</div> : <p className="workspace-panel-empty">No open actions right now.</p>}</section><section className="workspace-panel"><div className="workspace-panel-heading"><div><span className="panel-kicker">ON YOUR CALENDAR</span><h3>Plans with a time <small>{upcomingEvents.length}</small></h3></div></div>{upcomingEvents.length ? <div className="coming-list">{upcomingEvents.map(event => <div className="coming-event" key={event.id}><time>{formatEventDate(event.scheduledDate)}</time><div><b>{event.title}</b><small>{event.scheduledTime ?? "Any time"}{event.ideaId && ideas.find(idea => idea.id === event.ideaId) ? ` · ${ideas.find(idea => idea.id === event.ideaId)?.text}` : ""}</small></div></div>)}</div> : <p className="workspace-panel-empty">No upcoming calendar plans. Your time is yours to shape.</p>}</section></div><section className="workspace-panel completed-actions"><div className="workspace-panel-heading"><div><span className="panel-kicker">ALREADY DONE</span><h3>Completed actions <small>{completedTasks.length}</small></h3></div></div>{completedTasks.length ? <div className="workspace-task-list">{completedTasks.map(todo => <TaskRow key={todo.id} todo={todo} ideas={ideas} onToggle={toggleTodo} />)}</div> : <p className="workspace-panel-empty">Small steps count. Completed tasks will appear here.</p>}</section></section>}
 
-          {tab === "Outcomes" && records && <WeeklyReview records={records} />}
+           {tab === "Outcomes" && activeRecords && <WeeklyReview records={activeRecords} />}
 
           {tab === "Outcomes" && <section className="workspace-list-view"><div className="list-view-heading"><div><span className="panel-kicker">NOTICE WHAT CHANGED</span><h2>Progress &amp; outcomes</h2><p>Keep a gentle record of what you finished, what you learned, and what might come next.</p></div><div className="outcomes-count"><Check size={15} />{outcomes.length + completedTasks.length} recorded</div></div>{outcomes.length === 0 && completedTasks.length === 0 ? <div className="workspace-empty-state list-empty"><span><TrendingUp size={19} /></span><h3>Progress begins with a first step.</h3><p>When you check in or complete an action, you’ll find that progress here. It’s fine if an idea remains open-ended.</p><button type="button" onClick={() => setTab("Ideas")}>Explore your ideas <ArrowRight size={13} /></button></div> : <div className="outcomes-timeline">{outcomes.map((idea, index) => <article className="outcome-timeline-item" key={idea.id}><span className="timeline-marker"><Check size={12} /></span><div className="timeline-content"><div className="timeline-meta"><span>{ideaStatus(idea) === "Done" ? "IDEA COMPLETED" : "PROGRESS REVIEW"}</span><time>{formatDate(idea.progressUpdatedAt ?? idea.updatedAt ?? idea.createdAt, { dateStyle: "medium", timeStyle: "short" })}</time></div><h3>{idea.text}</h3>{idea.nextStep && <p>{ideaStatus(idea) === "Done" ? "Reflection / note" : "Next step / note"}: {idea.nextStep}</p>}{linkedTodos(idea.id).length > 0 && <small>{linkedTodos(idea.id).filter(todo => todo.status === "Done").length} of {linkedTodos(idea.id).length} linked actions completed</small>}</div>{index < outcomes.length - 1 && <span className="timeline-connector" />}</article>)}{completedTasks.map(todo => <article className="outcome-timeline-item" key={todo.id}><span className="timeline-marker"><Check size={12} /></span><div className="timeline-content"><div className="timeline-meta"><span>ACTION COMPLETED</span><time>{todo.completedAt ? formatDate(todo.completedAt, { dateStyle: "medium", timeStyle: "short" }) : "Completion date not recorded"}</time></div><h3>{todo.title}</h3>{todo.ideaId && ideas.find(idea => idea.id === todo.ideaId) && <p>Connected to: {ideas.find(idea => idea.id === todo.ideaId)?.text}</p>}</div></article>)}</div>}</section>}
           {tab === "Conversations" && <section className="workspace-list-view conversation-history-view"><div className="list-view-heading"><div><span className="panel-kicker">AI PILOT HISTORY</span><h2>All Conversations</h2><p>Return to a question, compare perspectives from the AI Team, and continue thinking at your own pace.</p></div><Link className="workspace-add-button" href="/partners"><MessageSquare size={14} /> Start a conversation</Link></div>
