@@ -45,6 +45,10 @@ function legacyTask(overrides = {}) {
 test("date-only values validate as calendar dates without UTC conversion", () => {
   assert.equal(contracts.isDateOnly("2024-02-29"), true);
   assert.equal(contracts.isDateOnly("2026-02-29"), false);
+  assert.equal(contracts.validateTaskWriteInput({
+    title: "Task", description: "", status: "open", priority: "onTrack", dueDate: null,
+    remindAt: "2026-03-20T10:00:00.1234567Z",
+  }).ok, false);
   assert.equal(contracts.isDateOnly("2026-03-29T00:00:00Z"), false);
   assert.equal(contracts.taskStatusToDatabase("Open"), "open");
   assert.equal(contracts.taskStatusToDatabase("Done"), "done");
@@ -123,6 +127,7 @@ test("contracts use one Unicode code-point limit for titles and descriptions", (
   const base = { title: titleAtLimit, description: "😀".repeat(contracts.TASK_DESCRIPTION_MAX_CHARS), status: "open", priority: "onTrack" };
   assert.equal(contracts.validateTaskWriteInput(base).ok, true);
   assert.equal(contracts.validateTaskWriteInput({ ...base, title: titleOverLimit }).ok, false);
+  assert.equal(contracts.validateTaskWriteInput({ ...base, title: "\u2003\u00a0\ufeff" }).ok, false);
   assert.equal(contracts.validateTaskWriteInput({ ...base, description: base.description + "😀" }).ok, false);
   assert.equal(contracts.validateTaskWriteInput({ ...base, title: "bad\u0000title" }).ok, false);
 });
@@ -137,6 +142,37 @@ test("optimistic updates require a positive expected version and only editable f
   assert.equal(contracts.validateVersionedTaskUpdate({ expectedVersion: 1, changes: { workspaceId: uuidA } }).ok, false);
 });
 
+test("RPC builders validate exact create, versioned update, and delete contracts", () => {
+  const write = {
+    title: "Task", description: "", status: "open", priority: "onTrack", dueDate: null,
+    remindAt: null, remindedAt: null, reminderPending: null, completedAt: null,
+    ideaId: null, sourceDocumentId: null, originConversationId: null,
+  };
+  const create = contracts.buildTaskRpcCreateArgs(uuidA, { ...write, workspaceId: uuidB, ownerId: uuidB });
+  assert.equal(create.ok, true);
+  assert.deepEqual(create.value, {
+    p_request_id: uuidA,
+    p_task: {
+      title: "Task", description: "", status: "open", priority: "onTrack", due_date: null,
+      remind_at: null, reminded_at: null, reminder_pending: null, completed_at: null,
+      idea_id: null, source_document_id: null, origin_conversation_id: null,
+    },
+  });
+  assert.equal(contracts.buildTaskRpcCreateArgs("bad-id", write).ok, false);
+
+  const update = contracts.buildTaskRpcUpdateArgs(uuidA, 4, { title: "Updated" });
+  assert.equal(update.ok, true);
+  assert.deepEqual(update.value, { p_task_id: uuidA, p_expected_version: 4, p_changes: { title: "Updated" } });
+  assert.equal(contracts.buildTaskRpcUpdateArgs(uuidA, 4, { title: "Updated", workspaceId: uuidB }).ok, false);
+  assert.equal(contracts.buildTaskRpcUpdateArgs(uuidA, 2_147_483_648, { title: "Updated" }).ok, false);
+  assert.equal(contracts.buildTaskRpcUpdateArgs("bad-id", 1, { title: "Updated" }).ok, false);
+
+  assert.deepEqual(contracts.buildTaskRpcDeleteArgs(uuidA, 4), {
+    ok: true, value: { p_task_id: uuidA, p_expected_version: 4 },
+  });
+  assert.equal(contracts.buildTaskRpcDeleteArgs(uuidA, 2_147_483_648).ok, false);
+  assert.equal(contracts.buildTaskRpcDeleteArgs("bad-id", 1).ok, false);
+});
 test("canonical payload hashes and manifests are stable and match the exact UTF-8 bytes", async () => {
   const inspected = contracts.inspectLegacyPlannerTask(legacyTask());
   assert.equal(inspected.status, "ready");
@@ -154,6 +190,24 @@ test("canonical payload hashes and manifests are stable and match the exact UTF-
   ]);
   assert.equal(one, two);
   assert.equal(one.length, 64);
+});
+
+test("task manifest serialization matches the SQL UTF-8 byte-sorted protocol", async () => {
+  const entries = [
+    { sourceRecordId: "𐀀", payloadHash: "b".repeat(64) },
+    { sourceRecordId: "\uE000", payloadHash: "a".repeat(64) },
+  ];
+  const canonical = contracts.serializeTaskImportManifest(entries);
+  assert.equal(canonical, "aiask-planner\n1\n3:\uE000:" + "a".repeat(64) + "\n4:𐀀:" + "b".repeat(64) + "\n");
+  assert.equal(await contracts.taskImportManifestHash(entries), createHash("sha256").update(canonical, "utf8").digest("hex"));
+  assert.equal(
+    await contracts.taskImportManifestHash(entries),
+    await contracts.taskImportManifestHash([...entries].reverse()),
+  );
+  assert.throws(() => contracts.serializeTaskImportManifest([
+    { sourceRecordId: "duplicate", payloadHash: "a".repeat(64) },
+    { sourceRecordId: "duplicate", payloadHash: "b".repeat(64) },
+  ]), /duplicate source IDs/);
 });
 
 test("task deadline projection remains date-only across DST boundary dates", () => {

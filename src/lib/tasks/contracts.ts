@@ -6,11 +6,43 @@ export const TASK_LEGACY_SOURCE_ID_MAX_CHARS = 200;
 export const TASK_IMPORT_SOURCE_KEY = "aiask-planner" as const;
 export const TASK_IMPORT_RECORD_TYPE = "task" as const;
 export const TASK_IMPORT_SCHEMA_VERSION = 1 as const;
+export const TASK_IMPORT_MANIFEST_PROTOCOL = "aiask-task-manifest-v1" as const;
 export const TASK_VERSION_MAX = 2_147_483_647;
 export type TaskVersion = number;
 
+export type TaskRpcCreateRequest = { requestId: string; task: TaskWriteInput };
+export type TaskRpcUpdateRequest = { taskId: string; expectedVersion: TaskVersion; changes: Partial<TaskWriteInput> };
+export type TaskRpcDeleteRequest = { taskId: string; expectedVersion: TaskVersion };
+export type TaskRpcCreateArgs = { p_request_id: string; p_task: TaskDatabaseWrite };
+export type TaskRpcUpdateArgs = { p_task_id: string; p_expected_version: TaskVersion; p_changes: Partial<TaskDatabaseWrite> };
+export type TaskRpcDeleteArgs = { p_task_id: string; p_expected_version: TaskVersion };
+export type TaskRpcRow = {
+  id: string; workspace_id: string; title: string; description: string;
+  due_at: string | null; due_date: string | null; status: string; priority: string;
+  remind_at: string | null; reminded_at: string | null; reminder_pending: boolean | null;
+  completed_at: string | null; idea_id: string | null; source_document_id: string | null;
+  origin_conversation_id: string | null; created_at: string; updated_at: string; version: number;
+};
+export type TaskRpcDeleteResponse = { task_id: string; deleted: true; deleted_version: TaskVersion };
+export type TaskImportManifestEntry = { sourceRecordId: string; payloadHash: string };
+export type StartTaskImportBatchArgs = {
+  p_manifest_entries: TaskImportManifestEntry[];
+  p_source_schema_version: typeof TASK_IMPORT_SCHEMA_VERSION;
+  p_confirmed: true;
+};
+export type ImportLocalTaskArgs = {
+  p_batch_id: string; p_source_record_id: string; p_payload_hash: string; p_canonical_payload: string;
+};
+export type TaskImportRpcResult = {
+  target_id: string | null; already_imported: boolean; needs_review: boolean; error_code: string | null;
+};
+export type TaskServiceErrorCode =
+  | "sign_in_required" | "task_backend_unavailable" | "account_changed"
+  | "task_invalid_input" | "task_access_denied" | "task_not_found" | "task_not_found_or_version_conflict"
+  | "task_reference_not_authorized" | "task_idempotency_conflict";
+
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-const INSTANT_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+const INSTANT_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/;
 
 export type TaskStatus = "open" | "done";
 export type LegacyTaskStatus = "Open" | "Done";
@@ -251,6 +283,32 @@ export function toTaskDatabaseWrite(input: TaskWriteInput): TaskDatabaseWrite {
   };
 }
 
+export function buildTaskRpcCreateArgs(requestId: unknown, task: unknown): ValidationResult<TaskRpcCreateArgs> {
+  if (!isTaskUuid(requestId)) return { ok: false, issues: ["invalid_request_id"] };
+  const validated = validateTaskWriteInput(task);
+  if (!validated.ok) return validated;
+  return { ok: true, value: { p_request_id: requestId, p_task: toTaskDatabaseWrite(validated.value) } };
+}
+
+export function buildTaskRpcUpdateArgs(taskId: unknown, expectedVersion: unknown, changes: unknown): ValidationResult<TaskRpcUpdateArgs> {
+  if (!isTaskUuid(taskId)) return { ok: false, issues: ["invalid_task_id"] };
+  const validated = validateVersionedTaskUpdate({ expectedVersion, changes });
+  if (!validated.ok) return validated;
+  return {
+    ok: true,
+    value: {
+      p_task_id: taskId,
+      p_expected_version: validated.value.expectedVersion,
+      p_changes: toTaskDatabasePatch(validated.value.changes),
+    },
+  };
+}
+
+export function buildTaskRpcDeleteArgs(taskId: unknown, expectedVersion: unknown): ValidationResult<TaskRpcDeleteArgs> {
+  if (!isTaskUuid(taskId)) return { ok: false, issues: ["invalid_task_id"] };
+  if (!isTaskVersion(expectedVersion)) return { ok: false, issues: ["invalid_expected_version"] };
+  return { ok: true, value: { p_task_id: taskId, p_expected_version: expectedVersion } };
+}
 export function mapTaskFromDatabase(value: unknown): ValidationResult<TaskCloudRecord> {
   if (!isRecord(value)) return { ok: false, issues: ["invalid_task_row"] };
   const task = validateTaskWriteInput({
@@ -472,19 +530,41 @@ export async function taskImportPayloadHash(task: InspectedLegacyTask): Promise<
   return sha256Hex(serializeCanonicalTaskImportPayload(task));
 }
 
-export async function taskImportManifestHash(entries: Array<{ sourceRecordId: string; payloadHash: string }>): Promise<string> {
+function compareUtf8(left: string, right: string): number {
+  const encoder = new TextEncoder();
+  const a = encoder.encode(left);
+  const b = encoder.encode(right);
+  const limit = Math.min(a.length, b.length);
+  for (let index = 0; index < limit; index += 1) {
+    if (a[index] !== b[index]) return a[index] - b[index];
+  }
+  return a.length - b.length;
+}
+
+/** Byte-identical to PostgreSQL manifest v1: UTF-8 byte sorting, then byteLength:id:hash<LF>. */
+export function serializeTaskImportManifest(entries: TaskImportManifestEntry[]): string {
   const seen = new Set<string>();
   const ordered = entries.map(entry => {
-    if (!entry.sourceRecordId.trim() || entry.sourceRecordId.includes("\u0000") || codePointLength(entry.sourceRecordId) > TASK_LEGACY_SOURCE_ID_MAX_CHARS || !/^[0-9a-f]{64}$/.test(entry.payloadHash)) {
+    if (!entry.sourceRecordId.trim() || entry.sourceRecordId.includes("\u0000")
+      || codePointLength(entry.sourceRecordId) > TASK_LEGACY_SOURCE_ID_MAX_CHARS
+      || !/^[0-9a-f]{64}$/.test(entry.payloadHash)) {
       throw new Error("The task import manifest contains an invalid entry.");
     }
     if (seen.has(entry.sourceRecordId)) throw new Error("The task import manifest contains duplicate source IDs.");
     seen.add(entry.sourceRecordId);
-    return [entry.sourceRecordId, entry.payloadHash] as const;
-  }).sort((left, right) => left[0] < right[0] ? -1 : left[0] > right[0] ? 1 : 0);
-  return sha256Hex(JSON.stringify({ sourceKey: TASK_IMPORT_SOURCE_KEY, schemaVersion: TASK_IMPORT_SCHEMA_VERSION, records: ordered }));
+    return entry;
+  }).sort((left, right) => compareUtf8(left.sourceRecordId, right.sourceRecordId));
+
+  const encoder = new TextEncoder();
+  const body = ordered.map(entry =>
+    encoder.encode(entry.sourceRecordId).length + ":" + entry.sourceRecordId + ":" + entry.payloadHash + "\n"
+  ).join("");
+  return TASK_IMPORT_SOURCE_KEY + "\n" + TASK_IMPORT_SCHEMA_VERSION + "\n" + body;
 }
 
+export async function taskImportManifestHash(entries: TaskImportManifestEntry[]): Promise<string> {
+  return sha256Hex(serializeTaskImportManifest(entries));
+}
 /** A due date remains a date-only value; do not parse it as a UTC timestamp. */
 export function projectTaskToLocalCalendar(task: Pick<TaskCloudRecord, "id" | "title" | "dueDate">): TaskCalendarProjection | null {
   if (!task.dueDate || !isDateOnly(task.dueDate)) return null;
