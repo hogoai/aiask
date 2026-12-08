@@ -28,7 +28,8 @@ type IdeaFilter = "All" | IdeaStatus;
 type DocumentSummaryState =
   | { status: "loading" }
   | { status: "ready"; ownerId: string; documents: DocumentSummary[] }
-  | { status: "sign_in" | "unavailable" | "error"; message: string };
+  | { status: "sign_in" | "unavailable"; message: string }
+  | { status: "error"; ownerId: string; message: string };
 
 const tabs: { label: WorkspaceTab; icon: typeof Compass }[] = [
   { label: "Overview", icon: Compass },
@@ -72,11 +73,9 @@ export default function WorkspacePage() {
   const cloudTaskMode = isSupabaseConfigured();
   const cloudTasks = useCloudTasks(ownerId, cloudTaskMode && account.status === "ready" && Boolean(ownerId));
   const [coachRequest, setCoachRequest] = useState<WorkflowCoachRequest | undefined>();
-  const workflowRequest = coachRequest?.ownerId === ownerId ? coachRequest : undefined;
-  const [conversationLink, setConversationLink] = useState<WorkflowConversationLink | null>(null);
-  useEffect(() => {
-    if (account.status !== "ready") { setCoachRequest(undefined); setConversationLink(null); }
-  }, [account.status, ownerId]);
+  const workflowRequest = account.status === "ready" && coachRequest?.ownerId === ownerId ? coachRequest : undefined;
+  const [conversationLinkState, setConversationLink] = useState<WorkflowConversationLink | null>(null);
+  const conversationLink = account.status === "ready" && conversationLinkState?.ownerId === ownerId ? conversationLinkState : null;
   useEffect(() => {
     if (workflowRequest) document.getElementById("workspace-coach-title")?.scrollIntoView({ behavior: "smooth", block: "start" });
   }, [workflowRequest]);
@@ -85,10 +84,18 @@ export default function WorkspacePage() {
   const [recordsOwnerId, setRecordsOwnerId] = useState<string | null | undefined>();
   const [notesLoadError, setNotesLoadError] = useState("");
   const [notesRetryKey, setNotesRetryKey] = useState(0);
-  const [documentSummary, setDocumentSummary] = useState<DocumentSummaryState>({ status: "loading" });
-  const visibleDocumentSummary: DocumentSummaryState = documentSummary.status === "ready" && documentSummary.ownerId !== ownerId
+  const [documentSummaryResult, setDocumentSummaryResult] = useState<Exclude<DocumentSummaryState, { status: "loading" }>>();
+  const visibleDocumentSummary: DocumentSummaryState = account.status === "loading"
     ? { status: "loading" }
-    : documentSummary;
+    : account.status === "unavailable"
+      ? { status: "sign_in", message: "Sign in to view your private document library." }
+      : !ownerId
+        ? { status: "unavailable", message: isSupabaseConfigured() ? "Sign in to view your private document library." : "Connect Supabase to enable private document storage." }
+        : documentSummaryResult?.status === "ready" && documentSummaryResult.ownerId === ownerId
+          ? documentSummaryResult
+          : documentSummaryResult?.status === "error" && documentSummaryResult.ownerId === ownerId
+            ? documentSummaryResult
+            : { status: "loading" };
   const ready = records !== null && account.status !== "loading" && recordsOwnerId === ownerId;
   const ideas = ready ? records?.ideas.data ?? emptyIdeas : emptyIdeas;
   const localPlanner = records?.planner.data ?? emptyPlanner;
@@ -171,27 +178,16 @@ export default function WorkspacePage() {
   }, [account.status, ownerId, notesRetryKey]);
 
   useEffect(() => {
+    if (account.status !== "ready" || !ownerId) return;
     let active = true;
-    if (account.status === "loading") {
-      setDocumentSummary({ status: "loading" });
-      return () => { active = false; };
-    }
-    if (account.status === "unavailable") {
-      setDocumentSummary({ status: "sign_in", message: "Sign in to view your private document library." });
-      return () => { active = false; };
-    }
-    if (!ownerId) {
-      setDocumentSummary({ status: "unavailable", message: isSupabaseConfigured() ? "Sign in to view your private document library." : "Connect Supabase to enable private document storage." });
-      return () => { active = false; };
-    }
-    setDocumentSummary({ status: "loading" });
     void listPrivateDocumentSummaries(ownerId).then(documents => {
-      if (active) setDocumentSummary({ status: "ready", ownerId, documents });
+      if (active) setDocumentSummaryResult({ status: "ready", ownerId, documents });
     }).catch(loadError => {
       if (!active) return;
       const message = loadError instanceof Error ? loadError.message : "Your document summary could not be loaded.";
-      setDocumentSummary({
+      setDocumentSummaryResult({
         status: "error",
+        ownerId,
         message: /public\.documents|schema cache/i.test(message)
           ? "Private document storage is not ready. Apply the existing 0005 migration in Supabase, then reload."
           : message,
@@ -458,7 +454,7 @@ export default function WorkspacePage() {
           {tab === "Overview" && <>
        {activeRecords && <DailyBriefing records={activeRecords} />}
       <section className="workspace-panel document-summary-card" aria-labelledby="workspace-documents-title">
-        <div className="workspace-panel-heading"><div><span className="panel-kicker">PRIVATE LIBRARY</span><h2 id="workspace-documents-title">Letters &amp; Documents{documentSummary.status === "ready" && <small className="document-summary-count">{documentSummary.documents.length}</small>}</h2></div><Link className="panel-link" href="/?view=documents">Open document library <ArrowRight size={13} /></Link></div>
+        <div className="workspace-panel-heading"><div><span className="panel-kicker">PRIVATE LIBRARY</span><h2 id="workspace-documents-title">Letters &amp; Documents{visibleDocumentSummary.status === "ready" && <small className="document-summary-count">{visibleDocumentSummary.documents.length}</small>}</h2></div><Link className="panel-link" href="/?view=documents">Open document library <ArrowRight size={13} /></Link></div>
         {visibleDocumentSummary.status === "loading" ? <p className="workspace-panel-empty" role="status">Loading your saved documents…</p>
           : visibleDocumentSummary.status === "ready" ? visibleDocumentSummary.documents.length === 0
             ? <div className="document-summary-empty"><p>Your private document library is ready.</p><Link href="/?view=documents&captureDocument=1">Start a Quick Capture <ArrowRight size={13} /></Link></div>

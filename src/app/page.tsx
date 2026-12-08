@@ -6,7 +6,7 @@ import PlannerAIChat from "./PlannerAIChat";
 import NotesAIChat from "./NotesAIChat";
 import { applyPlannerChange, buildCalendarPlannerContext, buildTodoPlannerContext } from "../lib/planner/ai-planner";
 
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowLeft, ArrowRight, ArrowUpRight, Bell, BookOpen, CalendarDays, Check, Clock3, Compass, FileText, Inbox, Lightbulb, Menu, MessageCircleQuestion, MoreHorizontal, Pencil, Plus, Send, Sparkles, Trash2, X } from "lucide-react";
@@ -31,9 +31,127 @@ type IdeaInboxFilter = "All" | "Inbox" | "In progress" | "Done";
 type NotesView = "daily" | "all";
 type DocumentSource = { id: string; title: string };
 type DocumentPlannerDraft = { title: string; description: string; sourceDocument?: DocumentSource };
+type CalendarEventDraft = { title: string; description: string; date: string; time: string; reminderAt: string; sourceDocument: DocumentSource | null; ideaId: string };
 type PlannerEvent = { ownerId?: string; cloudTaskId?: string; id: string; ideaId: string | null; todoId: string | null; title: string; scheduledDate: string; scheduledTime: string | null; description: string; priority?: TaskPriority; completed?: boolean; createdAt: string; origin?: "calendar" | "task-deadline"; sourceDocumentId?: string; sourceDocumentTitle?: string };
 type PlannerTodo = { ownerId?: string; originConversationId?: string; id: string; ideaId: string | null; eventId: string | null; title: string; description?: string; dueDate: string; status: "Open" | "Done"; priority?: TaskPriority; createdAt?: string; completedAt?: string; updatedAt?: string; remindAt?: string; remindedAt?: string; reminderPending?: boolean; sourceDocumentId?: string; sourceDocumentTitle?: string; version?: number };
 type PlannerData = { events: PlannerEvent[]; todos: PlannerTodo[] };
+const PLANNER_STORAGE_KEY = "aiask-planner";
+const EMPTY_PLANNER_DATA: PlannerData = { events: [], todos: [] };
+const EMPTY_PLANNER_SNAPSHOT = JSON.stringify(EMPTY_PLANNER_DATA);
+const PLANNER_STORAGE_UNAVAILABLE = "planner-storage-unavailable";
+const PLANNER_STORAGE_EVENT = "aiask:planner-change";
+
+function getPlannerSnapshot() {
+  if (typeof window === "undefined") return EMPTY_PLANNER_SNAPSHOT;
+  try { return window.localStorage.getItem(PLANNER_STORAGE_KEY) ?? EMPTY_PLANNER_SNAPSHOT; }
+  catch { return PLANNER_STORAGE_UNAVAILABLE; }
+}
+
+function getServerPlannerSnapshot() { return EMPTY_PLANNER_SNAPSHOT; }
+
+function subscribeToPlanner(listener: () => void) {
+  if (typeof window === "undefined") return () => {};
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === null || event.key === PLANNER_STORAGE_KEY) listener();
+  };
+  window.addEventListener("storage", onStorage);
+  window.addEventListener(PLANNER_STORAGE_EVENT, listener);
+  return () => {
+    window.removeEventListener("storage", onStorage);
+    window.removeEventListener(PLANNER_STORAGE_EVENT, listener);
+  };
+}
+
+function savePlannerData(planner: PlannerData) {
+  window.localStorage.setItem(PLANNER_STORAGE_KEY, JSON.stringify(planner));
+  window.dispatchEvent(new Event(PLANNER_STORAGE_EVENT));
+}
+
+function parsePlannerSnapshot(snapshot: string): { data: PlannerData; error: string } {
+  if (snapshot === PLANNER_STORAGE_UNAVAILABLE) {
+    return { data: EMPTY_PLANNER_DATA, error: "To-do and Calendar data in this browser could not be read." };
+  }
+  try {
+    const parsed: unknown = JSON.parse(snapshot);
+    if (parsed && typeof parsed === "object" && "events" in parsed && "todos" in parsed
+      && Array.isArray(parsed.events) && Array.isArray(parsed.todos)) {
+      return { data: parsed as PlannerData, error: "" };
+    }
+  } catch { /* Report invalid local data without replacing the original. */ }
+  return snapshot === EMPTY_PLANNER_SNAPSHOT
+    ? { data: EMPTY_PLANNER_DATA, error: "" }
+    : { data: EMPTY_PLANNER_DATA, error: "To-do and Calendar data in this browser could not be read safely. The original data was left untouched." };
+}
+
+let plannerRecoveryNoticeSnapshot = "";
+const plannerRecoveryNoticeListeners = new Set<() => void>();
+
+function subscribeToPlannerRecoveryNotice(listener: () => void) {
+  plannerRecoveryNoticeListeners.add(listener);
+  return () => plannerRecoveryNoticeListeners.delete(listener);
+}
+
+function getPlannerRecoveryNoticeSnapshot() { return plannerRecoveryNoticeSnapshot; }
+
+function publishPlannerRecoveryNotice(scopeKey: string | null, message: string) {
+  plannerRecoveryNoticeSnapshot = JSON.stringify({ scopeKey, message });
+  plannerRecoveryNoticeListeners.forEach(listener => listener());
+}
+
+function clearPlannerRecoveryNotice() {
+  if (!plannerRecoveryNoticeSnapshot) return;
+  plannerRecoveryNoticeSnapshot = "";
+  plannerRecoveryNoticeListeners.forEach(listener => listener());
+}
+
+const LOCAL_IDEA_EVENT = "aiask:ideas-change";
+const MISSING_LOCAL_IDEA_SNAPSHOT = "local-idea-storage-empty";
+const UNAVAILABLE_LOCAL_IDEA_SNAPSHOT = "local-idea-storage-unavailable";
+
+function getLocalIdeaSnapshot() {
+  if (typeof window === "undefined") return MISSING_LOCAL_IDEA_SNAPSHOT;
+  try { return window.localStorage.getItem(IDEA_KEY) ?? MISSING_LOCAL_IDEA_SNAPSHOT; }
+  catch { return UNAVAILABLE_LOCAL_IDEA_SNAPSHOT; }
+}
+
+function getServerLocalIdeaSnapshot() { return MISSING_LOCAL_IDEA_SNAPSHOT; }
+
+function subscribeToLocalIdeas(listener: () => void) {
+  if (typeof window === "undefined") return () => {};
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === null || event.key === IDEA_KEY) listener();
+  };
+  window.addEventListener("storage", onStorage);
+  window.addEventListener(LOCAL_IDEA_EVENT, listener);
+  return () => {
+    window.removeEventListener("storage", onStorage);
+    window.removeEventListener(LOCAL_IDEA_EVENT, listener);
+  };
+}
+
+const WORK_MEMORY_EVENT = "aiask:work-memory-change";
+const MISSING_WORK_MEMORY_SNAPSHOT = "work-memory-storage-empty";
+
+function getWorkMemorySnapshot(userId: string | null) {
+  if (typeof window === "undefined") return MISSING_WORK_MEMORY_SNAPSHOT;
+  try { return window.localStorage.getItem(workMemoryKeyForAccount(userId)) ?? MISSING_WORK_MEMORY_SNAPSHOT; }
+  catch { return "work-memory-storage-unavailable"; }
+}
+
+function getServerWorkMemorySnapshot() { return MISSING_WORK_MEMORY_SNAPSHOT; }
+
+function subscribeToWorkMemory(listener: () => void) {
+  if (typeof window === "undefined") return () => {};
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === null || event.key === WORK_MEMORY_KEY || event.key.startsWith(`${WORK_MEMORY_KEY}:user:`)) listener();
+  };
+  window.addEventListener("storage", onStorage);
+  window.addEventListener(WORK_MEMORY_EVENT, listener);
+  return () => {
+    window.removeEventListener("storage", onStorage);
+    window.removeEventListener(WORK_MEMORY_EVENT, listener);
+  };
+}
 
 function parseDocumentPlannerDraft(raw: string | null): DocumentPlannerDraft | null {
   if (!raw?.trim()) return null;
@@ -52,6 +170,19 @@ function parseDocumentPlannerDraft(raw: string | null): DocumentPlannerDraft | n
     description: typeof draft.description === "string" ? draft.description.trim().slice(0, 1000) : "",
     ...(sourceDocumentId && sourceDocumentTitle ? { sourceDocument: { id: sourceDocumentId, title: sourceDocumentTitle } } : {}),
   };
+}
+
+function parseDraftOrigin(raw: string | null, ownerId: string | null): { ownerId: string; conversationId: string } | null {
+  if (!raw || !ownerId) return null;
+  try {
+    const origin: unknown = JSON.parse(raw);
+    if (!origin || typeof origin !== "object" || !("ownerId" in origin) || !("conversationId" in origin)) return null;
+    return typeof origin.ownerId === "string" && origin.ownerId === ownerId && typeof origin.conversationId === "string"
+      ? { ownerId, conversationId: origin.conversationId }
+      : null;
+  } catch {
+    return null;
+  }
 }
 const AI_PARTNER_OPTIONS: { id: PartnerRole; name: string }[] = [
   { id: PARTNER_ROLE_ID.guide, name: "AI Guide" },
@@ -82,9 +213,119 @@ function toDateTimeLocalValue(date: Date) {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 }
 
+function reminderAfterMinutes(minutes: number) {
+  return new Date(Date.now() + minutes * 60_000);
+}
+
 function isFutureReminderTime(value: string) {
   const timestamp = new Date(value).getTime();
   return Number.isFinite(timestamp) && timestamp > Date.now();
+}
+
+const subscribeWithoutUpdates = () => () => {};
+const getClientHydrationSnapshot = () => true;
+const getServerHydrationSnapshot = () => false;
+
+let browserClockSnapshot: number | null = null;
+let browserClockTimer: number | null = null;
+const browserClockListeners = new Set<() => void>();
+
+function getBrowserClockSnapshot() {
+  return browserClockSnapshot;
+}
+
+function getServerBrowserClockSnapshot() {
+  return null;
+}
+
+function subscribeToBrowserClock(listener: () => void) {
+  if (typeof window === "undefined") return () => {};
+  if (browserClockSnapshot === null) browserClockSnapshot = Date.now();
+  browserClockListeners.add(listener);
+  listener();
+  if (browserClockTimer === null) {
+    browserClockTimer = window.setInterval(() => {
+      browserClockSnapshot = Date.now();
+      browserClockListeners.forEach(onChange => onChange());
+    }, 60_000);
+  }
+  return () => {
+    browserClockListeners.delete(listener);
+    if (browserClockListeners.size === 0 && browserClockTimer !== null) {
+      window.clearInterval(browserClockTimer);
+      browserClockTimer = null;
+    }
+  };
+}
+
+function getBrowserNotificationPermission(): NotificationPermission | "unsupported" {
+  return typeof Notification === "undefined" ? "unsupported" : Notification.permission;
+}
+
+function getServerNotificationPermission(): NotificationPermission | "unsupported" {
+  return "default";
+}
+
+function subscribeToNotificationPermission(listener: () => void) {
+  if (typeof window === "undefined") return () => {};
+  window.addEventListener("focus", listener);
+  window.addEventListener("aiask:notification-permission-change", listener);
+  document.addEventListener("visibilitychange", listener);
+  return () => {
+    window.removeEventListener("focus", listener);
+    window.removeEventListener("aiask:notification-permission-change", listener);
+    document.removeEventListener("visibilitychange", listener);
+  };
+}
+
+const handoffStorageKeys = [
+  "aiask-document-todo-draft",
+  "aiask-next-step-draft",
+  "aiask-next-step-origin",
+  "aiask-document-calendar-draft",
+] as const;
+const emptyHandoffStorageSnapshot = JSON.stringify(handoffStorageKeys.map(() => null));
+
+function getHandoffStorageSnapshot() {
+  if (typeof window === "undefined") return emptyHandoffStorageSnapshot;
+  try {
+    return JSON.stringify(handoffStorageKeys.map(key => window.localStorage.getItem(key)));
+  } catch {
+    return "storage-unavailable";
+  }
+}
+
+function getServerHandoffStorageSnapshot() {
+  return emptyHandoffStorageSnapshot;
+}
+
+function subscribeToHandoffStorage(listener: () => void) {
+  if (typeof window === "undefined") return () => {};
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === null || (handoffStorageKeys as readonly string[]).includes(event.key)) listener();
+  };
+  window.addEventListener("storage", onStorage);
+  window.addEventListener("aiask:handoff-change", listener);
+  return () => {
+    window.removeEventListener("storage", onStorage);
+    window.removeEventListener("aiask:handoff-change", listener);
+  };
+}
+
+function parseHandoffStorageSnapshot(snapshot: string) {
+  if (snapshot === "storage-unavailable") return null;
+  try {
+    const values: unknown = JSON.parse(snapshot);
+    if (!Array.isArray(values) || values.length !== handoffStorageKeys.length) return null;
+    return {
+      documentTodo: typeof values[0] === "string" ? values[0] : null,
+      nextStep: typeof values[1] === "string" ? values[1] : null,
+      nextStepOrigin: typeof values[2] === "string" ? values[2] : null,
+      documentCalendar: typeof values[3] === "string" ? values[3] : null,
+    };
+  } catch {
+    return null;
+  }
 }
 
 function noteType(item: IdeaRecord): NoteType { return item.type ?? "Idea"; }
@@ -157,6 +398,20 @@ export default function Home() {
 
 function HomeContent() {
   const workflowAccount = useWorkspaceAccount();
+  const plannerSnapshot = useSyncExternalStore(subscribeToPlanner, getPlannerSnapshot, getServerPlannerSnapshot);
+  const parsedPlannerSnapshot = useMemo(() => parsePlannerSnapshot(plannerSnapshot), [plannerSnapshot]);
+  const plannerData = parsedPlannerSnapshot.data;
+  const plannerRecoverySnapshot = useSyncExternalStore(subscribeToPlannerRecoveryNotice, getPlannerRecoveryNoticeSnapshot, () => "");
+  const plannerRecoveryNotice = useMemo(() => {
+    if (!plannerRecoverySnapshot) return null;
+    try {
+      const notice: unknown = JSON.parse(plannerRecoverySnapshot);
+      return notice && typeof notice === "object" && "scopeKey" in notice && "message" in notice
+        && (typeof notice.scopeKey === "string" || notice.scopeKey === null) && typeof notice.message === "string"
+        ? { scopeKey: notice.scopeKey, message: notice.message }
+        : null;
+    } catch { return null; }
+  }, [plannerRecoverySnapshot]);
   const workflowOwnerId = workflowAccount.status === "ready" ? workflowAccount.userId : null;
   const cloudTaskMode = isSupabaseConfigured();
   const taskCloud = useCloudTasks(workflowOwnerId, cloudTaskMode && workflowAccount.status === "ready" && Boolean(workflowOwnerId));
@@ -165,25 +420,59 @@ function HomeContent() {
   const searchParams = useSearchParams();
   const queryString = searchParams.toString();
   const view = getHomeView(searchParams);
+  const handoffSnapshot = useSyncExternalStore(subscribeToHandoffStorage, getHandoffStorageSnapshot, getServerHandoffStorageSnapshot);
+  const handoffStorage = parseHandoffStorageSnapshot(handoffSnapshot);
+  const queryParams = new URLSearchParams(queryString);
   function setView(nextView: HomeView) {
+    if (resumedCalendarDraft) {
+      setEventTitleState(eventTitle);
+      setEventDescriptionState(eventDescription);
+      setEventDateState(eventDate);
+      setEventTimeState(eventTime);
+      setEventReminderAtState(eventReminderAt);
+      setEventSourceDocumentState(eventSourceDocument);
+      setEventIdeaIdState(eventIdeaId);
+      clearCalendarDraftHandoff();
+    }
     router.push(homeViewUrl(nextView, queryString));
   }
-  const [captureOpen, setCaptureOpen] = useState(false);
+  const [captureOverride, setCaptureOverride] = useState<{ queryString: string; open: boolean } | null>(null);
+  const captureOpen = captureOverride?.queryString === queryString
+    ? captureOverride.open
+    : searchParams.get("capture") === "1";
+  function setCaptureOpen(open: boolean) {
+    setCaptureOverride({ queryString, open });
+  }
   const [idea, setIdea] = useState("");
   const [ideaTypeDraft, setIdeaTypeDraft] = useState<NoteType>("Quick Note");
   const [saved, setSaved] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [storedIdeas, setStoredIdeas] = useState<IdeaRecord[]>([]);
-  const [notesReadFailed, setNotesReadFailed] = useState(false);
+  const [notesFailedOwnerId, setNotesFailedOwnerId] = useState<string | null | undefined>();
   const [ideasOwnerId, setIdeasOwnerId] = useState<string | null | undefined>();
-  const ideas = workflowAccount.status === "ready" && ideasOwnerId === workflowOwnerId ? storedIdeas : [];
+  const localIdeaSnapshot = useSyncExternalStore(subscribeToLocalIdeas, getLocalIdeaSnapshot, getServerLocalIdeaSnapshot);
+  const localIdeas = useMemo(() => inspectLocalIdeas({ getItem: key => {
+    if (key !== IDEA_KEY) return null;
+    if (localIdeaSnapshot === UNAVAILABLE_LOCAL_IDEA_SNAPSHOT) throw new Error("local storage unavailable");
+    return localIdeaSnapshot === MISSING_LOCAL_IDEA_SNAPSHOT ? null : localIdeaSnapshot;
+  } }), [localIdeaSnapshot]);
+  const localIdeaMode = workflowAccount.status === "ready" && !workflowOwnerId;
+  const ideas = workflowAccount.status !== "ready" ? [] : workflowOwnerId
+    ? ideasOwnerId === workflowOwnerId ? storedIdeas : []
+    : localIdeas.records;
+  const ideasIncomplete = localIdeaMode && (!localIdeas.storageAvailable || localIdeas.invalidCount > 0);
+  const notesReadFailed = workflowAccount.status === "unavailable"
+    || workflowAccount.status === "ready" && Boolean(workflowOwnerId) && notesFailedOwnerId === workflowOwnerId;
   const [ideasSaving, setIdeasSaving] = useState(false);
-  const [workMemory, setWorkMemory] = useState<WorkMemoryItem[]>([]);
-  const [workMemoryIncomplete, setWorkMemoryIncomplete] = useState(false);
+  const workMemorySnapshot = useSyncExternalStore(subscribeToWorkMemory, () => getWorkMemorySnapshot(workflowOwnerId), getServerWorkMemorySnapshot);
+  const workMemoryRead = useMemo(() => readWorkMemory({ getItem: key => key === WORK_MEMORY_KEY
+    ? workMemorySnapshot === MISSING_WORK_MEMORY_SNAPSHOT ? null : workMemorySnapshot
+    : null }), [workMemorySnapshot]);
+  const workMemory = workMemoryRead.data;
+  const workMemoryIncomplete = workMemoryRead.incomplete;
   const [extractingMemoryMemoId, setExtractingMemoryMemoId] = useState<string | null>(null);
   const [workMemoryFeedback, setWorkMemoryFeedback] = useState<{ memoId: string; message: string; error?: boolean } | null>(null);
-  const [draftOrigin, setDraftOrigin] = useState<{ ownerId: string; conversationId: string } | null>(null);
-  const [plannerData, setPlannerData] = useState<PlannerData>({ events: [], todos: [] });
+  const [draftOriginState, setDraftOrigin] = useState<{ ownerId: string; conversationId: string } | null>(null);
   const pendingCloudCreateRef = useRef<{ fingerprint: string; requestId: string } | null>(null);
   const [editingTodoId, setEditingTodoId] = useState<string | null>(null);
   const [editingTodoOwnerKey, setEditingTodoOwnerKey] = useState<string | null>(null);
@@ -194,38 +483,61 @@ function HomeContent() {
   const [todayDate, setTodayDate] = useState("");
   const [calendarCursor, setCalendarCursor] = useState(() => new Date(new Date().getFullYear(), new Date().getMonth(), 1));
   const [selectedCalendarDate, setSelectedCalendarDate] = useState(() => toDateInputValue(new Date()));
-  const [eventTitle, setEventTitle] = useState("");
-  const [eventDescription, setEventDescription] = useState("");
-  const [eventDate, setEventDate] = useState(() => toDateInputValue(new Date()));
-  const [eventTime, setEventTime] = useState("");
-  const [eventReminderAt, setEventReminderAt] = useState("");
-  const [eventSourceDocument, setEventSourceDocument] = useState<DocumentSource | null>(null);
-  const [eventIdeaId, setEventIdeaId] = useState("");
-  const [todoTitle, setTodoTitle] = useState("");
-  const [todoDescription, setTodoDescription] = useState("");
+  const [eventTitleState, setEventTitleState] = useState("");
+  const [eventDescriptionState, setEventDescriptionState] = useState("");
+  const [eventDateState, setEventDateState] = useState(() => toDateInputValue(new Date()));
+  const [eventTimeState, setEventTimeState] = useState("");
+  const [eventReminderAtState, setEventReminderAtState] = useState("");
+  const [eventSourceDocumentState, setEventSourceDocumentState] = useState<DocumentSource | null>(null);
+  const [eventIdeaIdState, setEventIdeaIdState] = useState("");
+  const [calendarDraftOverride, setCalendarDraftOverride] = useState<{ queryString: string; value: CalendarEventDraft } | null>(null);
+  const [todoTitleState, setTodoTitle] = useState("");
+  const [todoDescriptionState, setTodoDescription] = useState("");
   const [todoDraftScopeKey, setTodoDraftScopeKey] = useState<string | null>(null);
-  const [todoSourceDocument, setTodoSourceDocument] = useState<DocumentSource | null>(null);
-  const [todoDueDate, setTodoDueDate] = useState("");
-  const [todoReminderAt, setTodoReminderAt] = useState("");
+  const [todoSourceDocumentState, setTodoSourceDocument] = useState<DocumentSource | null>(null);
+  const [todoDueDateState, setTodoDueDate] = useState("");
+  const [todoReminderAtState, setTodoReminderAt] = useState("");
   const [reminderError, setReminderError] = useState("");
-  const [notificationPermission, setNotificationPermission] = useState<NotificationPermission | "unsupported">("default");
+  const notificationPermission = useSyncExternalStore(
+    subscribeToNotificationPermission,
+    getBrowserNotificationPermission,
+    getServerNotificationPermission,
+  );
   const [activeReminderId, setActiveReminderId] = useState<string | null>(null);
   const [activeReminderOwnerKey, setActiveReminderOwnerKey] = useState<string | null>(null);
   const activeBrowserNotificationRef = useRef<Notification | null>(null);
   const [rescheduleReminderAt, setRescheduleReminderAt] = useState("");
   const [rescheduleOpen, setRescheduleOpen] = useState(false);
-  const [todoIdeaId, setTodoIdeaId] = useState("");
+  const [todoIdeaIdState, setTodoIdeaId] = useState("");
   const [todoPriority, setNewTodoPriority] = useState<TaskPriority>("onTrack");
   const [eventPriority, setNewEventPriority] = useState<TaskPriority>("onTrack");
-  const [storageReady, setStorageReady] = useState(false);
+  const [storageLoaded, setStorageLoaded] = useState(false);
+  const storageReady = workflowAccount.status === "unavailable"
+    || workflowAccount.status === "ready" && (!workflowOwnerId || ideasOwnerId === workflowOwnerId && storageLoaded);
   const [notesReloadKey, setNotesReloadKey] = useState(0);
-  const [ideasIncomplete, setIdeasIncomplete] = useState(false);
-  const [storageError, setStorageError] = useState("");
+  const [storageErrorState, setStorageErrorState] = useState<{ ownerId: string | null; message: string } | null>(null);
+  const scopedStorageError = storageErrorState?.ownerId === workflowOwnerId ? storageErrorState.message : "";
+  const setStorageError = useCallback((message: string) => {
+    setStorageErrorState(previous => message
+      ? { ownerId: workflowOwnerId, message }
+      : previous?.ownerId === workflowOwnerId ? null : previous);
+  }, [workflowOwnerId]);
+  const storageError = scopedStorageError || parsedPlannerSnapshot.error
+    || (workflowAccount.status === "unavailable" ? "Your sign-in could not be verified. Sign in again to open cloud notes."
+      : localIdeaMode && !localIdeas.storageAvailable ? "Notes in this browser could not be read. Editing is paused so the original data is not overwritten."
+        : localIdeaMode && localIdeas.invalidCount > 0 ? "Some saved notes could not be read safely. Editing is paused so the original data is not overwritten."
+          : workMemoryIncomplete ? "Some saved Work Memory could not be read safely. Editing it is paused so the original data is not overwritten."
+            : "");
+  const visibleStorageError = storageError;
   const [plannerNoticeState, setPlannerNoticeState] = useState<{ scopeKey: string | null; message: string } | null>(null);
-  const [linkDocumentDraft, setLinkDocumentDraft] = useState<DocumentPlannerDraft | null>(null);
+  const [linkDocumentDraftOverride, setLinkDocumentDraftOverride] = useState<{ queryString: string; value: DocumentPlannerDraft | null } | null>(null);
   const [linkExistingTodoId, setLinkExistingTodoId] = useState("");
   const [noteWorkflowNoticeState, setNoteWorkflowNoticeState] = useState<{ scopeKey: string | null; message: string; undoTodoId?: string; error?: boolean } | null>(null);
-  const [selectedIdea, setSelectedIdea] = useState<IdeaRecord | null>(null);
+  const [selectedIdeaState, setSelectedIdeaState] = useState<{ ownerId: string | null; idea: IdeaRecord } | null>(null);
+  const selectedIdea = workflowAccount.status === "ready" && selectedIdeaState?.ownerId === workflowOwnerId ? selectedIdeaState.idea : null;
+  const setSelectedIdea = useCallback((idea: IdeaRecord | null) => {
+    setSelectedIdeaState(idea ? { ownerId: workflowOwnerId, idea } : null);
+  }, [workflowOwnerId]);
   const [ideaAnalysis, setIdeaAnalysis] = useState<{ ideaId: string; partnerRole: PartnerRole; result: PartnerResponse; saved: boolean } | null>(null);
   const [analyzingIdeaId, setAnalyzingIdeaId] = useState<string | null>(null);
   const [ideaAnalysisError, setIdeaAnalysisError] = useState<{ ideaId: string; partnerRole: PartnerRole; message: string } | null>(null);
@@ -253,8 +565,15 @@ function HomeContent() {
   const [checkInSaved, setCheckInSaved] = useState(false);
   const [checkInSaving, setCheckInSaving] = useState(false);
   const [checkInSaveError, setCheckInSaveError] = useState("");
-  const [hydrated, setHydrated] = useState(false);
-  const [authReady, setAuthReady] = useState(!isSupabaseConfigured());
+  const hydrated = useSyncExternalStore(subscribeWithoutUpdates, getClientHydrationSnapshot, getServerHydrationSnapshot);
+  const browserClock = useSyncExternalStore(subscribeToBrowserClock, getBrowserClockSnapshot, getServerBrowserClockSnapshot);
+  const reminderMinimumTime = browserClock === null
+    ? undefined
+    : toDateTimeLocalValue(new Date(browserClock + 60_000));
+  const authCheckKey = `${view}:${captureOpen}`;
+  const requiresAuthCheck = isSupabaseConfigured() && (view !== "home" || captureOpen);
+  const [authCheck, setAuthCheck] = useState<{ key: string; ready: boolean } | null>(null);
+  const authReady = !requiresAuthCheck || (authCheck?.key === authCheckKey && authCheck.ready);
   const checkInIdea = ideas.find(item => item.id === checkInIdeaId) ?? null;
   const selectedChatNote = ideas.find(item => item.id === chatNoteId) ?? null;
   const selectedMemoWorkMemory = selectedIdea ? workMemory.filter(item => item.memoId === selectedIdea.id) : [];
@@ -281,27 +600,118 @@ function HomeContent() {
   const currentViewKey = notesViewContextKey(visibleInboxIdeas);
   const plannerScopeReady = workflowAccount.status === "ready" && (!cloudTaskMode || Boolean(workflowOwnerId));
   const plannerScopeKey = !cloudTaskMode ? "local-demo" : plannerScopeReady ? "user:" + workflowOwnerId : null;
-  const plannerNotice = plannerNoticeState?.scopeKey === plannerScopeKey ? plannerNoticeState.message : "";
+  const continuingTodoDraft = queryParams.get("continue") === "1" && workflowAccount.status !== "loading";
+  const resumedDocumentTodoDraft = continuingTodoDraft
+    ? parseDocumentPlannerDraft(handoffStorage?.documentTodo ?? null)
+    : null;
+  const resumedTodoTitle = continuingTodoDraft
+    ? resumedDocumentTodoDraft?.title || handoffStorage?.nextStep?.trim() || ""
+    : "";
+  const resumedTodoOrigin = continuingTodoDraft
+    ? parseDraftOrigin(handoffStorage?.nextStepOrigin ?? null, workflowOwnerId)
+    : null;
+  const continueCalendarRequested = queryParams.get("continueCalendar") === "1";
+  const resumedCalendarDraft = continueCalendarRequested
+    ? parseDocumentPlannerDraft(handoffStorage?.documentCalendar ?? null)
+    : null;
+  const defaultCalendarDraft: CalendarEventDraft | null = resumedCalendarDraft ? {
+    title: resumedCalendarDraft.title,
+    description: resumedCalendarDraft.description,
+    date: "",
+    time: "",
+    reminderAt: "",
+    sourceDocument: resumedCalendarDraft.sourceDocument ?? null,
+    ideaId: "",
+  } : null;
+  const calendarFormDraft = defaultCalendarDraft
+    ? calendarDraftOverride?.queryString === queryString ? calendarDraftOverride.value : defaultCalendarDraft
+    : null;
+  const eventTitle = calendarFormDraft?.title ?? eventTitleState;
+  const eventDescription = calendarFormDraft?.description ?? eventDescriptionState;
+  const eventDate = calendarFormDraft?.date ?? eventDateState;
+  const eventTime = calendarFormDraft?.time ?? eventTimeState;
+  const eventReminderAt = calendarFormDraft?.reminderAt ?? eventReminderAtState;
+  const eventSourceDocument = calendarFormDraft ? calendarFormDraft.sourceDocument : eventSourceDocumentState;
+  const eventIdeaId = calendarFormDraft?.ideaId ?? eventIdeaIdState;
+  function clearCalendarDraftHandoff() {
+    setCalendarDraftOverride(null);
+    try {
+      window.localStorage.removeItem("aiask-document-calendar-draft");
+      window.dispatchEvent(new Event("aiask:handoff-change"));
+    } catch { /* The rendered draft remains available in the active query. */ }
+  }
+  function clearTodoDraftHandoff() {
+    if (!continuingTodoDraft) return;
+    try {
+      if (handoffStorage?.documentTodo) {
+        window.localStorage.removeItem("aiask-document-todo-draft");
+      } else if (handoffStorage?.nextStep) {
+        window.localStorage.removeItem("aiask-next-step-draft");
+        window.localStorage.removeItem("aiask-next-step-origin");
+      } else {
+        return;
+      }
+      window.dispatchEvent(new Event("aiask:handoff-change"));
+    } catch { /* Keep the handoff visible if browser storage cannot be updated. */ }
+  }
+  function updateCalendarEventDraft<K extends keyof CalendarEventDraft>(field: K, value: CalendarEventDraft[K]) {
+    if (calendarFormDraft) {
+      setCalendarDraftOverride({ queryString, value: { ...calendarFormDraft, [field]: value } });
+      return;
+    }
+    if (field === "title") setEventTitleState(value as string);
+    else if (field === "description") setEventDescriptionState(value as string);
+    else if (field === "date") setEventDateState(value as string);
+    else if (field === "time") setEventTimeState(value as string);
+    else if (field === "reminderAt") setEventReminderAtState(value as string);
+    else if (field === "sourceDocument") setEventSourceDocumentState(value as DocumentSource | null);
+    else setEventIdeaIdState(value as string);
+  }
+  const resumedLinkDocumentDraft = queryParams.get("linkDocument") === "1" && resumedDocumentTodoDraft?.sourceDocument
+    ? resumedDocumentTodoDraft
+    : null;
+  const todoDraftBelongsToScope = todoDraftScopeKey === plannerScopeKey;
+  const todoTitle = todoDraftBelongsToScope ? todoTitleState : resumedTodoTitle;
+  const todoDescription = todoDraftBelongsToScope ? todoDescriptionState : (resumedDocumentTodoDraft?.description ?? "");
+  const todoSourceDocument = todoDraftBelongsToScope ? todoSourceDocumentState : (resumedDocumentTodoDraft?.sourceDocument ?? null);
+  const todoDueDate = todoDraftBelongsToScope ? todoDueDateState : "";
+  const todoReminderAt = todoDraftBelongsToScope ? todoReminderAtState : "";
+  const todoIdeaId = todoDraftBelongsToScope ? todoIdeaIdState : "";
+  const draftOrigin = todoDraftBelongsToScope ? draftOriginState : resumedTodoOrigin;
+  const linkDocumentDraft = linkDocumentDraftOverride?.queryString === queryString
+    ? linkDocumentDraftOverride.value
+    : resumedLinkDocumentDraft;
+  function setLinkDocumentDraft(value: DocumentPlannerDraft | null) {
+    setLinkDocumentDraftOverride({ queryString, value });
+  }
+  const resumedPlannerNotice = resumedTodoTitle
+    ? resumedDocumentTodoDraft
+      ? `Review this suggested action from “${resumedDocumentTodoDraft.sourceDocument?.title ?? "your document"}”. Edit its details and submit to create it.`
+      : "Review this next step, choose a due date or reminder, then add it to your To-do list."
+    : "";
+  const plannerNotice = plannerNoticeState?.scopeKey === plannerScopeKey
+    ? plannerNoticeState.message
+    : resumedPlannerNotice || (plannerRecoveryNotice?.scopeKey === plannerScopeKey ? plannerRecoveryNotice.message : "");
   const setPlannerNotice = useCallback((message: string) => {
+    clearPlannerRecoveryNotice();
     setPlannerNoticeState(message ? { scopeKey: plannerScopeKey, message } : null);
   }, [plannerScopeKey]);
   const noteWorkflowNotice = noteWorkflowNoticeState?.scopeKey === plannerScopeKey ? noteWorkflowNoticeState : null;
   function setNoteWorkflowNotice(notice: { message: string; undoTodoId?: string; error?: boolean } | null) {
     setNoteWorkflowNoticeState(notice ? { ...notice, scopeKey: plannerScopeKey } : null);
   }
-  const todoDraftBelongsToScope = todoDraftScopeKey === plannerScopeKey;
-  const beginTodoDraftForCurrentScope = useCallback(() => {
+  function beginTodoDraftForCurrentScope() {
     if (todoDraftScopeKey !== plannerScopeKey) {
-      setTodoTitle("");
-      setTodoDescription("");
-      setTodoSourceDocument(null);
+      setTodoTitle(resumedTodoTitle);
+      setTodoDescription(resumedDocumentTodoDraft?.description ?? "");
+      setTodoSourceDocument(resumedDocumentTodoDraft?.sourceDocument ?? null);
       setTodoDueDate("");
       setTodoReminderAt("");
       setTodoIdeaId("");
-      setDraftOrigin(null);
+      setDraftOrigin(resumedTodoOrigin);
     }
     setTodoDraftScopeKey(plannerScopeKey);
-  }, [plannerScopeKey, todoDraftScopeKey]);
+  }
   const visibleTodos = useMemo(() => {
     if (!cloudTaskMode) return plannerData.todos;
     if (!workflowOwnerId || workflowAccount.status !== "ready" || taskCloud.ownerId !== workflowOwnerId) return [];
@@ -351,11 +761,6 @@ function HomeContent() {
   }
 
   useEffect(() => {
-    setHydrated(true);
-    setNotificationPermission("Notification" in window ? Notification.permission : "unsupported");
-  }, []);
-
-  useEffect(() => {
     let midnightTimer: number;
     function refreshTodayDate() {
       const now = new Date();
@@ -403,8 +808,7 @@ function HomeContent() {
         todos: plannerData.todos.map(todo => todo.id === dueTodo.id ? { ...todo, remindedAt: new Date().toISOString(), reminderPending: true } : todo),
       };
       try {
-        window.localStorage.setItem("aiask-planner", JSON.stringify(nextPlanner));
-        setPlannerData(nextPlanner);
+        savePlannerData(nextPlanner);
       } catch {
         setStorageError("The reminder appeared, but its status couldn’t be saved in this browser.");
       }
@@ -419,192 +823,79 @@ function HomeContent() {
     checkForReminder();
     const timer = window.setInterval(checkForReminder, 10000);
     return () => window.clearInterval(timer);
-  }, [activeReminder, plannerData, accountScopedTodos, plannerScopeReady, storageReady, cloudTaskMode, updateCloudTask, activateReminder, setPlannerNotice]);
+  }, [activeReminder, plannerData, accountScopedTodos, plannerScopeReady, storageReady, cloudTaskMode, updateCloudTask, activateReminder, setPlannerNotice, setStorageError]);
 
   useEffect(() => {
-    const params = new URLSearchParams(queryString);
-    setCaptureOpen(params.get("capture") === "1");
-    if (params.get("continue") === "1" && workflowAccount.status === "loading") return;
+    if (parsedPlannerSnapshot.error) return;
     try {
-      if (params.get("continue") === "1") {
-        const rawDocumentDraft = window.localStorage.getItem("aiask-document-todo-draft");
-        const documentDraft = parseDocumentPlannerDraft(rawDocumentDraft);
-        const nextStep = documentDraft?.title || window.localStorage.getItem("aiask-next-step-draft")?.trim();
-        if (nextStep) {
-          beginTodoDraftForCurrentScope();
-          setTodoTitle(nextStep);
-          if (documentDraft) {
-            setTodoDescription(documentDraft.description);
-            setTodoSourceDocument(documentDraft.sourceDocument ?? null);
-            setDraftOrigin(null);
-            setTodoDueDate("");
-            setTodoReminderAt("");
-            setTodoIdeaId("");
-            if (params.get("linkDocument") === "1" && documentDraft.sourceDocument) {
-              setLinkDocumentDraft(documentDraft);
-              setLinkExistingTodoId("");
-            } else {
-              setLinkDocumentDraft(null);
-            }
-          } else {
-            const rawOrigin = window.localStorage.getItem("aiask-next-step-origin");
-            const origin: unknown = rawOrigin ? JSON.parse(rawOrigin) : null;
-            if (origin && typeof origin === "object" && "ownerId" in origin && "conversationId" in origin &&
-              typeof origin.ownerId === "string" && typeof origin.conversationId === "string" &&
-              workflowAccount.status === "ready" && origin.ownerId === workflowOwnerId) {
-              setDraftOrigin({ ownerId: origin.ownerId, conversationId: origin.conversationId });
-            }
-            window.localStorage.removeItem("aiask-next-step-origin");
-          }
-          setPlannerNotice(documentDraft
-            ? `Review this suggested action from “${documentDraft.sourceDocument?.title ?? "your document"}”. Edit its details and submit to create it.`
-            : "Review this next step, choose a due date or reminder, then add it to your To-do list.");
-          if (rawDocumentDraft) window.localStorage.removeItem("aiask-document-todo-draft");
-          else window.localStorage.removeItem("aiask-next-step-draft");
-        }
-      }
-    } catch {
-      setStorageError("We couldn’t read your next-step draft from this browser.");
-    }
-  }, [queryString, workflowAccount.status, workflowOwnerId, beginTodoDraftForCurrentScope, setPlannerNotice]);
-
-  useEffect(() => {
-    if (new URLSearchParams(queryString).get("continueCalendar") !== "1") return;
-    try {
-      const draft = parseDocumentPlannerDraft(window.localStorage.getItem("aiask-document-calendar-draft"));
-      if (!draft) return;
-      setEventTitle(draft.title);
-      setEventDescription(draft.description);
-      setEventSourceDocument(draft.sourceDocument ?? null);
-      setEventDate("");
-      setEventTime("");
-      setEventReminderAt("");
-      setEventIdeaId("");
-      setPlannerNotice(`Review this suggested calendar entry from “${draft.sourceDocument?.title ?? "your document"}”. Set its date, time, and optional reminder, then submit to create it.`);
-      window.localStorage.removeItem("aiask-document-calendar-draft");
-    } catch {
-      setStorageError("We couldn’t read the Calendar draft from this browser.");
-    }
-  }, [queryString, setPlannerNotice]);
-
-  useEffect(() => {
-    let active = true;
-    try {
-      const plannerStored = window.localStorage.getItem("aiask-planner");
-      if (plannerStored) {
-        const parsedPlanner: unknown = JSON.parse(plannerStored);
-        if (parsedPlanner && typeof parsedPlanner === "object" && "events" in parsedPlanner && "todos" in parsedPlanner && Array.isArray(parsedPlanner.events) && Array.isArray(parsedPlanner.todos)) {
-          const events = [...parsedPlanner.events as PlannerEvent[]];
-          let repairedLinks = 0;
-          const todos = (parsedPlanner.todos as PlannerTodo[]).map(todo => {
-            const existingEvent = events.find(item => item.id === todo.eventId && (!item.todoId || item.todoId === todo.id))
-              ?? events.find(item => item.todoId === todo.id);
-            if (existingEvent) {
-              if (todo.eventId !== existingEvent.id || existingEvent.todoId !== todo.id) {
-                repairedLinks += 1;
-                return { ...todo, eventId: existingEvent.id };
-              }
-              return todo;
-            }
-            if (!todo.dueDate) return todo.eventId ? { ...todo, eventId: null } : todo;
-            const eventId = crypto.randomUUID();
-            events.push({ id: eventId, todoId: todo.id, ideaId: todo.ideaId, title: todo.title, scheduledDate: todo.dueDate, scheduledTime: null, description: todo.title, priority: getTaskPriority(todo.priority), createdAt: todo.createdAt ?? new Date().toISOString(), origin: "task-deadline", completed: todo.status === "Done" });
+      const { events, todos } = parsedPlannerSnapshot.data;
+      const nextEvents = [...events];
+      let repairedLinks = 0;
+      const nextTodos = todos.map(todo => {
+        const existingEvent = nextEvents.find(item => item.id === todo.eventId && (!item.todoId || item.todoId === todo.id))
+          ?? nextEvents.find(item => item.todoId === todo.id);
+        if (existingEvent) {
+          if (todo.eventId !== existingEvent.id || existingEvent.todoId !== todo.id) {
             repairedLinks += 1;
-            return { ...todo, eventId };
-          });
-          const loadedPlanner = synchronizePlannerData({ events, todos });
-          setPlannerData(loadedPlanner);
-          if (JSON.stringify(loadedPlanner) !== JSON.stringify(parsedPlanner)) {
-            try {
-              window.localStorage.setItem("aiask-planner", JSON.stringify(loadedPlanner));
-              setPlannerNotice(repairedLinks > 0
-                ? `${repairedLinks} task${repairedLinks === 1 ? " was" : "s were"} linked or synchronized with Calendar.`
-                : "Linked tasks and Calendar items were synchronized.");
-            } catch {
-              setStorageError("Some task and Calendar links were repaired in this session, but the update could not be saved to browser storage.");
-            }
+            return { ...todo, eventId: existingEvent.id };
           }
+          return todo;
+        }
+        if (!todo.dueDate) return todo.eventId ? { ...todo, eventId: null } : todo;
+        const eventId = crypto.randomUUID();
+        nextEvents.push({ id: eventId, todoId: todo.id, ideaId: todo.ideaId, title: todo.title, scheduledDate: todo.dueDate, scheduledTime: null, description: todo.title, priority: getTaskPriority(todo.priority), createdAt: todo.createdAt ?? new Date().toISOString(), origin: "task-deadline", completed: todo.status === "Done" });
+        repairedLinks += 1;
+        return { ...todo, eventId };
+      });
+      const loadedPlanner = synchronizePlannerData({ events: nextEvents, todos: nextTodos });
+      if (JSON.stringify(loadedPlanner) !== JSON.stringify(parsedPlannerSnapshot.data)) {
+        try {
+          savePlannerData(loadedPlanner);
+          publishPlannerRecoveryNotice(plannerScopeKey, repairedLinks > 0
+            ? `${repairedLinks} task${repairedLinks === 1 ? " was" : "s were"} linked or synchronized with Calendar.`
+            : "Linked tasks and Calendar items were synchronized.");
+        } catch {
+          publishPlannerRecoveryNotice(plannerScopeKey, "Some task and Calendar links were repaired in this session, but the update could not be saved to browser storage.");
         }
       }
-    } catch {
-      setStorageError("We couldn’t read your To-do and Calendar data from this browser.");
-    }
-    if (workflowAccount.status === "loading") {
-      setStorageReady(false);
-      setIdeasOwnerId(undefined);
-      setStoredIdeas([]);
-      setWorkMemory([]);
-      setWorkMemoryIncomplete(false);
-      return () => { active = false; };
-    }
-
-    setStorageReady(false);
-    setStorageError("");
-    setIdeasIncomplete(false);
-    setStoredIdeas([]);
-    setIdeasOwnerId(undefined);
-    setNotesReadFailed(false);
-    setSelectedIdea(null);
-    setIdeaAnalysis(null);
-    setIdeaAnalysisError(null);
-    setChatNoteId(null);
-
-    if (workflowAccount.status === "unavailable") {
-      setWorkMemory([]);
-      setWorkMemoryIncomplete(false);
-      setNotesReadFailed(true);
-      setStorageError("Your sign-in could not be verified. Sign in again to open cloud notes.");
-      setStorageReady(true);
-      return () => { active = false; };
-    }
-
-    const storedWorkMemory = readWorkMemory({ getItem: key => window.localStorage.getItem(key === WORK_MEMORY_KEY ? workMemoryKeyForAccount(workflowOwnerId) : key) });
-    setWorkMemory(storedWorkMemory.data);
-    setWorkMemoryIncomplete(storedWorkMemory.incomplete);
-    if (storedWorkMemory.incomplete) setStorageError("Some saved Work Memory could not be read safely. Editing it is paused so the original data is not overwritten.");
-
-    if (workflowOwnerId) {
-      void loadCloudIdeas(workflowOwnerId).then(result => {
-        if (!active) return;
-        setStoredIdeas(result.notes);
-        setIdeasOwnerId(workflowOwnerId);
-        if (result.notes.length) setSelectedNoteDate(toDateInputValue(new Date(result.notes.slice().sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0].createdAt)));
-        setStorageError("");
-        setStorageReady(true);
-      }).catch(error => {
-        if (!active) return;
-        setStoredIdeas([]);
-        setIdeasOwnerId(workflowOwnerId);
-        setNotesReadFailed(true);
-        setStorageError(error instanceof Error ? error.message : "Cloud Notes & Ideas could not be loaded.");
-        setStorageReady(true);
-      });
-    } else {
-      const localIdeas = inspectLocalIdeas({ getItem: key => key === IDEA_KEY ? window.localStorage.getItem(IDEA_KEY) : null });
-      setStoredIdeas(localIdeas.records);
-      setIdeasOwnerId(null);
-      setIdeasIncomplete(!localIdeas.storageAvailable || localIdeas.invalidCount > 0);
-      if (!localIdeas.storageAvailable) setStorageError("Notes in this browser could not be read. Editing is paused so the original data is not overwritten.");
-      else if (localIdeas.invalidCount > 0) setStorageError("Some saved notes could not be read safely. Editing is paused so the original data is not overwritten.");
-      if (localIdeas.records.length) setSelectedNoteDate(toDateInputValue(new Date(localIdeas.records.slice().sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0].createdAt)));
-      setStorageReady(true);
-    }
-    return () => { active = false; };
-  }, [workflowAccount.status, workflowOwnerId, notesReloadKey, setPlannerNotice]);
+    } catch { /* Invalid planner data is reported from the external-store snapshot. */ }
+  }, [parsedPlannerSnapshot, plannerScopeKey]);
 
   useEffect(() => {
-    if (!isSupabaseConfigured() || (view === "home" && !captureOpen)) { setAuthReady(true); return; }
+    if (workflowAccount.status !== "ready" || !workflowOwnerId) return;
     let active = true;
-    setAuthReady(false);
+    void loadCloudIdeas(workflowOwnerId).then(result => {
+      if (!active) return;
+      setStoredIdeas(result.notes);
+      setIdeasOwnerId(workflowOwnerId);
+      setNotesFailedOwnerId(null);
+      setSelectedNoteDate(current => current || (result.notes.length
+        ? toDateInputValue(new Date(result.notes.slice().sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0].createdAt))
+        : current));
+      setStorageError("");
+      setStorageLoaded(true);
+    }).catch(error => {
+      if (!active) return;
+      setIdeasOwnerId(workflowOwnerId);
+      setNotesFailedOwnerId(workflowOwnerId);
+      setStorageError(error instanceof Error ? error.message : "Cloud Notes & Ideas could not be loaded.");
+      setStorageLoaded(true);
+    });
+    return () => { active = false; };
+  }, [workflowAccount.status, workflowOwnerId, notesReloadKey, setStorageError]);
+
+  useEffect(() => {
+    if (!requiresAuthCheck) return;
+    let active = true;
     void createClient().auth.getUser().then(({ data }) => {
       if (!active) return;
       if (!data.user) {
         const next = `${window.location.pathname}${window.location.search}`;
         window.location.assign(`/login?next=${encodeURIComponent(next)}`);
-      } else setAuthReady(true);
+      } else setAuthCheck({ key: authCheckKey, ready: true });
     }).catch(() => { if (active) window.location.assign("/login"); });
     return () => { active = false; };
-  }, [view, captureOpen]);
+  }, [requiresAuthCheck, authCheckKey]);
 
   useEffect(() => {
     if (view !== "home" || !pendingSection) return;
@@ -633,7 +924,7 @@ function HomeContent() {
     };
     window.addEventListener("keydown", closeOnEscape);
     return () => window.removeEventListener("keydown", closeOnEscape);
-  }, [view, selectedIdea, captureOpen, proactiveOpen]);
+  }, [view, selectedIdea, captureOpen, proactiveOpen, setSelectedIdea]);
 
   useEffect(() => {
     if (!openIdeaMenuId) return;
@@ -675,8 +966,7 @@ function HomeContent() {
         setIdeasOwnerId(workflowOwnerId);
       } else {
         window.localStorage.setItem(IDEA_KEY, JSON.stringify(nextIdeas));
-        setStoredIdeas(nextIdeas);
-        setIdeasOwnerId(null);
+        window.dispatchEvent(new Event(LOCAL_IDEA_EVENT));
       }
       setStorageError("");
       return true;
@@ -688,9 +978,9 @@ function HomeContent() {
           const current = await loadCloudIdeas(workflowOwnerId);
           setStoredIdeas(current.notes);
           setIdeasOwnerId(workflowOwnerId);
-          setNotesReadFailed(false);
+          setNotesFailedOwnerId(null);
         } catch {
-          setNotesReadFailed(true);
+          setNotesFailedOwnerId(workflowOwnerId);
         }
       }
       return false;
@@ -701,19 +991,19 @@ function HomeContent() {
 
   async function reloadCloudNotes() {
     if (!workflowOwnerId) return;
-    setStorageReady(false);
+    setStorageLoaded(false);
     try {
       const result = await loadCloudIdeas(workflowOwnerId);
       setStoredIdeas(result.notes);
       setIdeasOwnerId(workflowOwnerId);
-      setNotesReadFailed(false);
+      setNotesFailedOwnerId(null);
       setStorageError("");
     } catch (error) {
-      setNotesReadFailed(true);
+      setNotesFailedOwnerId(workflowOwnerId);
       setStorageError(error instanceof Error ? error.message : "Cloud Notes & Ideas could not be loaded.");
       throw error;
     } finally {
-      setStorageReady(true);
+      setStorageLoaded(true);
     }
   }
 
@@ -724,7 +1014,7 @@ function HomeContent() {
     }
     try {
       window.localStorage.setItem(workMemoryKeyForAccount(workflowOwnerId), JSON.stringify(nextItems));
-      setWorkMemory(nextItems);
+      window.dispatchEvent(new Event(WORK_MEMORY_EVENT));
       return true;
     } catch {
       setWorkMemoryFeedback({ memoId: selectedIdea?.id ?? "", message: "Work Memory could not be saved in this browser. Check your browser storage and try again.", error: true });
@@ -944,8 +1234,7 @@ function HomeContent() {
   function persistPlanner(nextPlanner: PlannerData) {
     const synchronizedPlanner = synchronizePlannerData(nextPlanner);
     try {
-      window.localStorage.setItem("aiask-planner", JSON.stringify(synchronizedPlanner));
-      setPlannerData(synchronizedPlanner);
+      savePlannerData(synchronizedPlanner);
       setStorageError("");
       setPlannerNotice("");
       return true;
@@ -1103,6 +1392,7 @@ function HomeContent() {
     if (cloudTaskMode) {
       if (!await updateCloudTodo(task, { sourceDocumentId: source.id })) return;
       setPlannerNotice(`“${task.title}” is now linked to “${source.title}”.`);
+      clearTodoDraftHandoff();
       setLinkDocumentDraft(null);
       setLinkExistingTodoId("");
       return;
@@ -1115,6 +1405,7 @@ function HomeContent() {
       : item);
     if (persistPlanner({ todos, events })) {
       setPlannerNotice(`“${task.title}” is now linked to “${source.title}”. The To-do remains in this browser.`);
+      clearTodoDraftHandoff();
       setLinkDocumentDraft(null);
       setLinkExistingTodoId("");
     }
@@ -1124,7 +1415,7 @@ function HomeContent() {
     event.preventDefault();
     if (!eventTitle.trim() || !eventDate) return;
     const reminderDate = eventReminderAt ? new Date(eventReminderAt) : null;
-    if (reminderDate && (!Number.isFinite(reminderDate.getTime()) || reminderDate.getTime() <= Date.now())) {
+    if (eventReminderAt && !isFutureReminderTime(eventReminderAt)) {
       setReminderError("Choose a reminder time in the future.");
       return;
     }
@@ -1153,7 +1444,7 @@ function HomeContent() {
       setSelectedCalendarDate(eventDate);
       setCalendarCursor(new Date(dateFromInput(eventDate).getFullYear(), dateFromInput(eventDate).getMonth(), 1));
       if (!cloudTaskMode) window.dispatchEvent(new CustomEvent(TASK_CREATED_EVENT, { detail: { record: linkedTodo, createdAt: now } }));
-      setEventTitle(""); setEventDescription(""); setEventTime(""); setEventReminderAt(""); setEventSourceDocument(null); setEventIdeaId(""); setNewEventPriority("onTrack");
+      setEventTitleState(""); setEventDescriptionState(""); setEventTimeState(""); setEventReminderAtState(""); setEventSourceDocumentState(null); setEventIdeaIdState(""); setCalendarDraftOverride(null); clearCalendarDraftHandoff(); setNewEventPriority("onTrack");
       setPlannerNotice(calendarSaved
         ? `“${calendarEvent.title}” was added to Calendar and To-do for ${formatScheduleDate(eventDate)}${reminderDate ? `, with a reminder for ${formatDate(reminderDate.toISOString())}` : ""}.`
         : "The task was saved to your cloud account, but its timed Calendar event could not be saved in this browser. Its due date still appears on Calendar.");
@@ -1162,14 +1453,14 @@ function HomeContent() {
 
   async function addTodo(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!plannerScopeKey || !todoDraftBelongsToScope || !todoTitle.trim()) return;
+    if (!plannerScopeKey || (!todoDraftBelongsToScope && !resumedTodoTitle) || !todoTitle.trim()) return;
     const titleKey = todoTitle.trim().replace(/\s+/g, " ").toLocaleLowerCase();
     if (todoSourceDocument && visibleTodos.some(item => item.sourceDocumentId === todoSourceDocument.id && item.title.trim().replace(/\s+/g, " ").toLocaleLowerCase() === titleKey)) {
       setPlannerNotice("A matching To-do from this document already exists. Review it before adding another.");
       return;
     }
     const reminderDate = todoReminderAt ? new Date(todoReminderAt) : null;
-    if (reminderDate && (!Number.isFinite(reminderDate.getTime()) || reminderDate.getTime() <= Date.now())) {
+    if (todoReminderAt && !isFutureReminderTime(todoReminderAt)) {
       setReminderError("Choose a reminder time in the future.");
       return;
     }
@@ -1194,6 +1485,7 @@ function HomeContent() {
         setCalendarCursor(new Date(dueDate.getFullYear(), dueDate.getMonth(), 1));
       }
       setTodoTitle(""); setTodoDescription(""); setTodoSourceDocument(null); setDraftOrigin(null); setTodoDueDate(""); setTodoReminderAt(""); setTodoIdeaId(""); setNewTodoPriority("onTrack");
+      clearTodoDraftHandoff();
       setPlannerNotice(calendarEvent
         ? `“${todo.title}” was added to To-do and Calendar for ${formatScheduleDate(todoDueDate)}${reminderDate ? `, with a reminder for ${formatDate(reminderDate.toISOString())}` : ""}.`
         : `“${todo.title}” was added to To-do${reminderDate ? `, with a reminder for ${formatDate(reminderDate.toISOString())}` : ". Add a due date to also place it on Calendar."}`);
@@ -1237,13 +1529,13 @@ function HomeContent() {
   }
 
   async function enableBrowserNotifications() {
-    if (!("Notification" in window)) { setNotificationPermission("unsupported"); return; }
+    if (!("Notification" in window)) return;
     try {
-      const permission = await Notification.requestPermission();
-      setNotificationPermission(permission);
+      await Notification.requestPermission();
     } catch {
-      setNotificationPermission("unsupported");
+      // The snapshot remains the browser's current permission state.
     }
+    window.dispatchEvent(new Event("aiask:notification-permission-change"));
   }
 
   function dismissReminder() {
@@ -1270,7 +1562,7 @@ function HomeContent() {
 
   async function snoozeReminder(minutes: number) {
     if (!activeReminder) return;
-    const remindAt = new Date(Date.now() + minutes * 60_000).toISOString();
+    const remindAt = reminderAfterMinutes(minutes).toISOString();
     if (cloudTaskMode) {
       if (await updateCloudTodo(activeReminder, { remindAt, remindedAt: null, reminderPending: false })) {
         setPlannerNotice(`“${activeReminder.title}” will come back in ${minutes} minutes.`);
@@ -1289,7 +1581,7 @@ function HomeContent() {
     event.preventDefault();
     if (!activeReminder || !rescheduleReminderAt) return;
     const nextTime = new Date(rescheduleReminderAt);
-    if (!Number.isFinite(nextTime.getTime()) || nextTime.getTime() <= Date.now()) {
+    if (!isFutureReminderTime(rescheduleReminderAt)) {
       setReminderError("Choose a reminder time in the future.");
       return;
     }
@@ -1486,10 +1778,10 @@ function HomeContent() {
       return;
     }
     const date = eventDate || toDateInputValue(new Date());
-    setEventTitle(title);
-    setEventIdeaId(item.id);
-    setEventDate(date);
-    setEventTime("");
+    setEventTitleState(title);
+    setEventIdeaIdState(item.id);
+    setEventDateState(date);
+    setEventTimeState("");
     setNewEventPriority("onTrack");
     setSelectedCalendarDate(date);
     const calendarDate = dateFromInput(date);
@@ -1519,15 +1811,27 @@ function HomeContent() {
     {activeReminder && <aside className="reminder-nudge wrap" role="alert" aria-live="assertive">
       <span className="reminder-nudge-icon"><Bell size={17}/></span>
       <div className="reminder-nudge-copy"><span className="section-kicker">AIASK REMINDER</span><h2>Time for your next step.</h2><p>{activeReminder.title}</p><small>Based on the reminder time you chose.</small></div>
-      <div className="reminder-nudge-actions"><button type="button" className="reminder-start" onClick={startReminder}>Start now</button><button type="button" onClick={() => { togglePlannerTodo(activeReminder.id); dismissReminder(); }}>Done</button><button type="button" onClick={() => snoozeReminder(15)}>Snooze 15 min</button><button type="button" onClick={() => { if (!rescheduleOpen) setRescheduleReminderAt(toDateTimeLocalValue(new Date(Date.now() + 60 * 60_000))); setRescheduleOpen(value => !value); }}>Change time</button></div>
-      {rescheduleOpen && <form className="reminder-reschedule" onSubmit={saveRescheduledReminder}><label htmlFor="reminder-reschedule-time">Choose a new time</label><input id="reminder-reschedule-time" type="datetime-local" min={toDateTimeLocalValue(new Date(Date.now() + 60_000))} value={rescheduleReminderAt} onChange={event => { setRescheduleReminderAt(event.target.value); setReminderError(""); }} required/>{reminderError && <p className="reminder-error" role="alert">{reminderError}</p>}<button type="submit">Save time</button></form>}
+      <div className="reminder-nudge-actions"><button type="button" className="reminder-start" onClick={startReminder}>Start now</button><button type="button" onClick={() => { togglePlannerTodo(activeReminder.id); dismissReminder(); }}>Done</button><button type="button" onClick={() => snoozeReminder(15)}>Snooze 15 min</button><button type="button" onClick={() => { if (!rescheduleOpen) setRescheduleReminderAt(toDateTimeLocalValue(reminderAfterMinutes(60))); setRescheduleOpen(value => !value); }}>Change time</button></div>
+      {rescheduleOpen && <form className="reminder-reschedule" onSubmit={saveRescheduledReminder}><label htmlFor="reminder-reschedule-time">Choose a new time</label><input id="reminder-reschedule-time" type="datetime-local" min={reminderMinimumTime} value={rescheduleReminderAt} onChange={event => { setRescheduleReminderAt(event.target.value); setReminderError(""); }} required/>{reminderError && <p className="reminder-error" role="alert">{reminderError}</p>}<button type="submit">Save time</button></form>}
     </aside>}
 
     {!hydrated || (isSupabaseConfigured() && !authReady) ? <div className="wrap auth-gate-loading" role="status">Checking your sign-in…</div> : <>
     {view !== "documents" && <div className="wrap local-data-notice" role="status"><b>Data storage</b><span>{workflowAccount.status === "unavailable" ? "Sign in to access cloud Notes & Ideas, To-do and your private documents. Calendar and existing browser To-dos remain local." : workflowOwnerId ? "Notes & Ideas and new To-dos save to your signed-in account. Calendar remains local. Existing browser To-dos stay separate until reviewed; browser notes stay separate until you confirm an import. Letters & Documents use your private Supabase library." : "This is demo mode. Notes & Ideas, To-do, and Calendar are stored only in this browser and are not synced to an account. Letters & Documents require sign-in."}</span></div>}
     {(view === "calendar" || view === "todos") && <TaskCreationBridge />}
+    {(view === "calendar" || view === "todos") && visibleStorageError && <div className="storage-error" role="alert">{visibleStorageError}</div>}
 
-    {view === "documents" ? <DocumentLibrary key={`${workflowOwnerId ?? workflowAccount.status}:${searchParams.get("captureDocument") === "1" ? "capture" : "library"}`} openCapture={searchParams.get("captureDocument") === "1"} openDocumentId={searchParams.get("documentId") ?? undefined} ownerId={workflowOwnerId} authState={workflowAccount.status} /> : view === "inbox" ? (
+    {view === "documents" ? <DocumentLibrary key={`${workflowOwnerId ?? workflowAccount.status}:${searchParams.get("captureDocument") === "1" ? "capture" : "library"}`} openCapture={searchParams.get("captureDocument") === "1"} openDocumentId={searchParams.get("documentId") ?? undefined} ownerId={workflowOwnerId} authState={workflowAccount.status} onContinueCalendarDraft={draft => {
+      clearCalendarDraftHandoff();
+      setEventTitleState(draft.title);
+      setEventDescriptionState(draft.description);
+      setEventSourceDocumentState(draft.sourceDocument);
+      setEventDateState("");
+      setEventTimeState("");
+      setEventReminderAtState("");
+      setEventIdeaIdState("");
+      setPlannerNotice(`Review this suggested calendar entry from “${draft.sourceDocument.title}”. Set its date, time, and optional reminder, then submit to create it.`);
+      router.push("/?view=calendar");
+    }} /> : view === "inbox" ? (
       <section className="idea-box wrap">
         <button className="inbox-back" type="button" onClick={() => { setView("home"); setSelectedIdea(null); setOpenIdeaMenuId(null); }}><ArrowLeft size={15}/> Back to AIASK</button>
 
@@ -1641,7 +1945,26 @@ function HomeContent() {
               </div>
             </article>;
           })}
-          <form className="planner-form" onSubmit={addCalendarEvent}><div className="section-kicker">ADD TO CALENDAR</div><label htmlFor="event-title">What’s happening?</label><input id="event-title" required value={eventTitle} onChange={event => setEventTitle(event.target.value)} placeholder="e.g. Call the gallery"/><div className="planner-form-row"><label>Date<input type="date" required value={eventDate} onChange={event => setEventDate(event.target.value)}/></label><label>Time<input type="time" value={eventTime} onChange={event => setEventTime(event.target.value)}/></label></div><label htmlFor="event-description">Description <span>Optional</span></label><textarea id="event-description" value={eventDescription} onChange={event => setEventDescription(event.target.value)} rows={3} placeholder="Add details for this calendar entry"/>{eventSourceDocument && <p className="planner-source-reference">Source document: <Link href={`/?view=documents&documentId=${encodeURIComponent(eventSourceDocument.id)}`}>{eventSourceDocument.title}</Link>. Only its reference is linked.</p>}<label htmlFor="event-reminder">Remind me <span>Optional</span></label><input id="event-reminder" type="datetime-local" min={toDateTimeLocalValue(new Date(Date.now() + 60_000))} value={eventReminderAt} onChange={event => { setEventReminderAt(event.target.value); setReminderError(""); }}/><small className="planner-sync-hint">In-app reminders run while AIASK is open.</small>{reminderError && <p className="reminder-error" role="alert">{reminderError}</p>}<label htmlFor="event-idea">Related idea <span>Optional</span></label><select id="event-idea" value={eventIdeaId} onChange={event => setEventIdeaId(event.target.value)}><option value="">No linked idea</option>{ideas.map(item => <option key={item.id} value={item.id}>{item.text.replace(/\s+/g, " ").slice(0, 60)}</option>)}</select><PriorityControl value={eventPriority} onChange={setNewEventPriority} label="Priority for new calendar event" className="priority-form-control"/><button className="button button-dark" type="submit"><Plus size={14}/> Add event &amp; linked to-do</button></form>
+          <form className="planner-form" onSubmit={addCalendarEvent}>
+            <div className="section-kicker">ADD TO CALENDAR</div>
+            <label htmlFor="event-title">What’s happening?</label>
+            <input id="event-title" required value={eventTitle} onChange={event => updateCalendarEventDraft("title", event.target.value)} placeholder="e.g. Call the gallery" />
+            <div className="planner-form-row">
+              <label>Date<input type="date" required value={eventDate} onChange={event => updateCalendarEventDraft("date", event.target.value)} /></label>
+              <label>Time<input type="time" value={eventTime} onChange={event => updateCalendarEventDraft("time", event.target.value)} /></label>
+            </div>
+            <label htmlFor="event-description">Description <span>Optional</span></label>
+            <textarea id="event-description" value={eventDescription} onChange={event => updateCalendarEventDraft("description", event.target.value)} rows={3} placeholder="Add details for this calendar entry" />
+            {eventSourceDocument && <p className="planner-source-reference">Source document: <Link href={`/?view=documents&documentId=${encodeURIComponent(eventSourceDocument.id)}`}>{eventSourceDocument.title}</Link>. Only its reference is linked.</p>}
+            <label htmlFor="event-reminder">Remind me <span>Optional</span></label>
+            <input id="event-reminder" type="datetime-local" min={reminderMinimumTime} value={eventReminderAt} onChange={event => { updateCalendarEventDraft("reminderAt", event.target.value); setReminderError(""); }} />
+            <small className="planner-sync-hint">In-app reminders run while AIASK is open.</small>
+            {reminderError && <p className="reminder-error" role="alert">{reminderError}</p>}
+            <label htmlFor="event-idea">Related idea <span>Optional</span></label>
+            <select id="event-idea" value={eventIdeaId} onChange={event => updateCalendarEventDraft("ideaId", event.target.value)}><option value="">No linked idea</option>{ideas.map(item => <option key={item.id} value={item.id}>{item.text.replace(/\s+/g, " ").slice(0, 60)}</option>)}</select>
+            <PriorityControl value={eventPriority} onChange={setNewEventPriority} label="Priority for new calendar event" className="priority-form-control" />
+            <button className="button button-dark" type="submit"><Plus size={14} /> Add event &amp; linked to-do</button>
+          </form>
         </aside></div>
     </section> : view === "todos" ? <section className="planner-page wrap">
       <button className="planner-back" onClick={() => setView("home")}><ArrowLeft size={14}/> Back to AIASK</button><div className="planner-page-heading"><div><div className="section-kicker">SMALL STEPS, KEPT VISIBLE</div><h1>Your <em>To-do list.</em></h1><p>Set a due date to add the task to Calendar automatically. Add a reminder and AIASK will bring the next step back at the time you choose.</p></div><div className="planner-total"><Check size={17}/><span>{openTodos.length} open</span></div></div>
@@ -1659,7 +1982,7 @@ function HomeContent() {
       </form>}
       {plannerNotice && <div className="planner-sync-notice" role="status" aria-live="polite"><Check size={15}/><span>{plannerNotice}</span><button type="button" onClick={() => setPlannerNotice("")} aria-label="Dismiss notification"><X size={14}/></button></div>}
       {linkDocumentDraft?.sourceDocument && <section className="document-link-review" aria-labelledby="document-link-title"><div><span className="section-kicker">DOCUMENT FOLLOW-UP</span><h2 id="document-link-title">Link an existing To-do</h2><p>Selected source: <Link href={`/?view=documents&documentId=${encodeURIComponent(linkDocumentDraft.sourceDocument.id)}`}>{linkDocumentDraft.sourceDocument.title}</Link>. This stores only the document reference on the {cloudTaskMode ? "cloud task" : "browser-based task"}.</p></div>{visibleTodos.length === 0 ? <p className="planner-sync-hint">There are no To-dos to link yet.</p> : <><label htmlFor="link-existing-todo">Choose a To-do</label><select id="link-existing-todo" value={linkExistingTodoId} onChange={event => setLinkExistingTodoId(event.target.value)}><option value="">Choose a task</option>{visibleTodos.map(item => <option key={item.id} value={item.id} disabled={Boolean(item.sourceDocumentId && item.sourceDocumentId !== linkDocumentDraft.sourceDocument?.id)}>{item.title} · {item.status}{item.sourceDocumentId ? " · already linked" : ""}</option>)}</select><div className="document-link-actions"><button type="button" className="button button-dark" disabled={!linkExistingTodoId || taskCloud.mutating} onClick={linkSelectedTaskToDocument}>Link selected task</button><button type="button" className="button button-outline-light" onClick={() => { setLinkDocumentDraft(null); setLinkExistingTodoId(""); setTodoSourceDocument(null); }}>Cancel</button></div></>}</section>}
-      <div className="todo-layout"><form className="planner-form todo-create-form" onSubmit={addTodo}><div className="section-kicker">ADD A TO-DO</div>{openTodos.length === 0 && doneTodos.length === 0 && <p className="reminder-first-use">Start with one real task. AIASK can remind you when it is time to take the next step.</p>}<label htmlFor="todo-title">What needs doing?</label><input id="todo-title" required value={todoDraftBelongsToScope ? todoTitle : ""} onChange={event => { beginTodoDraftForCurrentScope(); setTodoTitle(event.target.value); }} placeholder="Write a clear next step"/><label htmlFor="todo-description">Description <span>Optional</span></label><textarea id="todo-description" value={todoDraftBelongsToScope ? todoDescription : ""} onChange={event => { beginTodoDraftForCurrentScope(); setTodoDescription(event.target.value); }} rows={3} placeholder="Add details for this task"/>{todoDraftBelongsToScope && todoSourceDocument && <p className="planner-source-reference">Source document: <Link href={`/?view=documents&documentId=${encodeURIComponent(todoSourceDocument.id)}`}>{todoSourceDocument.title}</Link>. Only its reference is linked.</p>}<label htmlFor="todo-date">Due date <span>Optional</span></label><input id="todo-date" type="date" value={todoDraftBelongsToScope ? todoDueDate : ""} onChange={event => { beginTodoDraftForCurrentScope(); setTodoDueDate(event.target.value); }}/><small className="planner-sync-hint">{todoDueDate ? "This task will also appear on Calendar as an all-day item." : "Choose a date to link this task to Calendar."}</small><label htmlFor="todo-reminder">Remind me <span>Optional</span></label><input id="todo-reminder" type="datetime-local" min={toDateTimeLocalValue(new Date(Date.now() + 60_000))} value={todoDraftBelongsToScope ? todoReminderAt : ""} onChange={event => { beginTodoDraftForCurrentScope(); setTodoReminderAt(event.target.value); setReminderError(""); }}/><small className="planner-sync-hint">AIASK checks reminders while this page is open. You can enable browser notifications for a desktop alert.</small><div className="notification-permission-row">{notificationPermission === "default" && <button type="button" onClick={enableBrowserNotifications}><Bell size={13}/> Enable browser notifications</button>}{notificationPermission === "granted" && <span><Bell size={13}/> Browser notifications enabled</span>}{notificationPermission === "denied" && <span>Browser notifications are blocked. In-app reminders still work while AIASK is open.</span>}{notificationPermission === "unsupported" && <span>In-app reminders work while AIASK is open.</span>}</div>{reminderError && <p className="reminder-error" role="alert">{reminderError}</p>}<label htmlFor="todo-idea">Related idea <span>Optional</span></label><select id="todo-idea" value={todoDraftBelongsToScope ? todoIdeaId : ""} onChange={event => { beginTodoDraftForCurrentScope(); setTodoIdeaId(event.target.value); }}><option value="">No linked idea</option>{ideas.map(item => <option key={item.id} value={item.id}>{item.text.replace(/\s+/g, " ").slice(0, 60)}</option>)}</select><PriorityControl value={todoPriority} onChange={setNewTodoPriority} label="Priority for new to-do" className="priority-form-control"/><button className="button button-dark" type="submit"><Plus size={14}/> {todoDueDate ? "Add to-do & Calendar" : "Add to-do"}</button></form>
+      <div className="todo-layout"><form className="planner-form todo-create-form" onSubmit={addTodo}><div className="section-kicker">ADD A TO-DO</div>{openTodos.length === 0 && doneTodos.length === 0 && <p className="reminder-first-use">Start with one real task. AIASK can remind you when it is time to take the next step.</p>}<label htmlFor="todo-title">What needs doing?</label><input id="todo-title" required value={todoTitle} onChange={event => { beginTodoDraftForCurrentScope(); setTodoTitle(event.target.value); }} placeholder="Write a clear next step"/><label htmlFor="todo-description">Description <span>Optional</span></label><textarea id="todo-description" value={todoDescription} onChange={event => { beginTodoDraftForCurrentScope(); setTodoDescription(event.target.value); }} rows={3} placeholder="Add details for this task"/>{todoSourceDocument && <p className="planner-source-reference">Source document: <Link href={`/?view=documents&documentId=${encodeURIComponent(todoSourceDocument.id)}`}>{todoSourceDocument.title}</Link>. Only its reference is linked.</p>}<label htmlFor="todo-date">Due date <span>Optional</span></label><input id="todo-date" type="date" value={todoDueDate} onChange={event => { beginTodoDraftForCurrentScope(); setTodoDueDate(event.target.value); }}/><small className="planner-sync-hint">{todoDueDate ? "This task will also appear on Calendar as an all-day item." : "Choose a date to link it to Calendar."}</small><label htmlFor="todo-reminder">Remind me <span>Optional</span></label><input id="todo-reminder" type="datetime-local" min={reminderMinimumTime} value={todoReminderAt} onChange={event => { beginTodoDraftForCurrentScope(); setTodoReminderAt(event.target.value); setReminderError(""); }}/><small className="planner-sync-hint">AIASK checks reminders while this page is open. You can enable browser notifications for a desktop alert.</small><div className="notification-permission-row">{notificationPermission === "default" && <button type="button" onClick={enableBrowserNotifications}><Bell size={13}/> Enable browser notifications</button>}{notificationPermission === "granted" && <span><Bell size={13}/> Browser notifications enabled</span>}{notificationPermission === "denied" && <span>Browser notifications are blocked. In-app reminders still work while AIASK is open.</span>}{notificationPermission === "unsupported" && <span>In-app reminders work while AIASK is open.</span>}</div>{reminderError && <p className="reminder-error" role="alert">{reminderError}</p>}<label htmlFor="todo-idea">Related idea <span>Optional</span></label><select id="todo-idea" value={todoIdeaId} onChange={event => { beginTodoDraftForCurrentScope(); setTodoIdeaId(event.target.value); }}><option value="">No linked idea</option>{ideas.map(item => <option key={item.id} value={item.id}>{item.text.replace(/\s+/g, " ").slice(0, 60)}</option>)}</select><PriorityControl value={todoPriority} onChange={setNewTodoPriority} label="Priority for new to-do" className="priority-form-control"/><button className="button button-dark" type="submit"><Plus size={14}/> {todoDueDate ? "Add to-do & Calendar" : "Add to-do"}</button></form>
         <div className="todo-list-panel">
           <div className="todo-list-heading"><div><div className="section-kicker">UP NEXT</div><h2>{openTodos.length} open {openTodos.length === 1 ? "task" : "tasks"}</h2></div></div>
           {cloudTaskMode && taskCloud.loading && visibleTodos.length === 0 ? <div className="todo-empty" role="status">Loading your cloud To-dos…</div> : cloudTaskMode && taskCloud.error && visibleTodos.length === 0 ? <div className="todo-empty" role="alert">Your cloud task list is unavailable. Use Retry above after the connection recovers.</div> : openTodos.length === 0 && doneTodos.length === 0 ? <div className="todo-empty"><span className="empty-icon"><Check size={21}/></span><h3>Your list is clear.</h3><p>Add a next step or create one from a calendar event.</p></div> : <>

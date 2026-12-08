@@ -155,11 +155,13 @@ export default function DocumentLibrary({
   openDocumentId,
   ownerId,
   authState,
+  onContinueCalendarDraft,
 }: {
   openCapture?: boolean;
   openDocumentId?: string;
   ownerId: string | null;
   authState: "loading" | "ready" | "unavailable";
+  onContinueCalendarDraft?: (draft: { title: string; description: string; sourceDocument: { id: string; title: string } }) => void;
 }) {
   const clientMounted = useSyncExternalStore(subscribeToClientMount, getClientMountSnapshot, getServerMountSnapshot);
   const router = useRouter();
@@ -494,6 +496,14 @@ export default function DocumentLibrary({
 
   function sendToPlanner(document: DocumentRecord, nextStep: string, destination: "todos" | "calendar" | "link") {
     try {
+      if (destination === "calendar" && onContinueCalendarDraft) {
+        onContinueCalendarDraft({
+          title: nextStep.trim().slice(0, 240),
+          description: "",
+          sourceDocument: { id: document.id, title: document.title.slice(0, 180) },
+        });
+        return;
+      }
       const key = destination === "calendar" ? "aiask-document-calendar-draft" : "aiask-document-todo-draft";
       window.localStorage.setItem(key, JSON.stringify({
         title: nextStep.trim().slice(0, 240),
@@ -501,6 +511,7 @@ export default function DocumentLibrary({
         sourceDocumentId: document.id,
         sourceDocumentTitle: document.title.slice(0, 180),
       }));
+      window.dispatchEvent(new Event("aiask:handoff-change"));
       router.push(destination === "calendar" ? "/?view=calendar&continueCalendar=1" : destination === "link" ? "/?view=todos&continue=1&linkDocument=1" : "/?view=todos&continue=1");
     } catch {
       setError("The draft could not be opened. Check this browser’s local storage and try again.");
