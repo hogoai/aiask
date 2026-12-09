@@ -250,7 +250,7 @@ select throws_ok(
  $$select * from public.create_personal_calendar_event('00000000-0000-4000-8000-000000000115'::uuid,
   jsonb_build_object('title','Cross-account document link','notes','','priority','onTrack','source_local_date','2026-04-18',
    'source_local_time',null,'timezone_name',null,'idea_id',null,'task_id',null,
-   'source_document_id',current_setting('aiask.calendar.document_b')))$$,
+   'source_document_id',current_setting('aiask.calendar.document_a')))$$,
  '42501','calendar_reference_not_authorized','cross-account source Documents are rejected');
 
 reset role;
