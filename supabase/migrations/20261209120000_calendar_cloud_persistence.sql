@@ -285,8 +285,8 @@ begin
   or p_payload_hash is null or p_payload_hash !~ '^[0-9a-f]{64}$' or p_canonical_payload is null or pg_catalog.octet_length(p_canonical_payload)>32768 then
   raise exception using errcode='22023',message='calendar_import_envelope_invalid'; end if;
  w:=public.task_current_personal_workspace();
- select * into b from public.workspace_import_batches where id=p_batch_id and workspace_id=w and initiated_by=u
-  and source='browser_local_storage' and manifest_protocol='aiask-calendar-manifest-v1' and status in ('importing','partial','completed') for update;
+ select batch.* into b from public.workspace_import_batches as batch where batch.id=p_batch_id and batch.workspace_id=w and batch.initiated_by=u
+  and batch.source='browser_local_storage' and batch.manifest_protocol='aiask-calendar-manifest-v1' and batch.status in ('importing','partial','completed') for update;
  if not found then raise exception using errcode='42501',message='calendar_import_batch_not_authorized'; end if;
  expected:=public.calendar_manifest_entry_hash(b.manifest_entries,p_source_record_id);
  if expected is null then

@@ -93,7 +93,7 @@ export default function CalendarMigration({ userId, onImported }: { userId: stri
       else review += 1;
     }
     return { ready, retry: retryCount, already, conflicts, review };
-  }, [local.invalidCount, local.records, loading, preview]);
+  }, [local.records, loading, preview]);
   const candidates = useMemo(() => local.records.filter(record => record.status === "ready"
     && (preview?.statuses[record.sourceRecordId]?.status === "ready" || preview?.statuses[record.sourceRecordId]?.status === "retry")), [local.records, preview]);
   const recipient = preview?.accountEmail || preview?.userId || "your signed-in account";
