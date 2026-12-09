@@ -299,12 +299,14 @@ begin
  select * into item from public.workspace_import_items where workspace_id=w and source_key='aiask-planner'
   and record_type='calendar_event' and source_record_id=p_source_record_id for update;
  begin payload:=p_canonical_payload::jsonb; exception when others then payload:=null; end;
- if payload is null or case when pg_catalog.jsonb_typeof(payload)='object' then
-   (select count(*) from pg_catalog.jsonb_object_keys(payload))<>11
-    or not(payload ?& array['sourceKey','schemaVersion','title','description','scheduledDate','scheduledTime','priority','timezoneName','ideaSourceRecordId','taskSourceRecordId','sourceDocumentId'])
-    or exists(select 1 from pg_catalog.jsonb_object_keys(payload) k(key) where k.key<>all(array[
-     'sourceKey','schemaVersion','title','description','scheduledDate','scheduledTime','priority','timezoneName','ideaSourceRecordId','taskSourceRecordId','sourceDocumentId']::text[]))
-   else true end then
+ if payload is null then
+  err:='canonical_payload_invalid';
+ elsif pg_catalog.jsonb_typeof(payload) is distinct from 'object' then
+  err:='canonical_payload_invalid';
+ elsif (select count(*) from pg_catalog.jsonb_object_keys(payload))<>11
+   or not(payload ?& array['sourceKey','schemaVersion','title','description','scheduledDate','scheduledTime','priority','timezoneName','ideaSourceRecordId','taskSourceRecordId','sourceDocumentId'])
+   or exists(select 1 from pg_catalog.jsonb_object_keys(payload) k(key) where k.key<>all(array[
+    'sourceKey','schemaVersion','title','description','scheduledDate','scheduledTime','priority','timezoneName','ideaSourceRecordId','taskSourceRecordId','sourceDocumentId']::text[])) then
   err:='canonical_payload_invalid';
  else
   canonical:='{"sourceKey":'||(payload->'sourceKey')::text||',"schemaVersion":'||(payload->'schemaVersion')::text||
