@@ -26,7 +26,7 @@ concurrency:
 
 jobs:
   postgres17-migration-validation:
-    name: Supabase migrations and task RPC tests
+    name: Supabase migrations and Calendar/Task RPC tests
     runs-on: ubuntu-24.04
     timeout-minutes: 45
 
@@ -60,8 +60,15 @@ jobs:
 
           # Only active .sql migrations are copied. Archived .draft files and
           # the repository's Supabase link/cache state are deliberately excluded.
-          cp "$GITHUB_WORKSPACE"/supabase/migrations/*.sql supabase/migrations/
+          for migration in "$GITHUB_WORKSPACE"/supabase/migrations/*.sql; do
+            if [[ "$(basename "$migration")" == "20261209120000_calendar_cloud_persistence.sql" ]]; then
+              continue
+            fi
+            cp "$migration" supabase/migrations/
+          done
           cp "$GITHUB_WORKSPACE"/supabase/tests/task-cloud-persistence.test.sql \
+            supabase/tests/
+          cp "$GITHUB_WORKSPACE"/supabase/tests/calendar-cloud-persistence.test.sql \
             supabase/tests/
           if [[ ! -f supabase/migrations/20261204210125_tasks_cloud_persistence.sql ]]; then
             echo "::error::Required canonical migration 20261204210125_tasks_cloud_persistence.sql is missing from this branch; refusing to validate a partial migration chain."
@@ -103,9 +110,50 @@ jobs:
           supabase start
           --exclude realtime,imgproxy,kong,mailpit,postgrest,postgres-meta,studio,edge-runtime,logflare,vector,supavisor
 
-      - name: Apply the complete migration chain to the disposable database
+      - name: Apply the pre-Calendar migration chain to the disposable database
         working-directory: ${{ steps.workspace.outputs.path }}
         run: supabase db reset --local --no-seed
+
+      - name: Seed one synthetic legacy Calendar row before upgrade
+        shell: bash
+        working-directory: ${{ steps.workspace.outputs.path }}
+        run: |
+          set -euo pipefail
+          supabase db query --local "$(cat <<'SQL'
+          insert into auth.users
+            (id, aud, role, email, encrypted_password, email_confirmed_at,
+             raw_app_meta_data, raw_user_meta_data)
+          values
+            ('00000000-0000-4000-8000-000000000199', 'authenticated', 'authenticated',
+             'calendar-upgrade-ci@example.invalid', '', pg_catalog.now(),
+             '{"provider":"email","providers":["email"]}'::jsonb, '{}'::jsonb);
+
+          SQL
+          )"
+
+          supabase db query --local "$(cat <<'SQL'
+          insert into public.calendar_events
+            (id, workspace_id, title, starts_at, notes, created_at, priority,
+             source_local_date, source_local_time, timezone_name, schedule_resolution_status)
+          select
+            '00000000-0000-4000-8000-000000000299', w.id,
+            'Synthetic pre-upgrade Calendar event', '2026-04-15 07:30:00+00'::timestamptz,
+            'Synthetic upgrade fixture', '2026-04-14 08:00:00+02'::timestamptz, 'attention',
+            '2026-04-15', '09:30', 'Europe/Berlin', 'resolved'
+          from public.workspaces w
+          where w.owner_id = '00000000-0000-4000-8000-000000000199'::uuid
+            and w.kind = 'personal';
+          SQL
+          )"
+
+      - name: Apply the Calendar upgrade to the pre-existing synthetic row
+        shell: bash
+        working-directory: ${{ steps.workspace.outputs.path }}
+        run: |
+          set -euo pipefail
+          cp "$GITHUB_WORKSPACE/supabase/migrations/20261209120000_calendar_cloud_persistence.sql" \
+            supabase/migrations/
+          supabase db push --local
 
       - name: Run PostgreSQL runtime and security tests
         working-directory: ${{ steps.workspace.outputs.path }}

@@ -9,7 +9,7 @@ type Props = {
   scope: "calendar" | "todos";
   context: AIASKContext;
   userId: string | null;
-  onConfirm: (change: PlannerChange, conversationId: string) => string | null;
+  onConfirm: (change: PlannerChange, conversationId: string) => string | null | Promise<string | null>;
 };
 type RetryAction =
   | { kind: "request"; conversationId: string; userMessageId: string }
@@ -106,6 +106,7 @@ export default function PlannerAIChat({ scope, context, userId, onConfirm }: Pro
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [savingMessageId, setSavingMessageId] = useState<string | null>(null);
   const [pendingChange, setPendingChange] = useState<PlannerChange | null>(null);
+  const [savingChange, setSavingChange] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [storageReady, setStorageReady] = useState(false);
@@ -286,16 +287,23 @@ export default function PlannerAIChat({ scope, context, userId, onConfirm }: Pro
     }
   }
 
-  function confirmChange() {
-    if (!pendingChange) return;
-    const failure = onConfirm(pendingChange, conversationId);
-    if (failure) {
-      setError(failure);
-      return;
-    }
-    setPendingChange(null);
+  async function confirmChange() {
+    if (!pendingChange || savingChange) return;
+    setSavingChange(true);
     setError("");
-    setNotice("Confirmed change saved to your Calendar and To-do.");
+    try {
+      const failure = await onConfirm(pendingChange, conversationId);
+      if (failure) {
+        setError(failure);
+        return;
+      }
+      setPendingChange(null);
+      setNotice("Confirmed change saved to your Calendar and To-do.");
+    } catch {
+      setError("The confirmed change could not be saved. Review the current Calendar and try again.");
+    } finally {
+      setSavingChange(false);
+    }
   }
 
   return <section className="planner-ai" aria-label="AI Planner">
@@ -331,7 +339,7 @@ export default function PlannerAIChat({ scope, context, userId, onConfirm }: Pro
       </div>
       {pendingChange && <div className="planner-ai-preview" role="group" aria-label="Proposed change preview">
         <b>Review before saving</b><p>{preview}</p>
-        <div><button type="button" className="button button-dark" onClick={confirmChange}><Check size={14}/> Confirm and save</button><button type="button" className="planner-ai-cancel" onClick={() => { setPendingChange(null); setError(""); setNotice("Suggestion cancelled. No planner data was changed."); }}>Cancel</button></div>
+        <div><button type="button" className="button button-dark" onClick={() => void confirmChange()} disabled={savingChange}>{savingChange ? <><LoaderCircle size={14} className="planner-ai-spin"/> Saving…</> : <><Check size={14}/> Confirm and save</>}</button><button type="button" className="planner-ai-cancel" onClick={() => { setPendingChange(null); setError(""); setNotice("Suggestion cancelled. No planner data was changed."); }}>Cancel</button></div>
       </div>}
       {notice && <p className="planner-ai-notice" role="status">{notice}</p>}
       {error && <p className="planner-ai-error" role="alert">{error}</p>}

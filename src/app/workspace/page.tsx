@@ -22,6 +22,8 @@ import { loadCloudIdeas } from "../../lib/workspace/notes-client";
 import { listPrivateDocumentSummaries, type DocumentSummary } from "../../lib/documents/client";
 import { isSupabaseConfigured } from "../../lib/supabase/config";
 import { TaskClientError, useCloudTasks } from "../../lib/tasks/client";
+import { calendarEventForPlanner, useCloudCalendarEvents } from "../../lib/calendar/client";
+import type { PlannerEvent } from "../../lib/workspace/browser-records";
 
 type WorkspaceTab = "Overview" | "Ideas" | "Actions" | "Outcomes" | "Conversations";
 type IdeaFilter = "All" | IdeaStatus;
@@ -72,6 +74,7 @@ export default function WorkspacePage() {
   const ownerId = account.status === "ready" ? account.userId : null;
   const cloudTaskMode = isSupabaseConfigured();
   const cloudTasks = useCloudTasks(ownerId, cloudTaskMode && account.status === "ready" && Boolean(ownerId));
+  const cloudCalendar = useCloudCalendarEvents(ownerId, cloudTaskMode && account.status === "ready" && Boolean(ownerId));
   const [coachRequest, setCoachRequest] = useState<WorkflowCoachRequest | undefined>();
   const workflowRequest = account.status === "ready" && coachRequest?.ownerId === ownerId ? coachRequest : undefined;
   const [conversationLinkState, setConversationLink] = useState<WorkflowConversationLink | null>(null);
@@ -99,6 +102,23 @@ export default function WorkspacePage() {
   const ready = records !== null && account.status !== "loading" && recordsOwnerId === ownerId;
   const ideas = ready ? records?.ideas.data ?? emptyIdeas : emptyIdeas;
   const localPlanner = records?.planner.data ?? emptyPlanner;
+  const calendarEvents = useMemo<PlannerEvent[]>(() => {
+    if (!cloudTaskMode) return localPlanner.events;
+    if (!ownerId || cloudCalendar.ownerId !== ownerId || cloudCalendar.loading || cloudCalendar.error) return [];
+    const tasks = cloudTasks.ownerId === ownerId ? cloudTasks.tasks : [];
+    const actual = cloudCalendar.events.map(record => ({
+      ...calendarEventForPlanner(record),
+      completed: record.taskId ? tasks.find(task => task.id === record.taskId)?.status === "done" : false,
+    }));
+    const projections = tasks.filter(task => task.dueDate
+      && !actual.some(event => event.todoId === task.id && event.scheduledDate === task.dueDate)).map(task => ({
+      id: "workspace-cloud-deadline:" + task.id,
+      ownerId, todoId: task.id, title: task.title, description: task.title,
+      scheduledDate: task.dueDate!, scheduledTime: null, ideaId: task.ideaId,
+      priority: task.priority, createdAt: task.createdAt, origin: "task-deadline" as const,
+    }));
+    return [...actual, ...projections];
+  }, [cloudCalendar.error, cloudCalendar.events, cloudCalendar.loading, cloudCalendar.ownerId, cloudTaskMode, cloudTasks.ownerId, cloudTasks.tasks, localPlanner.events, ownerId]);
   const planner = useMemo(() => {
     if (!cloudTaskMode) return localPlanner;
     const todos = !ownerId || cloudTasks.ownerId !== ownerId ? [] : cloudTasks.tasks.map(task => ({
@@ -107,8 +127,8 @@ export default function WorkspacePage() {
       priority: task.priority, createdAt: task.createdAt, updatedAt: task.updatedAt, completedAt: task.completedAt ?? undefined,
       sourceDocumentId: task.sourceDocumentId ?? undefined,
     }));
-    return { events: localPlanner.events, todos };
-  }, [cloudTaskMode, cloudTasks.ownerId, cloudTasks.tasks, localPlanner, ownerId]);
+    return { events: calendarEvents, todos };
+  }, [calendarEvents, cloudTaskMode, cloudTasks.ownerId, cloudTasks.tasks, localPlanner, ownerId]);
   const activeRecords = useMemo(() => records ? { ...records, planner: { ...records.planner, data: planner } } : null, [planner, records]);
   const [tab, setTab] = useState<WorkspaceTab>("Overview");
   const [ideaFilter, setIdeaFilter] = useState<IdeaFilter>("All");
@@ -437,7 +457,9 @@ export default function WorkspacePage() {
     </aside>
 
     <div className="workspace-main">
-      <div className="workspace-local-data-note" role="note"><b>Data &amp; privacy</b><span>{account.status === "unavailable" ? "Sign in to access cloud notes, documents, and conversations. To-do and Calendar remain in this browser." : ownerId ? "Notes & Ideas and AI conversations use your signed-in account. To-do and Calendar remain in this browser. Browser notes stay separate until you review and confirm an import. Letters & Documents use your private Supabase library." : "This is demo mode. Notes & Ideas, To-do, and Calendar remain in this browser and are not synced to an account. Letters & Documents and AI conversations require sign-in."}</span></div>
+      {cloudTaskMode && account.status === "ready" && cloudCalendar.loading && <p className="planner-sync-hint" role="status">Loading cloud Calendar events…</p>}
+      {cloudTaskMode && account.status === "ready" && cloudCalendar.error && <p className="reminder-error" role="alert">{cloudCalendar.error} <button type="button" onClick={() => void cloudCalendar.reload()} disabled={cloudCalendar.loading}>Retry Calendar</button></p>}
+      <div className="workspace-local-data-note" role="note"><b>Data &amp; privacy</b><span>{account.status === "unavailable" ? "Sign in to access cloud notes, documents, and conversations. To-do and Calendar remain in this browser." : ownerId ? "Notes & Ideas, To-do, Calendar, and AI conversations use your signed-in account. Browser To-dos and Calendar events stay separate until you review and confirm an import. Letters & Documents use your private Supabase library." : "This is demo mode. Notes & Ideas, To-do, and Calendar remain in this browser and are not synced to an account. Letters & Documents and AI conversations require sign-in."}</span></div>
       <SiteNavigation active="workspace" />
 
       <div className="workspace-content">
