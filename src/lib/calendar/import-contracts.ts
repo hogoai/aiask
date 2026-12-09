@@ -61,9 +61,12 @@ export function inspectLegacyCalendarEvent(value: unknown, userId: string): Insp
   const date = isCalendarDate(value.scheduledDate) ? value.scheduledDate : null;
   const time = localTime(value.scheduledTime);
   const description = value.description === undefined || value.description === null ? "" : value.description;
-  const hasPriority = value.priority !== undefined && value.priority !== null;
-  const validPriority = value.priority === "urgent" || value.priority === "attention" || value.priority === "onTrack";
-  const priority: CalendarPriority = validPriority ? value.priority : "onTrack";
+  const rawPriority = value.priority;
+  const hasPriority = rawPriority !== undefined && rawPriority !== null;
+  const normalizedPriority: CalendarPriority | null = rawPriority === "urgent" ? "urgent"
+    : rawPriority === "attention" ? "attention" : rawPriority === "onTrack" ? "onTrack" : null;
+  const validPriority = normalizedPriority !== null;
+  const priority: CalendarPriority = normalizedPriority ?? "onTrack";
   const timezoneName = value.timezoneName === undefined || value.timezoneName === null || value.timezoneName === ""
     ? null : typeof value.timezoneName === "string" && value.timezoneName.length <= 100 ? value.timezoneName : undefined;
   const ideaSourceRecordId = sourceReference(value.ideaId);
