@@ -223,7 +223,7 @@ select is(public.finish_calendar_import_batch(current_setting('aiask.calendar.ta
 
 select set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000102',true);
 select set_config('request.jwt.claims','{"sub":"00000000-0000-4000-8000-000000000102","role":"authenticated"}',true);
-select is((select count(*) from public.calendar_events where id=current_setting('aiask.calendar.event_a')::uuid),0,
+select is((select count(*) from public.calendar_events where id=current_setting('aiask.calendar.event_a')::uuid),0::bigint,
   'Account B cannot read Account A Calendar rows through RLS');
 select throws_ok(
  $$select * from public.update_personal_calendar_event(current_setting('aiask.calendar.event_a')::uuid,2,'{"title":"Cross-account"}')$$,
