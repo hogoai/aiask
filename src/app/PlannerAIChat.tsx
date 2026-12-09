@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Check, LoaderCircle, MessageCircle, Send, X } from "lucide-react";
 import { defaultLocale } from "../i18n/config";
 import { PARTNER_ROLE_ID, validateAIASKOutput, validatePlannerChange, type AIASKContext, type PlannerChange } from "../lib/ai/contracts";
@@ -22,6 +22,33 @@ type ChatMessage = {
   metadata?: Record<string, unknown>;
   retry?: RetryAction;
 };
+type HistoryRequest = { identity: string; promise: Promise<ChatMessage[]> };
+
+const STORAGE_UNAVAILABLE = "\u0000storage-unavailable";
+const CONVERSATION_STORAGE_EVENT = "aiask:planner-conversation-storage";
+
+function readConversationId(storageKey: string) {
+  try {
+    return window.sessionStorage.getItem(storageKey) ?? "";
+  } catch {
+    return STORAGE_UNAVAILABLE;
+  }
+}
+
+function subscribeToConversationId(storageKey: string, onChange: () => void) {
+  const onPlannerStorageChange = (event: Event) => {
+    if ((event as CustomEvent<{ key?: string }>).detail?.key === storageKey) onChange();
+  };
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === storageKey) onChange();
+  };
+  window.addEventListener(CONVERSATION_STORAGE_EVENT, onPlannerStorageChange);
+  window.addEventListener("storage", onStorage);
+  return () => {
+    window.removeEventListener(CONVERSATION_STORAGE_EVENT, onPlannerStorageChange);
+    window.removeEventListener("storage", onStorage);
+  };
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -98,53 +125,60 @@ function historicalChange(message: ChatMessage) {
 
 export default function PlannerAIChat({ scope, context, userId, onConfirm }: Props) {
   const [open, setOpen] = useState(false);
-  const [conversationId, setConversationId] = useState("");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [draft, setDraft] = useState("");
   const [loading, setLoading] = useState(false);
   const requestInFlight = useRef(false);
-  const [loadingHistory, setLoadingHistory] = useState(false);
+  const historyRequest = useRef<HistoryRequest | null>(null);
+  const [historyCycle, setHistoryCycle] = useState(0);
+  const [historySettledKey, setHistorySettledKey] = useState("");
   const [savingMessageId, setSavingMessageId] = useState<string | null>(null);
   const [pendingChange, setPendingChange] = useState<PlannerChange | null>(null);
   const [savingChange, setSavingChange] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [storageReady, setStorageReady] = useState(false);
-  const storageKey = `aiask-ai-planner-conversation:${userId ?? "local"}`;
+  const storageKey = "aiask-ai-planner-conversation:" + (userId ?? "local");
+  const subscribe = useCallback((onChange: () => void) => subscribeToConversationId(storageKey, onChange), [storageKey]);
+  const getSnapshot = useCallback(() => readConversationId(storageKey), [storageKey]);
+  const storedConversationId = useSyncExternalStore(subscribe, getSnapshot, () => "");
+  const storageReady = storedConversationId !== STORAGE_UNAVAILABLE;
+  const conversationId = storageReady ? storedConversationId : "";
+  const historyIdentity = JSON.stringify([userId, conversationId]);
+  const historyRequestKey = JSON.stringify([userId, conversationId, historyCycle]);
+  const shouldLoadHistory = Boolean(open && storageReady && conversationId && userId && messages.length === 0);
+  const loadingHistory = shouldLoadHistory && historySettledKey !== historyRequestKey;
   const preview = useMemo(() => pendingChange ? describeChange(pendingChange, context) : "", [pendingChange, context]);
 
   useEffect(() => {
-    try {
-      setConversationId(window.sessionStorage.getItem(storageKey) ?? "");
-      setError("");
-    } catch {
-      setError("This browser could not access session storage. Conversation history may not be resumed after navigation.");
-    } finally {
-      setStorageReady(true);
-    }
-  }, [storageKey]);
-
-  useEffect(() => {
-    if (!open || !storageReady || !conversationId || !userId || messages.length > 0) return;
+    if (!shouldLoadHistory || historySettledKey === historyRequestKey) return;
     let active = true;
-    setLoadingHistory(true);
-    void fetch(`/api/ai/conversations/${encodeURIComponent(conversationId)}`, { cache: "no-store" })
-      .then(async response => {
-        const payload: unknown = await response.json();
-        if (!response.ok) {
-          const message = isRecord(payload) && isRecord(payload.error) && typeof payload.error.message === "string"
-            ? payload.error.message : "The AI Planner conversation could not be loaded.";
-          throw new Error(message);
-        }
-        const history = readHistory(payload, conversationId);
-        if (!history) throw new Error("The AI Planner returned an invalid conversation history.");
-        if (active) setMessages(history);
-      })
+    let request = historyRequest.current;
+    if (!request || request.identity !== historyIdentity) {
+      const promise = fetch("/api/ai/conversations/" + encodeURIComponent(conversationId), { cache: "no-store" })
+        .then(async response => {
+          const payload: unknown = await response.json();
+          if (!response.ok) {
+            const message = isRecord(payload) && isRecord(payload.error) && typeof payload.error.message === "string"
+              ? payload.error.message : "The AI Planner conversation could not be loaded.";
+            throw new Error(message);
+          }
+          const history = readHistory(payload, conversationId);
+          if (!history) throw new Error("The AI Planner returned an invalid conversation history.");
+          return history;
+        });
+      request = { identity: historyIdentity, promise };
+      historyRequest.current = request;
+    }
+    void request.promise
+      .then(history => { if (active) setMessages(history); })
       .catch(cause => { if (active) setError(cause instanceof Error ? cause.message : "The AI Planner conversation could not be loaded."); })
-      .finally(() => { if (active) setLoadingHistory(false); });
+      .finally(() => {
+        if (!active) return;
+        if (historyRequest.current === request) historyRequest.current = null;
+        setHistorySettledKey(historyRequestKey);
+      });
     return () => { active = false; };
-  }, [open, storageReady, conversationId, userId, messages.length]);
-
+  }, [shouldLoadHistory, historySettledKey, historyRequestKey, historyIdentity, conversationId]);
   async function runMessageRequest(userMessage: string, messageId: string, retryAction?: RetryAction) {
     let nextRetry: RetryAction | undefined;
     const requestContext: AIASKContext = { ...context, currentDate: localDateKey(new Date()) };
@@ -227,9 +261,9 @@ export default function PlannerAIChat({ scope, context, userId, onConfirm }: Pro
   }
 
   function saveConversationId(id: string) {
-    setConversationId(id);
     try {
       window.sessionStorage.setItem(storageKey, id);
+      window.dispatchEvent(new CustomEvent(CONVERSATION_STORAGE_EVENT, { detail: { key: storageKey } }));
     } catch {
       setError("The conversation is saved on the server, but this browser could not remember it for later.");
     }
@@ -307,7 +341,7 @@ export default function PlannerAIChat({ scope, context, userId, onConfirm }: Pro
   }
 
   return <section className="planner-ai" aria-label="AI Planner">
-    <button className="planner-ai-trigger" type="button" aria-expanded={open} onClick={() => { setOpen(value => !value); setError(""); }}>
+    <button className="planner-ai-trigger" type="button" aria-expanded={open} onClick={() => { const nextOpen = !open; setOpen(nextOpen); if (nextOpen) setHistoryCycle(cycle => cycle + 1); setError(""); }}>
       <MessageCircle size={16}/>{open ? "Close AI Planner" : "Ask AI Planner"}
     </button>
     {open && <div className="planner-ai-panel">
@@ -342,6 +376,7 @@ export default function PlannerAIChat({ scope, context, userId, onConfirm }: Pro
         <div><button type="button" className="button button-dark" onClick={() => void confirmChange()} disabled={savingChange}>{savingChange ? <><LoaderCircle size={14} className="planner-ai-spin"/> Saving…</> : <><Check size={14}/> Confirm and save</>}</button><button type="button" className="planner-ai-cancel" onClick={() => { setPendingChange(null); setError(""); setNotice("Suggestion cancelled. No planner data was changed."); }}>Cancel</button></div>
       </div>}
       {notice && <p className="planner-ai-notice" role="status">{notice}</p>}
+      {!storageReady && <p className="planner-ai-error" role="alert">This browser could not access session storage. Conversation history may not be resumed after navigation.</p>}
       {error && <p className="planner-ai-error" role="alert">{error}</p>}
       <form className="planner-ai-form" onSubmit={sendMessage}>
         <label className="sr-only" htmlFor={`planner-ai-input-${scope}`}>Ask AI Planner</label>
