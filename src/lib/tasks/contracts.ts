@@ -109,6 +109,25 @@ export type LegacyTaskInspection =
   | { status: "ready"; value: InspectedLegacyTask }
   | { status: "needs_review"; original: unknown; issues: string[] };
 
+export type LocalPlannerTaskReview = {
+  index: number;
+  sourceRecordId: string | null;
+  title: string | null;
+  raw: unknown;
+  task: InspectedLegacyTask | null;
+  status: "ready" | "needs_review";
+  ownership: "current_account" | "unowned" | "other_account" | "invalid_owner";
+  issues: string[];
+};
+
+export type LocalPlannerTaskSnapshot = {
+  totalCount: number;
+  invalidCount: number;
+  conflictCount: number;
+  plannerUnreadable: boolean;
+  records: LocalPlannerTaskReview[];
+};
+
 export type CanonicalTaskImportPayload = {
   sourceKey: typeof TASK_IMPORT_SOURCE_KEY;
   schemaVersion: typeof TASK_IMPORT_SCHEMA_VERSION;
@@ -491,6 +510,95 @@ export function inspectLegacyPlannerTask(value: unknown): LegacyTaskInspection {
       createdAt,
       updatedAt,
     },
+  };
+}
+
+/** Read-only inspection for the import review UI. It never writes to the planner store. */
+export function inspectLocalPlannerTasksSnapshot(raw: string | null, userId: string): LocalPlannerTaskSnapshot {
+  if (raw === null) return { totalCount: 0, invalidCount: 0, conflictCount: 0, plannerUnreadable: false, records: [] };
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return {
+      totalCount: 1,
+      invalidCount: 1,
+      conflictCount: 0,
+      plannerUnreadable: true,
+      records: [{ index: 0, sourceRecordId: null, title: "Local To-do data", raw: undefined, task: null, status: "needs_review", ownership: "invalid_owner", issues: ["planner_data_unreadable"] }],
+    };
+  }
+
+  if (!isRecord(parsed) || ("todos" in parsed && !Array.isArray(parsed.todos))) {
+    return {
+      totalCount: 1,
+      invalidCount: 1,
+      conflictCount: 0,
+      plannerUnreadable: true,
+      records: [{ index: 0, sourceRecordId: null, title: "Local To-do data", raw: undefined, task: null, status: "needs_review", ownership: "invalid_owner", issues: ["planner_data_unreadable"] }],
+    };
+  }
+
+  const rawTodos = "todos" in parsed ? parsed.todos as unknown[] : [];
+  const records: LocalPlannerTaskReview[] = rawTodos.map((rawTask, index) => {
+    const inspection = inspectLegacyPlannerTask(rawTask);
+    const original = isRecord(rawTask) ? rawTask : null;
+    const owner = original && "ownerId" in original ? original.ownerId : undefined;
+    const ownership: LocalPlannerTaskReview["ownership"] = owner === undefined || owner === null
+      ? "unowned"
+      : typeof owner !== "string" || !owner.trim()
+        ? "invalid_owner"
+        : owner === userId ? "current_account" : "other_account";
+    const issues = inspection.status === "ready" ? [] : inspection.issues.slice();
+    if (ownership === "other_account") issues.push("belongs_to_another_account");
+    if (ownership === "invalid_owner") issues.push("invalid_owner_reference");
+    return {
+      index,
+      sourceRecordId: inspection.status === "ready"
+        ? inspection.value.sourceRecordId
+        : typeof original?.id === "string" ? original.id : null,
+      title: typeof original?.title === "string" ? original.title.slice(0, 120) : null,
+      raw: rawTask,
+      task: inspection.status === "ready" ? inspection.value : null,
+      status: inspection.status,
+      ownership,
+      issues,
+    };
+  });
+
+  const sourceIdIndexes = new Map<string, number[]>();
+  for (const record of records) {
+    if (!record.sourceRecordId) continue;
+    const indexes = sourceIdIndexes.get(record.sourceRecordId) ?? [];
+    indexes.push(record.index);
+    sourceIdIndexes.set(record.sourceRecordId, indexes);
+  }
+  for (const indexes of sourceIdIndexes.values()) {
+    if (indexes.length < 2) continue;
+    for (const index of indexes) {
+      records[index].issues.push("duplicate_source_record_id");
+      records[index].status = "needs_review";
+      records[index].task = null;
+    }
+  }
+
+  for (const record of records) {
+    if (record.ownership === "other_account" || record.ownership === "invalid_owner") {
+      record.status = "needs_review";
+      record.task = null;
+    }
+  }
+
+  const invalidCount = records.filter(record => record.status === "needs_review").length;
+  const conflictCount = records.filter(record => record.ownership === "other_account"
+    || record.ownership === "invalid_owner" || record.issues.includes("duplicate_source_record_id")).length;
+  return {
+    totalCount: rawTodos.length,
+    invalidCount,
+    conflictCount,
+    plannerUnreadable: false,
+    records,
   };
 }
 

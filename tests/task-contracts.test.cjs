@@ -121,6 +121,34 @@ test("unsupported or over-limit legacy records are preserved intact for manual r
   assert.equal(original.description.length > 4000, true);
 });
 
+test("local planner import review is read-only and excludes other-account and duplicate tasks", () => {
+  const first = legacyTask({ ownerId: null });
+  const otherAccount = legacyTask({ id: "local-task:02", ownerId: uuidB });
+  const duplicate = legacyTask({ id: "local-task:03", ownerId: uuidA });
+  const before = JSON.stringify({ todos: [first, otherAccount, duplicate, { ...duplicate }] });
+  const snapshot = contracts.inspectLocalPlannerTasksSnapshot(before, uuidA);
+
+  assert.equal(snapshot.totalCount, 4);
+  assert.equal(snapshot.records[0].status, "ready");
+  assert.equal(snapshot.records[0].ownership, "unowned");
+  assert.equal(snapshot.records[1].status, "needs_review");
+  assert.equal(snapshot.records[1].ownership, "other_account");
+  assert.equal(snapshot.records[2].status, "needs_review");
+  assert.ok(snapshot.records[2].issues.includes("duplicate_source_record_id"));
+  assert.equal(snapshot.records[3].task, null);
+  assert.equal(snapshot.invalidCount, 3);
+  assert.equal(snapshot.conflictCount, 3);
+  assert.equal(JSON.stringify({ todos: [first, otherAccount, duplicate, { ...duplicate }] }), before);
+});
+
+test("unreadable planner snapshots are reported without changing their source", () => {
+  const raw = "not-json";
+  const snapshot = contracts.inspectLocalPlannerTasksSnapshot(raw, uuidA);
+  assert.equal(snapshot.plannerUnreadable, true);
+  assert.equal(snapshot.invalidCount, 1);
+  assert.equal(raw, "not-json");
+});
+
 test("contracts use one Unicode code-point limit for titles and descriptions", () => {
   const titleAtLimit = "😀".repeat(contracts.TASK_TITLE_MAX_CHARS);
   const titleOverLimit = "😀".repeat(contracts.TASK_TITLE_MAX_CHARS + 1);

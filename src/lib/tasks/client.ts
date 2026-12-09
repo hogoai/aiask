@@ -36,6 +36,7 @@ export class TaskClientError extends Error {
 }
 
 type TaskState = { ownerId: string | null; tasks: ClientTask[]; loading: boolean; mutating: boolean; error: string };
+type TaskImportLinkState = { ownerId: string | null; targets: Record<string, string>; ready: boolean };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -85,6 +86,23 @@ export async function listClientTasks(signal?: AbortSignal): Promise<ClientTask[
   return payload.tasks.map(parseTask);
 }
 
+async function listClientTaskImportTargets(expectedUserId: string, sourceRecordIds: string[], signal?: AbortSignal) {
+  const payload = await requestJson("/api/workspace/tasks/import/links", {
+    method: "POST", signal, body: JSON.stringify({ expectedUserId, sourceRecordIds }),
+  });
+  if (!isRecord(payload) || payload.userId !== expectedUserId || !isRecord(payload.targets)) {
+    throw new TaskClientError("The local task links could not be verified.", 502);
+  }
+  const allowed = new Set(sourceRecordIds);
+  const targets: Record<string, string> = {};
+  for (const [sourceRecordId, targetId] of Object.entries(payload.targets)) {
+    if (allowed.has(sourceRecordId) && typeof targetId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(targetId)) {
+      targets[sourceRecordId] = targetId;
+    }
+  }
+  return targets;
+}
+
 export async function createClientTask(requestId: string, task: ClientTaskWrite): Promise<ClientTask> {
   const payload = await requestJson("/api/workspace/tasks", { method: "POST", body: JSON.stringify({ requestId, task }) });
   if (!isRecord(payload) || !("task" in payload)) throw new TaskClientError("The task service returned an invalid response.", 502);
@@ -104,14 +122,17 @@ export async function deleteClientTask(id: string, expectedVersion: number): Pro
 const emptyState = (ownerId: string | null, loading = false): TaskState => ({ ownerId, tasks: [], loading, mutating: false, error: "" });
 
 /** Account-scoped cloud task state. Old-account responses are ignored after a scope change. */
-export function useCloudTasks(ownerId: string | null, enabled: boolean) {
+export function useCloudTasks(ownerId: string | null, enabled: boolean, localSourceRecordIds: string[] = []) {
   const scopeId = enabled ? ownerId : null;
   const scopeRef = useRef<string | null>(scopeId);
   scopeRef.current = scopeId;
   const generation = useRef(0);
+  const linksGeneration = useRef(0);
   const pendingMutation = useRef(false);
   const pendingMutationOwner = useRef<string | null>(null);
   const [state, setState] = useState<TaskState>(() => emptyState(scopeId, enabled));
+  const [linksState, setLinksState] = useState<TaskImportLinkState>(() => ({ ownerId: scopeId, targets: {}, ready: !scopeId }));
+  const sourceIdsKey = JSON.stringify([...new Set(localSourceRecordIds)].sort());
 
   const reload = useCallback(async () => {
     const requestedOwner = scopeRef.current;
@@ -140,6 +161,24 @@ export function useCloudTasks(ownerId: string | null, enabled: boolean) {
     });
     return () => { controller.abort(); };
   }, [scopeId]);
+
+  useEffect(() => {
+    const requestedOwner = scopeId;
+    const requestId = ++linksGeneration.current;
+    if (!requestedOwner) { setLinksState({ ownerId: null, targets: {}, ready: true }); return; }
+    const sourceRecordIds = JSON.parse(sourceIdsKey) as string[];
+    if (!sourceRecordIds.length) { setLinksState({ ownerId: requestedOwner, targets: {}, ready: true }); return; }
+    const controller = new AbortController();
+    setLinksState({ ownerId: requestedOwner, targets: {}, ready: false });
+    void listClientTaskImportTargets(requestedOwner, sourceRecordIds, controller.signal).then(targets => {
+      if (requestId === linksGeneration.current && scopeRef.current === requestedOwner) setLinksState({ ownerId: requestedOwner, targets, ready: true });
+    }).catch(() => {
+      if (!controller.signal.aborted && requestId === linksGeneration.current && scopeRef.current === requestedOwner) {
+        setLinksState({ ownerId: requestedOwner, targets: {}, ready: true });
+      }
+    });
+    return () => { controller.abort(); };
+  }, [scopeId, sourceIdsKey]);
 
   const mutate = useCallback(async <T,>(action: () => Promise<T>, apply: (tasks: ClientTask[], result: T) => ClientTask[]) => {
     const requestedOwner = scopeRef.current;
@@ -170,5 +209,6 @@ export function useCloudTasks(ownerId: string | null, enabled: boolean) {
   const remove = useCallback((id: string, expectedVersion: number) => mutate(async () => { await deleteClientTask(id, expectedVersion); return id; }, (tasks, result) => tasks.filter(item => item.id !== result)), [mutate]);
 
   const visibleState = state.ownerId === scopeId ? state : emptyState(scopeId, Boolean(scopeId));
-  return { ...visibleState, reload, create, update, remove };
+  const visibleLinks = linksState.ownerId === scopeId ? linksState : { ownerId: scopeId, targets: {}, ready: !scopeId };
+  return { ...visibleState, ...{ importedLocalTaskTargets: visibleLinks.targets, importLinksReady: visibleLinks.ready }, reload, create, update, remove };
 }

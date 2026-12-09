@@ -15,6 +15,7 @@ import AccountControl from "./AccountControl";
 import LandingPage from "./LandingPage";
 import DocumentLibrary from "./documents/DocumentLibrary";
 import NotesMigration from "./NotesMigration";
+import TaskMigration from "./TaskMigration";
 import { useWorkspaceAccount } from "./workspace/useWorkspaceAccount";
 import { defaultLocale } from "../i18n/config";
 import "./site-navigation.css";
@@ -414,7 +415,10 @@ function HomeContent() {
   }, [plannerRecoverySnapshot]);
   const workflowOwnerId = workflowAccount.status === "ready" ? workflowAccount.userId : null;
   const cloudTaskMode = isSupabaseConfigured();
-  const taskCloud = useCloudTasks(workflowOwnerId, cloudTaskMode && workflowAccount.status === "ready" && Boolean(workflowOwnerId));
+  const localTaskSourceIds = useMemo(() => plannerData.todos
+    .filter(todo => !todo.ownerId || todo.ownerId === workflowOwnerId)
+    .map(todo => todo.id), [plannerData.todos, workflowOwnerId]);
+  const taskCloud = useCloudTasks(workflowOwnerId, cloudTaskMode && workflowAccount.status === "ready" && Boolean(workflowOwnerId), localTaskSourceIds);
   const { update: updateCloudTask } = taskCloud;
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -718,18 +722,28 @@ function HomeContent() {
     return taskCloud.tasks.map(task => plannerTodoFromCloud(task, workflowOwnerId));
   }, [cloudTaskMode, plannerData.todos, taskCloud.ownerId, taskCloud.tasks, workflowAccount.status, workflowOwnerId]);
   const cloudTaskIds = useMemo(() => new Set(visibleTodos.map(todo => todo.id)), [visibleTodos]);
-  const cloudDeadlineEvents = useMemo<PlannerEvent[]>(() => cloudTaskMode ? visibleTodos.filter(todo => todo.dueDate
-    && !plannerData.events.some(event => event.cloudTaskId === todo.id && event.scheduledDate === todo.dueDate)).map(todo => ({
+  const calendarSourceEvents = useMemo(() => plannerData.events.map(event => {
+    if (event.origin !== "task-deadline" || !event.todoId) return event;
+    const targetId = taskCloud.importedLocalTaskTargets[event.todoId];
+    const localTodo = plannerData.todos.find(todo => todo.id === event.todoId);
+    const cloudTodo = visibleTodos.find(todo => todo.id === targetId);
+    if (!targetId || !localTodo || !cloudTodo || (localTodo.ownerId && localTodo.ownerId !== workflowOwnerId)
+      || localTodo.title !== cloudTodo.title || localTodo.dueDate !== cloudTodo.dueDate
+      || event.scheduledDate !== cloudTodo.dueDate) return event;
+    return { ...event, cloudTaskId: cloudTodo.id };
+  }), [plannerData.events, plannerData.todos, taskCloud.importedLocalTaskTargets, visibleTodos, workflowOwnerId]);
+  const cloudDeadlineEvents = useMemo<PlannerEvent[]>(() => cloudTaskMode && taskCloud.importLinksReady ? visibleTodos.filter(todo => todo.dueDate
+    && !calendarSourceEvents.some(event => event.cloudTaskId === todo.id && event.scheduledDate === todo.dueDate)).map(todo => ({
     ownerId: todo.ownerId, id: `cloud-task-deadline:${todo.id}`, todoId: todo.id, ideaId: todo.ideaId,
     title: todo.title, scheduledDate: todo.dueDate, scheduledTime: null, description: todo.title,
     priority: getTaskPriority(todo.priority), createdAt: todo.createdAt ?? "",
     origin: "task-deadline", sourceDocumentId: todo.sourceDocumentId,
-  })) : [], [cloudTaskMode, plannerData.events, visibleTodos]);
+  })) : [], [calendarSourceEvents, cloudTaskMode, taskCloud.importLinksReady, visibleTodos]);
   const calendarEvents = useMemo(() => [
-    ...plannerData.events.filter(event => !(event.origin === "task-deadline" && event.todoId && cloudTaskIds.has(event.todoId)))
+    ...calendarSourceEvents.filter(event => !(event.origin === "task-deadline" && event.todoId && cloudTaskIds.has(event.todoId)))
       .map(event => event.cloudTaskId ? { ...event, completed: visibleTodos.find(todo => todo.id === event.cloudTaskId)?.status === "Done", priority: visibleTodos.find(todo => todo.id === event.cloudTaskId)?.priority ?? event.priority } : event),
     ...cloudDeadlineEvents,
-  ], [cloudDeadlineEvents, cloudTaskIds, plannerData.events, visibleTodos]);
+  ], [calendarSourceEvents, cloudDeadlineEvents, cloudTaskIds, visibleTodos]);
   const monthStart = new Date(calendarCursor.getFullYear(), calendarCursor.getMonth(), 1);
   const calendarGridStart = new Date(monthStart.getFullYear(), monthStart.getMonth(), 1 - ((monthStart.getDay() + 6) % 7));
   const calendarDates = Array.from({ length: 42 }, (_, index) => {
@@ -1968,6 +1982,7 @@ function HomeContent() {
         </aside></div>
     </section> : view === "todos" ? <section className="planner-page wrap">
       <button className="planner-back" onClick={() => setView("home")}><ArrowLeft size={14}/> Back to AIASK</button><div className="planner-page-heading"><div><div className="section-kicker">SMALL STEPS, KEPT VISIBLE</div><h1>Your <em>To-do list.</em></h1><p>Set a due date to add the task to Calendar automatically. Add a reminder and AIASK will bring the next step back at the time you choose.</p></div><div className="planner-total"><Check size={17}/><span>{openTodos.length} open</span></div></div>
+      {cloudTaskMode && workflowOwnerId && <TaskMigration key={workflowOwnerId} userId={workflowOwnerId} onImported={taskCloud.reload} />}
       <PlannerAIChat key={workflowOwnerId ?? "local"} scope="todos" context={todosAIContext} userId={workflowOwnerId} onConfirm={(change, conversationId) => confirmAIPlannerChange(change, conversationId)} />
       {cloudTaskMode && <div className="planner-sync-hint" role="status">Cloud To-dos are saved to your signed-in account. Existing browser To-dos remain here and are not imported automatically.</div>}
       {cloudTaskMode && taskCloud.error && <div className="reminder-error" role="alert">{taskCloud.error} <button type="button" onClick={() => void taskCloud.reload()} disabled={taskCloud.loading}>Retry</button></div>}
