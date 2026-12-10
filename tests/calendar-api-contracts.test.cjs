@@ -85,7 +85,8 @@ test("Calendar projection deduplication and Workspace cloud views remain connect
   has(workspace, "useCloudCalendarEvents(ownerId");
   has(workspace, "calendarEvents: { ownerId: cloudCalendar.ownerId");
   has(unifiedWorkspace, "remote.ownerId !== ownerId");
-  has(workspace, "unifiedData.collections.calendarEvents.records.concat(unifiedData.collections.taskDeadlineProjections.records)");
+  has(workspace, "const planner = unifiedData.records.planner.data");
+  has(workspace, "planner.events.filter(event => event.scheduledDate");
   has(unifiedWorkspace, "events: [...actualEvents, ...taskDeadlineProjections]");
 });
 
