@@ -11,6 +11,7 @@ import {
   type PlannerTodo,
   type WorkspaceRecords,
 } from "./browser-records";
+import type { PlannerEventRecord, PlannerTodoRecord } from "../planner/ai-planner";
 
 export type WorkspaceDataStatus = "ready" | "loading" | "error" | "unavailable" | "not_requested";
 export type WorkspaceDataSource = "authenticated_cloud" | "legacy_browser" | "derived" | "none";
@@ -30,20 +31,39 @@ export type WorkspaceRemoteCollection<T> = {
 export type WorkspaceDocumentReference = { id: string; title: string; classification: string; created_at: string };
 export type WorkspaceConversationReference = { id: string; title: string };
 
+export type UnifiedPlannerEvent = PlannerEvent & PlannerEventRecord & {
+  cloudTaskId?: string;
+  cloudBacked?: boolean;
+  version?: number;
+  timezoneName?: string | null;
+  scheduleResolutionStatus?: "resolved" | "needs_review";
+  sourceDocumentId?: string;
+  sourceDocumentTitle?: string;
+};
+export type UnifiedPlannerTodo = PlannerTodo & PlannerTodoRecord & {
+  version?: number;
+  sourceDocumentId?: string;
+  sourceDocumentTitle?: string;
+};
+export type UnifiedPlannerData = { events: UnifiedPlannerEvent[]; todos: UnifiedPlannerTodo[] };
+type UnifiedWorkspaceRecords = Omit<WorkspaceRecords, "planner"> & {
+  planner: { data: UnifiedPlannerData; incomplete: boolean };
+};
+
 export type UnifiedWorkspaceData = {
   ownerId: string | null;
   mode: "cloud" | "local" | "signed_out";
   collections: {
     ideas: WorkspaceCollection<IdeaRecord>;
-    tasks: WorkspaceCollection<PlannerTodo>;
-    calendarEvents: WorkspaceCollection<PlannerEvent>;
-    taskDeadlineProjections: WorkspaceCollection<PlannerEvent>;
+    tasks: WorkspaceCollection<UnifiedPlannerTodo>;
+    calendarEvents: WorkspaceCollection<UnifiedPlannerEvent>;
+    taskDeadlineProjections: WorkspaceCollection<UnifiedPlannerEvent>;
     documents: WorkspaceCollection<WorkspaceDocumentReference>;
     conversations: WorkspaceCollection<WorkspaceConversationReference>;
     legacyBrowser: WorkspaceCollection<WorkspaceRecords>;
   };
   /** Projection-ready records for existing Workspace and AI context builders. */
-  records: WorkspaceRecords;
+  records: UnifiedWorkspaceRecords;
 };
 
 type UnifiedWorkspaceInput = {
@@ -73,7 +93,7 @@ function remoteCollection<T>(ownerId: string | null, remote?: WorkspaceRemoteCol
   };
 }
 
-export function cloudTaskToPlanner(task: ClientTask, ownerId: string): PlannerTodo {
+export function cloudTaskToPlanner(task: ClientTask, ownerId: string): UnifiedPlannerTodo {
   return {
     ownerId,
     id: task.id,
@@ -93,6 +113,19 @@ export function cloudTaskToPlanner(task: ClientTask, ownerId: string): PlannerTo
     sourceDocumentId: task.sourceDocumentId ?? undefined,
     originConversationId: task.originConversationId ?? undefined,
     version: task.version,
+  };
+}
+
+function localPlannerData(planner: PlannerData): UnifiedPlannerData {
+  return {
+    todos: planner.todos.map(todo => ({ ...todo })),
+    events: planner.events.map(event => ({
+      ...event,
+      description: event.description ?? event.title,
+      createdAt: typeof (event as Partial<PlannerEventRecord>).createdAt === "string"
+        ? (event as Partial<PlannerEventRecord>).createdAt!
+        : "",
+    })),
   };
 }
 
@@ -119,21 +152,21 @@ export function composeUnifiedWorkspaceData(input: UnifiedWorkspaceInput): Unifi
 
   if (!input.cloudEnabled) {
     const ideas = localCollection(input.localRecords.ideas.data, input.localRecords.ideas.incomplete);
-    const localEvents = input.localRecords.planner.data.events;
-    const taskDeadlineProjections = localCollection(localEvents.filter(event => event.origin === "task-deadline"), input.localRecords.planner.incomplete);
+    const localPlanner = localPlannerData(input.localRecords.planner.data);
+    const taskDeadlineProjections = localCollection(localPlanner.events.filter(event => event.origin === "task-deadline"), input.localRecords.planner.incomplete);
     return {
       ownerId: null,
       mode: "local",
       collections: {
         ideas,
-        tasks: localCollection(input.localRecords.planner.data.todos, input.localRecords.planner.incomplete),
-        calendarEvents: localCollection(localEvents.filter(event => event.origin !== "task-deadline"), input.localRecords.planner.incomplete),
+        tasks: localCollection(localPlanner.todos, input.localRecords.planner.incomplete),
+        calendarEvents: localCollection(localPlanner.events.filter(event => event.origin !== "task-deadline"), input.localRecords.planner.incomplete),
         taskDeadlineProjections: { ...taskDeadlineProjections, source: "derived" },
         documents: { ownerId: null, source: "none", status: "not_requested", records: [] },
         conversations: { ownerId: null, source: "none", status: "not_requested", records: [] },
         legacyBrowser,
       },
-      records: input.localRecords,
+      records: { ...input.localRecords, planner: { ...input.localRecords.planner, data: localPlanner } },
     };
   }
 
@@ -153,7 +186,7 @@ export function composeUnifiedWorkspaceData(input: UnifiedWorkspaceInput): Unifi
         conversations: { ownerId: null, source: "none", status: "unavailable", records: [] },
         legacyBrowser,
       },
-      records: { ideas: { data: emptyIdeas, incomplete: true }, planner: { data: emptyPlanner, incomplete: true } },
+      records: { ideas: { data: emptyIdeas, incomplete: true }, planner: { data: localPlannerData(emptyPlanner), incomplete: true } },
     };
   }
 
@@ -162,10 +195,22 @@ export function composeUnifiedWorkspaceData(input: UnifiedWorkspaceInput): Unifi
   const ideaCollection = remoteCollection(input.ownerId, input.ideas);
   const tasks = uniqueById(taskCollection.records).map(task => cloudTaskToPlanner(task, input.ownerId!));
   const tasksById = new Map(tasks.map(task => [task.id, task]));
-  const actualEvents = uniqueById(calendarCollection.records).map(record => {
+  const actualEvents: UnifiedPlannerEvent[] = uniqueById(calendarCollection.records).map(record => {
     const event = calendarEventForPlanner(record);
     const linkedTask = record.taskId ? tasksById.get(record.taskId) : undefined;
-    return { ...event, ownerId: input.ownerId!, completed: linkedTask?.status === "Done" };
+    return {
+      ...event,
+      description: event.description ?? record.description,
+      createdAt: record.createdAt,
+      ownerId: input.ownerId!,
+      completed: linkedTask?.status === "Done",
+      cloudTaskId: record.taskId ?? undefined,
+      cloudBacked: true,
+      version: record.version,
+      timezoneName: record.timezoneName,
+      scheduleResolutionStatus: record.scheduleResolutionStatus,
+      sourceDocumentId: record.sourceDocumentId ?? undefined,
+    };
   });
   const taskDeadlineProjections = tasks.filter(task => task.dueDate
     && !actualEvents.some(event => event.todoId === task.id && event.scheduledDate === task.dueDate))
@@ -184,7 +229,7 @@ export function composeUnifiedWorkspaceData(input: UnifiedWorkspaceInput): Unifi
       completed: task.status === "Done",
       origin: "task-deadline" as const,
     }));
-  const projections: WorkspaceCollection<PlannerEvent> = {
+  const projections: WorkspaceCollection<UnifiedPlannerEvent> = {
     ownerId: input.ownerId,
     source: "derived",
     status: taskCollection.status,
@@ -193,10 +238,10 @@ export function composeUnifiedWorkspaceData(input: UnifiedWorkspaceInput): Unifi
   };
   const documents = remoteCollection(input.ownerId, input.documents);
   const conversations = remoteCollection(input.ownerId, input.conversations);
-  const records: WorkspaceRecords = {
+  const records: UnifiedWorkspaceRecords = {
     ideas: { data: ideaCollection.records, incomplete: ideaCollection.status !== "ready" },
     planner: {
-      data: { todos: tasks, events: [...actualEvents, ...taskDeadlineProjections] } as PlannerData,
+      data: { todos: tasks, events: [...actualEvents, ...taskDeadlineProjections] },
       incomplete: taskCollection.status !== "ready" || calendarCollection.status !== "ready",
     },
   };

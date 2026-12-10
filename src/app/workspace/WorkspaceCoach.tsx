@@ -29,6 +29,11 @@ const coachPrompts = [
 ];
 const workflowPrompts = ["What might be blocking this task?", "Help me list the questions to clarify this blocker.", "What is one useful next step?"];
 
+function shortCoachText(value: string, maxLength = 320) {
+  const normalized = value.replace(/\s+/g, " ").trim();
+  return normalized.length > maxLength ? normalized.slice(0, maxLength - 3).trimEnd() + "..." : normalized;
+}
+
 export default function WorkspaceCoach({ ideas, planner, onShowHistory, workflowRequest, expectedUserId, onClearWorkflow, onConversationLinked }: WorkspaceCoachProps) {
   const locale = useLocale();
   const [messages, setMessages] = useState<CoachMessage[]>([]);
