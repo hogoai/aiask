@@ -172,8 +172,8 @@ export function composeUnifiedWorkspaceData(input: UnifiedWorkspaceInput): Unifi
 
   if (!input.ownerId) {
     const unavailableIdeas: WorkspaceCollection<IdeaRecord> = { ownerId: null, source: "none", status: "unavailable", records: [] };
-    const unavailableTasks: WorkspaceCollection<PlannerTodo> = { ownerId: null, source: "none", status: "unavailable", records: [] };
-    const unavailableCalendar: WorkspaceCollection<PlannerEvent> = { ownerId: null, source: "none", status: "unavailable", records: [] };
+    const unavailableTasks: WorkspaceCollection<UnifiedPlannerTodo> = { ownerId: null, source: "none", status: "unavailable", records: [] };
+    const unavailableCalendar: WorkspaceCollection<UnifiedPlannerEvent> = { ownerId: null, source: "none", status: "unavailable", records: [] };
     return {
       ownerId: null,
       mode: "signed_out",
