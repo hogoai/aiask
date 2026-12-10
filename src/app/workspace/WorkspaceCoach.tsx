@@ -6,7 +6,7 @@ import { useLocale } from "next-intl";
 import { ChevronDown, Send, Sparkles } from "lucide-react";
 import MarkdownContent from "../partners/MarkdownContent";
 import { formatPartnerResponse } from "../../lib/ai/conversations";
-import { PARTNER_ROLE_ID, type AIASKContext, type PartnerResponse } from "../../lib/ai/contracts";
+import { PARTNER_ROLE_ID, type PartnerResponse } from "../../lib/ai/contracts";
 import type { AIConversation } from "../../lib/ai/conversations";
 import { workflowCoachContext, workflowRoleNames, type WorkflowCoachRequest } from "../../lib/proactive/coach";
 import type { IdeaRecord, PlannerData } from "../../lib/workspace/browser-records";
@@ -74,7 +74,7 @@ export default function WorkspaceCoach({ ideas, planner, onShowHistory, workflow
           if (!controller.signal.aborted) { setHistoryFailed(true); setError({ message: "The linked discussion could not be loaded. You can explicitly start a new discussion.", needsSignIn: false, retryable: false }); }
         } finally { if (!controller.signal.aborted) setHistoryLoading(false); }
       })();
-    } else setHistoryLoading(false);
+    }
     return () => { controller.abort(); lifetime.current = null; };
   }, [workflowRequest, expectedUserId, role]);
   const counts = {
@@ -235,7 +235,7 @@ export default function WorkspaceCoach({ ideas, planner, onShowHistory, workflow
       <button type="button" onClick={onClearWorkflow} disabled={loading}>Return to Workspace context</button></div>}
     <div className="workspace-coach-context-controls">
       <label><input type="checkbox" checked={contextEnabled} onChange={event => setContextEnabled(event.target.checked)} /><span>{workflowRequest ? "Use this workflow snapshot" : "Use my Workspace snapshot"}</span></label>
-      <button type="button" aria-expanded={contextDetailsOpen} onClick={() => setContextDetailsOpen(open => !open)}>What's shared? <ChevronDown size={13} /></button>
+      <button type="button" aria-expanded={contextDetailsOpen} onClick={() => setContextDetailsOpen(open => !open)}>What&apos;s shared? <ChevronDown size={13} /></button>
       {contextEnabled && snapshotTotal > 0 && <span className="workspace-coach-context-count">{counts.ideas} notes | {counts.actions} actions | {counts.calendar} plans | {counts.outcomes} progress records</span>}
       {contextEnabled && snapshotTotal === 0 && <span className="workspace-coach-context-count">No Workspace records to include yet</span>}
     </div>

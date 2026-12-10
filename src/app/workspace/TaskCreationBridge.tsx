@@ -18,14 +18,12 @@ export default function TaskCreationBridge({ workspaceData }: { workspaceData: U
 function ScopedCreationBridge({ ownerId, workspaceData }: { ownerId: string; workspaceData: UnifiedWorkspaceData }) {
   const [notice, setNotice] = useState("");
   const [pendingCloudTaskId, setPendingCloudTaskId] = useState<string | null>(null);
-  useEffect(() => {
-    if (!pendingCloudTaskId) return;
-    const snapshot = workspaceData;
-    if (snapshot.mode !== "cloud" || snapshot.ownerId !== ownerId || snapshot.collections.tasks.status !== "ready"
-      || snapshot.collections.tasks.ownerId !== ownerId || !snapshot.collections.tasks.records.some(task => task.id === pendingCloudTaskId)) return;
-    setPendingCloudTaskId(null);
-    setNotice("Your cloud task is available in this account. Review it in Proactive Insights if you want to connect a check-in.");
-  }, [ownerId, pendingCloudTaskId, workspaceData]);
+  const cloudTaskConfirmed = pendingCloudTaskId !== null && workspaceData.mode === "cloud" && workspaceData.ownerId === ownerId
+    && workspaceData.collections.tasks.status === "ready" && workspaceData.collections.tasks.ownerId === ownerId
+    && workspaceData.collections.tasks.records.some(task => task.id === pendingCloudTaskId);
+  const visibleNotice = cloudTaskConfirmed
+    ? "Your cloud task is available in this account. Review it in Proactive Insights if you want to connect a check-in."
+    : notice;
   useEffect(() => {
     let active = true;
     const controller = createProactiveController({ getItem: key => window.localStorage.getItem(key), setItem: (key, value) => window.localStorage.setItem(key, value) },
@@ -52,5 +50,5 @@ function ScopedCreationBridge({ ownerId, workspaceData }: { ownerId: string; wor
     window.addEventListener(TASK_CREATED_EVENT, onCreated);
     return () => { active = false; controller.setAccount({ status: "unavailable" }); window.removeEventListener(TASK_CREATED_EVENT, onCreated); };
   }, [ownerId]);
-  return notice ? <p className="planner-sync-notice" role="status">{notice} <Link href="/workspace">Open My Workspace</Link></p> : null;
+  return visibleNotice ? <p className="planner-sync-notice" role="status">{visibleNotice} <Link href="/workspace">Open My Workspace</Link></p> : null;
 }

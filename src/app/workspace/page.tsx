@@ -99,6 +99,7 @@ export default function WorkspacePage() {
           : documentSummaryResult?.status === "error" && documentSummaryResult.ownerId === ownerId
             ? documentSummaryResult
             : { status: "loading" };
+  const visibleDocumentSummaryError = visibleDocumentSummary.status === "error" ? visibleDocumentSummary.message : undefined;
   const ready = records !== null && account.status !== "loading" && recordsOwnerId === ownerId;
   const [tab, setTab] = useState<WorkspaceTab>("Overview");
   const [ideaFilter, setIdeaFilter] = useState<IdeaFilter>("All");
@@ -121,7 +122,7 @@ export default function WorkspacePage() {
   const [followUpError, setFollowUpError] = useState("");
   const [followUpNotice, setFollowUpNotice] = useState("");
 
-  const localRecords = records ?? { ideas: { data: emptyIdeas, incomplete: true }, planner: { data: emptyPlanner, incomplete: true } };
+  const localRecords = useMemo(() => records ?? { ideas: { data: emptyIdeas, incomplete: true }, planner: { data: emptyPlanner, incomplete: true } }, [records]);
   const unifiedData = useMemo(() => composeUnifiedWorkspaceData({
     ownerId,
     cloudEnabled: cloudTaskMode,
@@ -138,18 +139,17 @@ export default function WorkspacePage() {
       ownerId: documentSummaryResult?.status === "ready" || documentSummaryResult?.status === "error" ? documentSummaryResult.ownerId : null,
       records: documentSummaryResult?.status === "ready" ? documentSummaryResult.documents : [],
       loading: visibleDocumentSummary.status === "loading",
-      error: visibleDocumentSummary.status === "error" ? visibleDocumentSummary.message : undefined,
+      error: visibleDocumentSummaryError,
     },
     conversations: {
-      ownerId: conversationsOwnerId,
-      records: conversations,
+      ownerId: conversationsOwnerId === ownerId ? conversationsOwnerId : null,
+      records: conversationsOwnerId === ownerId ? conversations : [],
       loading: conversationStatus === "idle" || conversationStatus === "loading",
       error: conversationStatus === "error" ? conversationError : undefined,
     },
-  }), [cloudCalendar.error, cloudCalendar.events, cloudCalendar.loading, cloudCalendar.ownerId, cloudTaskMode, cloudTasks.error, cloudTasks.loading, cloudTasks.ownerId, cloudTasks.tasks, conversationError, conversationStatus, conversations, conversationsOwnerId, documentSummaryResult, localRecords, notesLoadError, ownerId, ready, records, recordsOwnerId, visibleDocumentSummary.status]);
+  }), [cloudCalendar.error, cloudCalendar.events, cloudCalendar.loading, cloudCalendar.ownerId, cloudTaskMode, cloudTasks.error, cloudTasks.loading, cloudTasks.ownerId, cloudTasks.tasks, conversationError, conversationStatus, conversations, conversationsOwnerId, documentSummaryResult, localRecords, notesLoadError, ownerId, ready, records, recordsOwnerId, visibleDocumentSummaryError, visibleDocumentSummary.status]);
   const ideas = ready ? unifiedData.records.ideas.data : emptyIdeas;
   const planner = unifiedData.records.planner.data;
-  const calendarEvents = unifiedData.collections.calendarEvents.records.concat(unifiedData.collections.taskDeadlineProjections.records);
   const activeRecords = records ? { ...unifiedData.records, ideas: { ...unifiedData.records.ideas, incomplete: records.ideas.incomplete || unifiedData.records.ideas.incomplete } } : null;
 
   useEffect(() => {
@@ -222,14 +222,7 @@ export default function WorkspacePage() {
   }, [account.status, ownerId]);
 
   useEffect(() => {
-    if (tab !== "Conversations") return;
-    if (!ownerId) {
-      setConversations([]);
-      setConversationsOwnerId(null);
-      setConversationStatus("sign_in");
-      setConversationError("Sign in to view your account conversations.");
-      return;
-    }
+    if (tab !== "Conversations" || !ownerId) return;
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       setConversationStatus("loading");
@@ -577,7 +570,7 @@ export default function WorkspacePage() {
           {tab === "Conversations" && <section className="workspace-list-view conversation-history-view"><div className="list-view-heading"><div><span className="panel-kicker">AI PILOT HISTORY</span><h2>All Conversations</h2><p>Return to a question, compare perspectives from the AI Team, and continue thinking at your own pace.</p></div><Link className="workspace-add-button" href="/partners"><MessageSquare size={14} /> Start a conversation</Link></div>
             <div className="conversation-controls"><div className="conversation-role-filters" role="group" aria-label="Filter conversations by AI Team role"><button type="button" className={conversationRoleFilter === "all" ? "selected" : ""} onClick={() => setConversationRoleFilter("all")}>All Conversations</button>{conversationRoles.map(role => <button type="button" key={role.id} className={conversationRoleFilter === role.id ? "selected" : ""} onClick={() => setConversationRoleFilter(role.id)}>{role.label}</button>)}</div><label className="workspace-search"><Search size={14} /><span className="sr-only">Search conversation titles and messages</span><input value={conversationSearch} onChange={event => setConversationSearch(event.target.value)} placeholder="Search conversations" /></label></div>
             {conversationStatus === "loading" && <div className="workspace-loading"><span className="workspace-loading-dot" /> Loading conversations…</div>}
-            {conversationStatus === "sign_in" && <div className="workspace-empty-state list-empty"><span><MessageSquare size={19} /></span><h3>Sign in to view your conversations.</h3><p>{conversationError}</p><Link href="/login?next=%2Fworkspace">Sign in <ArrowRight size={13} /></Link></div>}
+            {conversationStatus === "sign_in" && <div className="workspace-empty-state list-empty"><span><MessageSquare size={19} /></span><h3>Sign in to view your conversations.</h3><p>Sign in to view your account conversations.</p><Link href="/login?next=%2Fworkspace">Sign in <ArrowRight size={13} /></Link></div>}
             {conversationStatus === "unavailable" && <div className="workspace-empty-state list-empty"><span><BookOpen size={19} /></span><h3>Conversation storage needs setup.</h3><p>{conversationError} Run <code>supabase/migrations/0002_ai_pilot_conversations.sql</code> after migration 0001.</p></div>}
             {conversationStatus === "error" && <p className="workspace-error" role="alert">{conversationError}</p>}
             {conversationStatus === "ready" && conversations.length === 0 && <div className="workspace-empty-state list-empty"><span><MessageSquare size={19} /></span><h3>{conversationSearch.trim() || conversationRoleFilter !== "all" ? "No matching conversations." : "Your conversations will appear here."}</h3><p>{conversationSearch.trim() || conversationRoleFilter !== "all" ? "Try another search or AI Team role filter." : "Start with an idea, explore it with the AI Team, and return whenever you want to think further."}</p>{!conversationSearch.trim() && conversationRoleFilter === "all" && <Link href="/partners">Explore the AI Team <ArrowRight size={13} /></Link>}</div>}

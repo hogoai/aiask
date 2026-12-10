@@ -17,14 +17,12 @@ export function useProactiveController(ownerId: string, workspaceData: UnifiedWo
   const pending = useRef(false);
   const refreshing = useRef(false);
   const epoch = useRef(0);
-  const workspaceDataRef = useRef(workspaceData);
-  workspaceDataRef.current = workspaceData;
 
   const refresh = useCallback(async () => {
     if (!lifetime.current || pending.current || refreshing.current) return;
     const requestEpoch = epoch.current;
     const before = controller.snapshot();
-    if (before.status !== "ready") { setView(before); return; }
+    if (before.status !== "ready") return;
     refreshing.current = true;
     try {
       const result = await controller.refresh(before.token);
@@ -37,10 +35,7 @@ export function useProactiveController(ownerId: string, workspaceData: UnifiedWo
     epoch.current++;
     pending.current = false;
     refreshing.current = false;
-    controller.setWorkspaceData(workspaceDataRef.current);
     controller.setAccount({ status: "ready", userId: ownerId });
-    setView(controller.snapshot());
-    void refresh();
     const onStorage = (event: StorageEvent) => {
       if (event.key === null || event.key === PLANNER_KEY || event.key === workflowStorageKey(ownerId)) void refresh();
     };
@@ -52,7 +47,6 @@ export function useProactiveController(ownerId: string, workspaceData: UnifiedWo
     const timer = window.setInterval(onVisible, 60_000);
     return () => {
       lifetime.current = false;
-      epoch.current++;
       controller.setWorkspaceData(null);
       controller.setAccount({ status: "unavailable" });
       window.removeEventListener("storage", onStorage);
