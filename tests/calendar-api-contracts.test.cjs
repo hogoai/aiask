@@ -63,7 +63,16 @@ test("Calendar migration requires explicit confirmation and preserves local sour
   has(migrationUi, "Task deadline projections are excluded");
   has(migrationUi, "Original browser records are retained");
   has(migrationUi, 'onClick={() => void importEvents()}');
-  has(page, '<CalendarMigration key={workflowOwnerId}');
+  has(page, '<CalendarMigration key={`calendar-migration-${workflowOwnerId}`}');
+  has(page, '<PlannerAIChat key={`calendar-ai-chat-${workflowOwnerId ?? "local"}`}');
+});
+
+test("Calendar and To-do workflow components use distinct account-scoped React keys", () => {
+  has(page, '<CalendarMigration key={`calendar-migration-${workflowOwnerId}`}');
+  has(page, '<PlannerAIChat key={`calendar-ai-chat-${workflowOwnerId ?? "local"}`}');
+  has(page, '<TaskMigration key={`task-migration-${workflowOwnerId}`}');
+  has(page, '<PlannerAIChat key={`todo-ai-chat-${workflowOwnerId ?? "local"}`}');
+  has(page, "const fingerprint = JSON.stringify([workflowOwnerId, write])");
 });
 
 test("Calendar projection deduplication and Workspace cloud views remain connected", () => {
