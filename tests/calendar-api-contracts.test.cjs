@@ -15,6 +15,7 @@ const client = read("src/lib/calendar/client.ts");
 const migrationUi = read("src/app/CalendarMigration.tsx");
 const page = read("src/app/page.tsx");
 const workspace = read("src/app/workspace/page.tsx");
+const unifiedWorkspace = read("src/lib/workspace/unified-data.ts");
 const workflow = read(".github/workflows/database-migrations.yml");
 const migrationTestPath = "supabase/tests/calendar-cloud-persistence.test.sql";
 const has = (source, fragment) => assert.equal(source.includes(fragment), true, "Expected source fragment: " + fragment);
@@ -77,13 +78,15 @@ test("Calendar and To-do workflow components use distinct account-scoped React k
 
 test("Calendar projection deduplication and Workspace cloud views remain connected", () => {
   has(page, 'origin === "task-deadline"');
-  has(page, "cloud-task-deadline:");
-  has(page, "calendarSourceEvents.some(event => event.todoId === todo.id && event.scheduledDate === todo.dueDate)");
+  has(unifiedWorkspace, 'id: "cloud-task-deadline:" + task.id');
+  has(unifiedWorkspace, "!actualEvents.some(event => event.todoId === task.id && event.scheduledDate === task.dueDate)");
   has(page, "calendarCloud.update(calendarEvent.id, calendarEvent.version, { priority })");
   has(page, "calendarCloud.remove(event.id, event.version)");
   has(workspace, "useCloudCalendarEvents(ownerId");
-  has(workspace, "cloudCalendar.ownerId !== ownerId");
-  has(workspace, "return [...actual, ...projections]");
+  has(workspace, "calendarEvents: { ownerId: cloudCalendar.ownerId");
+  has(unifiedWorkspace, "remote.ownerId !== ownerId");
+  has(workspace, "unifiedData.collections.calendarEvents.records.concat(unifiedData.collections.taskDeadlineProjections.records)");
+  has(unifiedWorkspace, "events: [...actualEvents, ...taskDeadlineProjections]");
 });
 
 test("Calendar migration database tests are included in isolated PostgreSQL CI", () => {
