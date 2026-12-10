@@ -466,9 +466,9 @@ function HomeContent() {
     return localIdeaSnapshot === MISSING_LOCAL_IDEA_SNAPSHOT ? null : localIdeaSnapshot;
   } }), [localIdeaSnapshot]);
   const localIdeaMode = workflowAccount.status === "ready" && !workflowOwnerId;
-  const ideas = workflowAccount.status !== "ready" ? [] : workflowOwnerId
+  const ideas = useMemo(() => workflowAccount.status !== "ready" ? [] : workflowOwnerId
     ? ideasOwnerId === workflowOwnerId ? storedIdeas : []
-    : localIdeas.records;
+    : localIdeas.records, [workflowAccount.status, workflowOwnerId, ideasOwnerId, storedIdeas, localIdeas.records]);
   const ideasIncomplete = localIdeaMode && (!localIdeas.storageAvailable || localIdeas.invalidCount > 0);
   const notesReadFailed = workflowAccount.status === "unavailable"
     || workflowAccount.status === "ready" && Boolean(workflowOwnerId) && notesFailedOwnerId === workflowOwnerId;
