@@ -17,6 +17,7 @@ const { isWorkflowState } = require("../src/lib/proactive/validation.ts");
 const { workflowCoachContext } = require("../src/lib/proactive/coach.ts");
 const { localFollowUpInstant, formatWorkflowTime } = require("../src/lib/proactive/time.ts");
 const { readWorkspaceRecords } = require("../src/lib/workspace/browser-records.ts");
+const { cloudTaskToPlanner, composeUnifiedWorkspaceData } = require("../src/lib/workspace/unified-data.ts");
 const { buildDailyCheckIn, decodeDailyState, recordedDailyAnswers } = require("../src/lib/workspace/daily-check-in.ts");
 const { default: ProactiveInsights, TaskCaseCard } = require("../src/app/workspace/ProactiveInsights.tsx");
 const { default: DailyBriefing, LegacyCheckInReplies } = require("../src/app/workspace/DailyBriefing.tsx");
@@ -84,6 +85,41 @@ test("no legacy task or Idea Box reads occur before explicit source review", asy
   assert.equal(reviews.length, 1);
   assert.ok(!storage.reads.includes("aiask-idea-box"));
   assert.equal(controller.snapshot().state.taskSources, undefined);
+});
+
+test("cloud task follow-up requires explicit review and detects changes from the authenticated Workspace snapshot", async () => {
+  const cloudTask = {
+    id: "cloud-proactive-task", workspaceId: "workspace-a", title: "Cloud task before review", description: "",
+    status: "open", priority: "onTrack", dueDate: "2026-11-20", remindAt: null, remindedAt: null,
+    reminderPending: null, completedAt: null, ideaId: null, sourceDocumentId: null, originConversationId: null,
+    createdAt: "2026-11-18T08:00:00.000Z", updatedAt: "2026-11-18T08:00:00.000Z", version: 1,
+  };
+  const legacyCopy = cloudTaskToPlanner(cloudTask, owner);
+  const { controller, storage } = setup(memoryStorage([legacyCopy]));
+  const snapshotFor = taskRecord => composeUnifiedWorkspaceData({
+    ownerId: owner,
+    cloudEnabled: true,
+    localRecords: readWorkspaceRecords(storage),
+    tasks: { ownerId: owner, records: [taskRecord], loading: false },
+    calendarEvents: { ownerId: owner, records: [], loading: false },
+    ideas: { ownerId: owner, records: [], loading: false },
+  });
+  controller.setWorkspaceData(snapshotFor(cloudTask));
+  const view = controller.snapshot();
+  const review = controller.reviewCloudTasks(view.token).find(entry => entry.record.id === cloudTask.id);
+  assert.equal(review.sourceOrigin, "authenticated_cloud");
+  await assert.rejects(controller.connectTask(view.token, review, false), /source_ownership_confirmation_required/);
+  assert.equal(JSON.parse(storage.values.get("aiask-planner")).todos[0].title, cloudTask.title);
+  assert.equal((await controller.connectTask(view.token, review, true)).status, "ready");
+
+  controller.setWorkspaceData(snapshotFor({ ...cloudTask, title: "Cloud task changed", version: 2, updatedAt: "2026-11-18T08:30:00.000Z" }));
+  await controller.refresh(view.token);
+  assert.equal(controller.snapshot().sourceViews.find(source => source.sourceId === cloudTask.id).status, "changed");
+
+  controller.setAccount({ status: "ready", userId: "phase2-user-b" });
+  const accountB = controller.snapshot();
+  controller.setWorkspaceData(snapshotFor(cloudTask));
+  assert.deepEqual(controller.reviewCloudTasks(accountB.token), []);
 });
 
 test("Calendar connection is explicit and follow-up only observes the chosen event", async () => {

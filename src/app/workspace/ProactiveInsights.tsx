@@ -10,11 +10,13 @@ import { workflowSuggestion } from "../../lib/proactive/interfaces";
 import { workflowRoleNames, type WorkflowCoachRequest, type WorkflowConversationLink } from "../../lib/proactive/coach";
 import { formatWorkflowTime, localFollowUpInstant } from "../../lib/proactive/time";
 import { isTimeZone } from "../../lib/proactive/rules";
+import type { UnifiedWorkspaceData } from "../../lib/workspace/unified-data";
 import { useProactiveController } from "./useProactiveController";
 import "./proactive-insights.css";
 
 type Props = {
   account: WorkflowAccountScope;
+  workspaceData: UnifiedWorkspaceData;
   onDiscuss: (request: WorkflowCoachRequest) => void;
   conversationLink: WorkflowConversationLink | null;
 };
@@ -66,8 +68,8 @@ export default function ProactiveInsights(props: Props) {
   return <ScopedInsights key={account.userId} {...props} ownerId={account.userId} />;
 }
 
-function ScopedInsights({ ownerId, onDiscuss, conversationLink }: Props & { ownerId: string }) {
-  const { controller, view, busy, notice, setNotice, run, refresh } = useProactiveController(ownerId);
+function ScopedInsights({ ownerId, onDiscuss, conversationLink, workspaceData }: Props & { ownerId: string }) {
+  const { controller, view, busy, notice, setNotice, run, refresh } = useProactiveController(ownerId, workspaceData);
   const [reviewOpen, setReviewOpen] = useState(false);
   const [acknowledged, setAcknowledged] = useState(false);
   const [reviews, setReviews] = useState<TaskReview[] | null>(null);
@@ -101,7 +103,7 @@ function ScopedInsights({ ownerId, onDiscuss, conversationLink }: Props & { owne
   function loadReviews() {
     if (view?.status !== "ready") return;
     setOwnershipConfirmed(false);
-    try { setReviews(controller.reviewTasks(view.token, acknowledged)); setNotice(""); }
+    try { setReviews([...controller.reviewCloudTasks(view.token), ...controller.reviewTasks(view.token, acknowledged)]); setNotice(""); }
     catch { setNotice("Browser tasks could not be read. No data was imported or changed."); }
   }
   function discuss(item: ProactiveCase) {

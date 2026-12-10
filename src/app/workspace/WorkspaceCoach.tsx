@@ -9,26 +9,14 @@ import { formatPartnerResponse } from "../../lib/ai/conversations";
 import { PARTNER_ROLE_ID, type AIASKContext, type PartnerResponse } from "../../lib/ai/contracts";
 import type { AIConversation } from "../../lib/ai/conversations";
 import { workflowCoachContext, workflowRoleNames, type WorkflowCoachRequest } from "../../lib/proactive/coach";
-import type { NoteType } from "../../lib/workspace/browser-records";
+import type { IdeaRecord, PlannerData } from "../../lib/workspace/browser-records";
+import { buildUnifiedWorkspaceAIContext } from "../../lib/workspace/unified-data";
 
-type CoachIdea = {
-  id: string;
-  text: string;
-  createdAt: string;
-  updatedAt?: string;
-  status?: "Saved" | "In progress" | "Done";
-  nextStep?: string;
-  progressUpdatedAt?: string;
-  type?: NoteType;
-};
-type CoachTodo = { id: string; title: string; dueDate: string; status: "Open" | "Done"; completedAt?: string };
-type CoachEvent = { id: string; title: string; scheduledDate: string; scheduledTime: string | null };
-type CoachPlanner = { todos: CoachTodo[]; events: CoachEvent[] };
 type CoachMessage = { id: string; role: "user" | "assistant"; content: string; status?: "pending" | "completed" | "failed"; result?: PartnerResponse };
 type CoachRetry = { question: string; localMessageId: string; body: Record<string, unknown>; retryMessageId?: string; conversationId?: string };
 type CoachError = { message: string; needsSignIn: boolean; retryable: boolean };
 type WorkspaceCoachProps = {
-  ideas: CoachIdea[]; planner: CoachPlanner; onShowHistory: () => void;
+  ideas: IdeaRecord[]; planner: PlannerData; onShowHistory: () => void;
   workflowRequest?: WorkflowCoachRequest; expectedUserId?: string;
   onClearWorkflow?: () => void; onConversationLinked?: (caseId: string, conversationId: string) => void;
 };
@@ -40,55 +28,6 @@ const coachPrompts = [
   "What progress pattern do you notice?",
 ];
 const workflowPrompts = ["What might be blocking this task?", "Help me list the questions to clarify this blocker.", "What is one useful next step?"];
-
-function localDateKey(date: Date) {
-  return date.getFullYear() + "-" + String(date.getMonth() + 1).padStart(2, "0") + "-" + String(date.getDate()).padStart(2, "0");
-}
-
-function shortCoachText(value: string, maxLength = 320) {
-  const normalized = value.replace(/\s+/g, " ").trim();
-  return normalized.length > maxLength ? normalized.slice(0, maxLength - 3).trimEnd() + "..." : normalized;
-}
-
-function ideaStatus(idea: CoachIdea) {
-  return idea.status ?? "Saved";
-}
-
-function makeWorkspaceCoachContext(ideas: CoachIdea[], planner: CoachPlanner): AIASKContext {
-  const recentIdeas = [...ideas]
-    .sort((a, b) => (b.progressUpdatedAt ?? b.updatedAt ?? b.createdAt).localeCompare(a.progressUpdatedAt ?? a.updatedAt ?? a.createdAt))
-    .slice(0, 5);
-  const outcomes = ideas
-    .filter(idea => ideaStatus(idea) === "Done" || Boolean(idea.progressUpdatedAt))
-    .sort((a, b) => (b.progressUpdatedAt ?? b.updatedAt ?? b.createdAt).localeCompare(a.progressUpdatedAt ?? a.updatedAt ?? a.createdAt))
-    .slice(0, 3);
-  const openTasks = planner.todos
-    .filter(todo => todo.status !== "Done")
-    .sort((a, b) => (a.dueDate || "9999").localeCompare(b.dueDate || "9999"))
-    .slice(0, 5);
-  const completedTasks = planner.todos
-    .filter(todo => todo.status === "Done")
-    .sort((a, b) => (b.completedAt ?? b.dueDate ?? "").localeCompare(a.completedAt ?? a.dueDate ?? ""))
-    .slice(0, 3);
-  const today = localDateKey(new Date());
-  const endDate = new Date();
-  endDate.setDate(endDate.getDate() + 14);
-  const endKey = localDateKey(endDate);
-  const upcomingEvents = planner.events
-    .filter(event => event.scheduledDate >= today && event.scheduledDate <= endKey)
-    .sort((a, b) => a.scheduledDate.localeCompare(b.scheduledDate) || (a.scheduledTime ?? "").localeCompare(b.scheduledTime ?? ""))
-    .slice(0, 5);
-
-  return {
-    relevantNotes: recentIdeas.map(idea => `${idea.type ?? "Idea"}: ` + shortCoachText(idea.text) + " | Status: " + ideaStatus(idea) + (idea.nextStep ? " | Next step: " + shortCoachText(idea.nextStep) : "")),
-    relevantDecisions: outcomes.map(idea => "Progress record: " + shortCoachText(idea.text) + " | Status: " + ideaStatus(idea) + (idea.nextStep ? " | Note: " + shortCoachText(idea.nextStep) : "")),
-    relevantTasks: [
-      ...openTasks.map(todo => "Open action: " + shortCoachText(todo.title) + (todo.dueDate ? " | Due: " + todo.dueDate : "")),
-      ...completedTasks.map(todo => "Completed action: " + shortCoachText(todo.title) + (todo.completedAt ? " | Completed: " + todo.completedAt.slice(0, 10) : "")),
-    ],
-    relevantCalendarItems: upcomingEvents.map(event => "Calendar plan: " + shortCoachText(event.title) + " | Date: " + event.scheduledDate + (event.scheduledTime ? " | Time: " + event.scheduledTime : "")),
-  };
-}
 
 export default function WorkspaceCoach({ ideas, planner, onShowHistory, workflowRequest, expectedUserId, onClearWorkflow, onConversationLinked }: WorkspaceCoachProps) {
   const locale = useLocale();
@@ -105,7 +44,7 @@ export default function WorkspaceCoach({ ideas, planner, onShowHistory, workflow
   const [retry, setRetry] = useState<CoachRetry | null>(null);
   const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved" | "failed">("idle");
   const role = workflowRequest?.handoff.partnerRole ?? PARTNER_ROLE_ID.actionPartner;
-  const snapshot = useMemo(() => workflowRequest ? workflowCoachContext(workflowRequest.handoff) : makeWorkspaceCoachContext(ideas, planner), [ideas, planner, workflowRequest]);
+  const snapshot = useMemo(() => workflowRequest ? workflowCoachContext(workflowRequest.handoff) : buildUnifiedWorkspaceAIContext(ideas, planner, new Date()), [ideas, planner, workflowRequest]);
 
   useEffect(() => {
     const controller = new AbortController();

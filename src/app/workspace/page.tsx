@@ -19,11 +19,11 @@ import { useWorkspaceAccount } from "./useWorkspaceAccount";
 import type { WorkflowCoachRequest, WorkflowConversationLink } from "../../lib/proactive/coach";
 import { emptyIdeas, emptyPlanner, IDEA_KEY, localDateKey, PLANNER_KEY, readWorkspaceRecords, toggleStoredTodo, type IdeaRecord, type IdeaStatus, type PlannerTodo, type WorkspaceRecords } from "../../lib/workspace/browser-records";
 import { loadCloudIdeas } from "../../lib/workspace/notes-client";
+import { composeUnifiedWorkspaceData } from "../../lib/workspace/unified-data";
 import { listPrivateDocumentSummaries, type DocumentSummary } from "../../lib/documents/client";
 import { isSupabaseConfigured } from "../../lib/supabase/config";
 import { TaskClientError, useCloudTasks } from "../../lib/tasks/client";
-import { calendarEventForPlanner, useCloudCalendarEvents } from "../../lib/calendar/client";
-import type { PlannerEvent } from "../../lib/workspace/browser-records";
+import { useCloudCalendarEvents } from "../../lib/calendar/client";
 
 type WorkspaceTab = "Overview" | "Ideas" | "Actions" | "Outcomes" | "Conversations";
 type IdeaFilter = "All" | IdeaStatus;
@@ -100,36 +100,6 @@ export default function WorkspacePage() {
             ? documentSummaryResult
             : { status: "loading" };
   const ready = records !== null && account.status !== "loading" && recordsOwnerId === ownerId;
-  const ideas = ready ? records?.ideas.data ?? emptyIdeas : emptyIdeas;
-  const localPlanner = records?.planner.data ?? emptyPlanner;
-  const calendarEvents = useMemo<PlannerEvent[]>(() => {
-    if (!cloudTaskMode) return localPlanner.events;
-    if (!ownerId || cloudCalendar.ownerId !== ownerId || cloudCalendar.loading || cloudCalendar.error) return [];
-    const tasks = cloudTasks.ownerId === ownerId ? cloudTasks.tasks : [];
-    const actual = cloudCalendar.events.map(record => ({
-      ...calendarEventForPlanner(record),
-      completed: record.taskId ? tasks.find(task => task.id === record.taskId)?.status === "done" : false,
-    }));
-    const projections = tasks.filter(task => task.dueDate
-      && !actual.some(event => event.todoId === task.id && event.scheduledDate === task.dueDate)).map(task => ({
-      id: "workspace-cloud-deadline:" + task.id,
-      ownerId, todoId: task.id, title: task.title, description: task.title,
-      scheduledDate: task.dueDate!, scheduledTime: null, ideaId: task.ideaId,
-      priority: task.priority, createdAt: task.createdAt, origin: "task-deadline" as const,
-    }));
-    return [...actual, ...projections];
-  }, [cloudCalendar.error, cloudCalendar.events, cloudCalendar.loading, cloudCalendar.ownerId, cloudTaskMode, cloudTasks.ownerId, cloudTasks.tasks, localPlanner.events, ownerId]);
-  const planner = useMemo(() => {
-    if (!cloudTaskMode) return localPlanner;
-    const todos = !ownerId || cloudTasks.ownerId !== ownerId ? [] : cloudTasks.tasks.map(task => ({
-      ownerId, id: task.id, ideaId: task.ideaId, eventId: null, title: task.title, description: task.description,
-      dueDate: task.dueDate ?? "", status: task.status === "done" ? "Done" as const : "Open" as const,
-      priority: task.priority, createdAt: task.createdAt, updatedAt: task.updatedAt, completedAt: task.completedAt ?? undefined,
-      sourceDocumentId: task.sourceDocumentId ?? undefined,
-    }));
-    return { events: calendarEvents, todos };
-  }, [calendarEvents, cloudTaskMode, cloudTasks.ownerId, cloudTasks.tasks, localPlanner, ownerId]);
-  const activeRecords = useMemo(() => records ? { ...records, planner: { ...records.planner, data: planner } } : null, [planner, records]);
   const [tab, setTab] = useState<WorkspaceTab>("Overview");
   const [ideaFilter, setIdeaFilter] = useState<IdeaFilter>("All");
   const [search, setSearch] = useState("");
@@ -137,7 +107,11 @@ export default function WorkspacePage() {
   const [conversationSearch, setConversationSearch] = useState("");
   const [conversationRoleFilter, setConversationRoleFilter] = useState<"all" | PartnerRole>("all");
   const [conversations, setConversations] = useState<ConversationListItem[]>([]);
-  const [conversationStatus, setConversationStatus] = useState<"idle" | "loading" | "ready" | "sign_in" | "unavailable" | "error">("idle");
+  const [conversationsOwnerId, setConversationsOwnerId] = useState<string | null>(null);
+  const [storedConversationStatus, setConversationStatus] = useState<"idle" | "loading" | "ready" | "sign_in" | "unavailable" | "error">("idle");
+  const conversationStatus = account.status === "loading" ? "loading"
+    : !ownerId ? "sign_in"
+      : conversationsOwnerId === ownerId ? storedConversationStatus : "loading";
   const [conversationError, setConversationError] = useState("");
   const [selectedConversation, setSelectedConversation] = useState<AIConversation | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -146,6 +120,37 @@ export default function WorkspacePage() {
   const [followUpLoading, setFollowUpLoading] = useState(false);
   const [followUpError, setFollowUpError] = useState("");
   const [followUpNotice, setFollowUpNotice] = useState("");
+
+  const localRecords = records ?? { ideas: { data: emptyIdeas, incomplete: true }, planner: { data: emptyPlanner, incomplete: true } };
+  const unifiedData = useMemo(() => composeUnifiedWorkspaceData({
+    ownerId,
+    cloudEnabled: cloudTaskMode,
+    localRecords,
+    tasks: { ownerId: cloudTasks.ownerId, records: cloudTasks.tasks, loading: cloudTasks.loading, error: cloudTasks.error || undefined },
+    calendarEvents: { ownerId: cloudCalendar.ownerId, records: cloudCalendar.events, loading: cloudCalendar.loading, error: cloudCalendar.error || undefined },
+    ideas: {
+      ownerId: recordsOwnerId === ownerId ? recordsOwnerId ?? null : null,
+      records: ready ? records?.ideas.data ?? emptyIdeas : emptyIdeas,
+      loading: Boolean(ownerId && (!ready || recordsOwnerId !== ownerId) && !notesLoadError),
+      error: notesLoadError || undefined,
+    },
+    documents: {
+      ownerId: documentSummaryResult?.status === "ready" || documentSummaryResult?.status === "error" ? documentSummaryResult.ownerId : null,
+      records: documentSummaryResult?.status === "ready" ? documentSummaryResult.documents : [],
+      loading: visibleDocumentSummary.status === "loading",
+      error: visibleDocumentSummary.status === "error" ? visibleDocumentSummary.message : undefined,
+    },
+    conversations: {
+      ownerId: conversationsOwnerId,
+      records: conversations,
+      loading: conversationStatus === "idle" || conversationStatus === "loading",
+      error: conversationStatus === "error" ? conversationError : undefined,
+    },
+  }), [cloudCalendar.error, cloudCalendar.events, cloudCalendar.loading, cloudCalendar.ownerId, cloudTaskMode, cloudTasks.error, cloudTasks.loading, cloudTasks.ownerId, cloudTasks.tasks, conversationError, conversationStatus, conversations, conversationsOwnerId, documentSummaryResult, localRecords, notesLoadError, ownerId, ready, records, recordsOwnerId, visibleDocumentSummary.status]);
+  const ideas = ready ? unifiedData.records.ideas.data : emptyIdeas;
+  const planner = unifiedData.records.planner.data;
+  const calendarEvents = unifiedData.collections.calendarEvents.records.concat(unifiedData.collections.taskDeadlineProjections.records);
+  const activeRecords = records ? { ...unifiedData.records, ideas: { ...unifiedData.records.ideas, incomplete: records.ideas.incomplete || unifiedData.records.ideas.incomplete } } : null;
 
   useEffect(() => {
     let active = true;
@@ -218,6 +223,13 @@ export default function WorkspacePage() {
 
   useEffect(() => {
     if (tab !== "Conversations") return;
+    if (!ownerId) {
+      setConversations([]);
+      setConversationsOwnerId(null);
+      setConversationStatus("sign_in");
+      setConversationError("Sign in to view your account conversations.");
+      return;
+    }
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       setConversationStatus("loading");
@@ -228,8 +240,11 @@ export default function WorkspacePage() {
       try {
         const response = await fetch("/api/ai/conversations?" + params.toString(), { signal: controller.signal });
         const payload: unknown = await response.json();
+        if (controller.signal.aborted) return;
         if (!response.ok) {
           const errorPayload = payload && typeof payload === "object" && "error" in payload ? (payload as { error?: { code?: string; message?: string } }).error : undefined;
+          setConversations([]);
+          setConversationsOwnerId(ownerId);
           setConversationStatus(errorPayload?.code === "sign_in_required" ? "sign_in" : errorPayload?.code === "conversation_storage_unavailable" ? "unavailable" : "error");
           setConversationError(errorPayload?.message || "AI conversation history could not be loaded.");
           return;
@@ -238,10 +253,14 @@ export default function WorkspacePage() {
           ? (payload as { conversations?: ConversationListItem[] }).conversations
           : null;
         if (!Array.isArray(results)) throw new Error("The conversation list response was invalid.");
+        if (controller.signal.aborted) return;
         setConversations(results);
+        setConversationsOwnerId(ownerId);
         setConversationStatus("ready");
       } catch (loadError) {
         if (controller.signal.aborted) return;
+        setConversations([]);
+        setConversationsOwnerId(ownerId);
         setConversationStatus("error");
         setConversationError(loadError instanceof Error ? loadError.message : "AI conversation history could not be loaded.");
       }
@@ -250,7 +269,7 @@ export default function WorkspacePage() {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [tab, conversationRoleFilter, conversationSearch]);
+  }, [tab, conversationRoleFilter, conversationSearch, ownerId]);
 
   const openTasks = useMemo(() => planner.todos.filter(todo => todo.status !== "Done").sort((a, b) => (a.dueDate || "9999").localeCompare(b.dueDate || "9999")), [planner.todos]);
   const completedTasks = useMemo(() => planner.todos.filter(todo => todo.status === "Done"), [planner.todos]);
@@ -483,7 +502,7 @@ export default function WorkspacePage() {
             : <div className="document-summary-list">{visibleDocumentSummary.documents.slice(0, 3).map(item => <Link className="document-summary-item" key={item.id} href={`/?view=documents&documentId=${encodeURIComponent(item.id)}`}><span className="document-summary-icon"><FileText size={15} /></span><span><strong>{item.title}</strong><small>{item.classification} · {formatDate(item.created_at, { dateStyle: "medium" })}</small></span><ArrowRight size={14} /></Link>)}</div>
           : <p className="workspace-panel-empty" role={visibleDocumentSummary.status === "error" ? "alert" : "status"}>{visibleDocumentSummary.message}</p>}
       </section>
-      <ProactiveInsights account={account} onDiscuss={setCoachRequest} conversationLink={conversationLink} />
+      <ProactiveInsights account={account} workspaceData={unifiedData} onDiscuss={setCoachRequest} conversationLink={conversationLink} />
             <div className="workspace-overview-grid">
               <section className="workspace-panel motion-panel">
                 <div className="workspace-panel-heading">

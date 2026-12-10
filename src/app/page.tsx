@@ -25,10 +25,11 @@ import { createClient } from "../lib/supabase/client";
 import { getHomeView, homeViewUrl, type HomeView } from "../lib/home-navigation";
 import { PARTNER_ROLE_ID, validateAIASKOutput, type NotesChatAction, type PartnerResponse, type PartnerRole, type PlannerChange } from "../lib/ai/contracts";
 import { IDEA_KEY, inspectLocalIdeas, synchronizePlannerData, type IdeaRecord, type IdeaStatus, type NoteType } from "../lib/workspace/browser-records";
+import { composeUnifiedWorkspaceData } from "../lib/workspace/unified-data";
 import { deleteCloudIdea, createCloudIdea, loadCloudIdeas, updateCloudIdea } from "../lib/workspace/notes-client";
 import { readWorkMemory, validateExtractedWorkMemory, workMemoryDuplicateKey, workMemoryKeyForAccount, WORK_MEMORY_KEY, type WorkMemoryItem, type WorkMemoryStatus } from "../lib/workspace/work-memory";
 import { TaskClientError, useCloudTasks, type ClientTask, type ClientTaskChanges, type ClientTaskWrite } from "../lib/tasks/client";
-import { CalendarClientError, calendarEventForPlanner, useCloudCalendarEvents } from "../lib/calendar/client";
+import { CalendarClientError, useCloudCalendarEvents } from "../lib/calendar/client";
 import type { CalendarEventChanges, CalendarEventWrite } from "../lib/calendar/contracts";
 
 type IdeaInboxFilter = "All" | "Inbox" | "In progress" | "Done";
@@ -729,49 +730,24 @@ function HomeContent() {
     }
     setTodoDraftScopeKey(plannerScopeKey);
   }
-  const visibleTodos = useMemo(() => {
-    if (!cloudTaskMode) return plannerData.todos;
-    if (!workflowOwnerId || workflowAccount.status !== "ready" || taskCloud.ownerId !== workflowOwnerId) return [];
-    return taskCloud.tasks.map(task => plannerTodoFromCloud(task, workflowOwnerId));
-  }, [cloudTaskMode, plannerData.todos, taskCloud.ownerId, taskCloud.tasks, workflowAccount.status, workflowOwnerId]);
-  const calendarSourceEvents = useMemo<PlannerEvent[]>(() => {
-    if (!cloudTaskMode) return plannerData.events;
-    if (!workflowOwnerId || workflowAccount.status !== "ready"
-      || calendarCloud.ownerId !== workflowOwnerId || calendarCloud.loading || calendarCloud.error) return [];
-    return calendarCloud.events.map(record => {
-      const event = calendarEventForPlanner(record) as PlannerEvent;
-      const linkedTask = record.taskId ? visibleTodos.find(todo => todo.id === record.taskId) : undefined;
-      return {
-        ...event,
-        completed: linkedTask?.status === "Done",
-      };
-    });
-  }, [calendarCloud.error, calendarCloud.events, calendarCloud.loading, calendarCloud.ownerId, cloudTaskMode, plannerData.events, visibleTodos, workflowAccount.status, workflowOwnerId]);
-  const cloudDeadlineEvents = useMemo<PlannerEvent[]>(() => {
-    if (!cloudTaskMode || !workflowOwnerId || calendarCloud.ownerId !== workflowOwnerId
-      || calendarCloud.loading || calendarCloud.error) return [];
-    return visibleTodos.filter(todo => todo.dueDate
-      && !calendarSourceEvents.some(event => event.todoId === todo.id && event.scheduledDate === todo.dueDate)).map(todo => ({
-      ownerId: todo.ownerId,
-      id: "cloud-task-deadline:" + todo.id,
-      todoId: todo.id,
-      cloudTaskId: todo.id,
-      ideaId: todo.ideaId,
-      title: todo.title,
-      scheduledDate: todo.dueDate,
-      scheduledTime: null,
-      description: todo.title,
-      priority: getTaskPriority(todo.priority),
-      createdAt: todo.createdAt ?? "",
-      origin: "task-deadline",
-    }));
-  }, [calendarCloud.error, calendarCloud.loading, calendarCloud.ownerId, calendarSourceEvents, cloudTaskMode, visibleTodos, workflowOwnerId]);
-  const calendarEvents = useMemo(() => [
-    ...calendarSourceEvents.map(event => event.cloudTaskId
-      ? { ...event, completed: visibleTodos.find(todo => todo.id === event.cloudTaskId)?.status === "Done" }
-      : event),
-    ...cloudDeadlineEvents,
-  ], [calendarSourceEvents, cloudDeadlineEvents, visibleTodos]);
+  const unifiedData = useMemo(() => composeUnifiedWorkspaceData({
+    ownerId: workflowOwnerId,
+    cloudEnabled: cloudTaskMode,
+    localRecords: {
+      ideas: { data: localIdeas.records, incomplete: !localIdeas.storageAvailable || localIdeas.invalidCount > 0 },
+      planner: { data: plannerData, incomplete: Boolean(parsedPlannerSnapshot.error) },
+    },
+    tasks: { ownerId: taskCloud.ownerId, records: taskCloud.tasks, loading: taskCloud.loading, error: taskCloud.error || undefined },
+    calendarEvents: { ownerId: calendarCloud.ownerId, records: calendarCloud.events, loading: calendarCloud.loading, error: calendarCloud.error || undefined },
+    ideas: {
+      ownerId: workflowOwnerId && ideasOwnerId === workflowOwnerId ? ideasOwnerId : null,
+      records: ideas,
+      loading: Boolean(workflowOwnerId && ideasOwnerId !== workflowOwnerId && notesFailedOwnerId !== workflowOwnerId),
+      error: workflowOwnerId && notesFailedOwnerId === workflowOwnerId ? "Cloud Notes & Ideas are unavailable." : undefined,
+    },
+  }), [calendarCloud.events, calendarCloud.error, calendarCloud.loading, calendarCloud.ownerId, cloudTaskMode, ideas, ideasOwnerId, localIdeas.invalidCount, localIdeas.records, localIdeas.storageAvailable, notesFailedOwnerId, parsedPlannerSnapshot.error, plannerData, taskCloud.error, taskCloud.loading, taskCloud.ownerId, taskCloud.tasks, workflowOwnerId]);
+  const visibleTodos = unifiedData.records.planner.data.todos;
+  const calendarEvents = unifiedData.records.planner.data.events;
   const monthStart = new Date(calendarCursor.getFullYear(), calendarCursor.getMonth(), 1);
   const calendarGridStart = new Date(monthStart.getFullYear(), monthStart.getMonth(), 1 - ((monthStart.getDay() + 6) % 7));
   const calendarDates = Array.from({ length: 42 }, (_, index) => {
@@ -1299,7 +1275,13 @@ function HomeContent() {
     try {
       const created = await taskCloud.create(requestId, write);
       pendingCloudCreateRef.current = null;
-      return plannerTodoFromCloud(created, workflowOwnerId);
+      const saved = plannerTodoFromCloud(created, workflowOwnerId);
+      window.dispatchEvent(new CustomEvent(TASK_CREATED_EVENT, { detail: {
+        record: saved,
+        createdAt: saved.createdAt ?? new Date().toISOString(),
+        sourceOrigin: "authenticated_cloud",
+      } }));
+      return saved;
     } catch (error) {
       setPlannerNotice(error instanceof Error ? error.message : "The task could not be saved. Its result has not been confirmed.");
       return null;
@@ -2091,7 +2073,7 @@ function HomeContent() {
 
     {!hydrated || (isSupabaseConfigured() && !authReady) ? <div className="wrap auth-gate-loading" role="status">Checking your sign-in…</div> : <>
     {view !== "documents" && <div className="wrap local-data-notice" role="status"><b>Data storage</b><span>{workflowAccount.status === "unavailable" ? "Sign in to access cloud Notes & Ideas, To-do, Calendar and your private documents. Existing browser To-dos and Calendar events remain local." : workflowOwnerId ? "Notes & Ideas, new To-dos and Calendar events save to your signed-in account. Existing browser To-dos and Calendar events stay separate until reviewed; browser notes stay separate until you confirm an import. Letters & Documents use your private Supabase library." : "This is demo mode. Notes & Ideas, To-do, and Calendar are stored only in this browser and are not synced to an account. Letters & Documents require sign-in."}</span></div>}
-    {(view === "calendar" || view === "todos") && <TaskCreationBridge />}
+    {(view === "calendar" || view === "todos") && <TaskCreationBridge workspaceData={unifiedData} />}
     {(view === "calendar" || view === "todos") && visibleStorageError && <div className="storage-error" role="alert">{visibleStorageError}</div>}
 
     {view === "documents" ? <DocumentLibrary key={`${workflowOwnerId ?? workflowAccount.status}:${searchParams.get("captureDocument") === "1" ? "capture" : "library"}`} openCapture={searchParams.get("captureDocument") === "1"} openDocumentId={searchParams.get("documentId") ?? undefined} ownerId={workflowOwnerId} authState={workflowAccount.status} onContinueCalendarDraft={draft => {

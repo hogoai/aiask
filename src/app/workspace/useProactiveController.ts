@@ -4,8 +4,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createProactiveController, type ProactiveSnapshot } from "../../lib/proactive/controller";
 import { PLANNER_KEY } from "../../lib/workspace/browser-records";
 import { WORKFLOW_UPDATED, workflowStorageKey, type WorkflowSessionToken, type WorkflowStorageResult } from "../../lib/proactive/storage";
+import type { UnifiedWorkspaceData } from "../../lib/workspace/unified-data";
 
-export function useProactiveController(ownerId: string) {
+export function useProactiveController(ownerId: string, workspaceData: UnifiedWorkspaceData) {
   const [controller] = useState(() => createProactiveController({
     getItem: key => window.localStorage.getItem(key), setItem: (key, value) => window.localStorage.setItem(key, value),
   }, { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC" }));
@@ -16,6 +17,8 @@ export function useProactiveController(ownerId: string) {
   const pending = useRef(false);
   const refreshing = useRef(false);
   const epoch = useRef(0);
+  const workspaceDataRef = useRef(workspaceData);
+  workspaceDataRef.current = workspaceData;
 
   const refresh = useCallback(async () => {
     if (!lifetime.current || pending.current || refreshing.current) return;
@@ -34,6 +37,7 @@ export function useProactiveController(ownerId: string) {
     epoch.current++;
     pending.current = false;
     refreshing.current = false;
+    controller.setWorkspaceData(workspaceDataRef.current);
     controller.setAccount({ status: "ready", userId: ownerId });
     setView(controller.snapshot());
     void refresh();
@@ -49,6 +53,7 @@ export function useProactiveController(ownerId: string) {
     return () => {
       lifetime.current = false;
       epoch.current++;
+      controller.setWorkspaceData(null);
       controller.setAccount({ status: "unavailable" });
       window.removeEventListener("storage", onStorage);
       window.removeEventListener(WORKFLOW_UPDATED, onVisible);
@@ -57,6 +62,12 @@ export function useProactiveController(ownerId: string) {
       window.clearInterval(timer);
     };
   }, [controller, ownerId, refresh]);
+
+  useEffect(() => {
+    const scopedData = workspaceData.ownerId === ownerId ? workspaceData : null;
+    controller.setWorkspaceData(scopedData);
+    if (lifetime.current) void refresh();
+  }, [controller, ownerId, refresh, workspaceData]);
 
   useEffect(() => {
     if (view?.status !== "ready" || !view.state.settings.enabled) return;

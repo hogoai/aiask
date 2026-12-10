@@ -116,6 +116,8 @@ export type ReviewedTaskSource = {
   approvalId: string;
   approvedAt: string;
   provenance?: "user_reviewed" | "user_created";
+  /** Distinguishes an explicitly reviewed browser copy from an authenticated cloud task. */
+  sourceOrigin?: "legacy_browser" | "authenticated_cloud";
 };
 
 export type WorkflowTrigger = {
