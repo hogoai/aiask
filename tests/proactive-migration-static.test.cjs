@@ -92,7 +92,7 @@ test("daily question issuance is database-authoritative, time-zone consistent, a
   assert.match(migration, /proactive_question_history_is_immutable/i);
   assert.match(migration, /proactive_duplicate_question/i);
   assert.match(migration, /proactive_question_timestamp_invalid/i);
-  assert.match(migration, /v_new_questions_today > case[\s\S]*?proactive_daily_question_limit/i);
+  assert.match(migration, /v_existing_questions_today \+ v_new_questions_today > v_daily_limit then[\s\S]*?proactive_daily_question_limit/i);
   assert.match(migration, /currentQuestion[\s\S]*?memory[\s\S]*?questions/i);
   for (const fragment of [
     "the database rejects a single write that exceeds the account daily question limit",
