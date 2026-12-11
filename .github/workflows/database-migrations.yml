@@ -26,7 +26,7 @@ concurrency:
 
 jobs:
   postgres17-migration-validation:
-    name: Supabase migrations and Calendar/Task RPC tests
+    name: Supabase migrations and Calendar/Task/Proactive RPC tests
     runs-on: ubuntu-24.04
     timeout-minutes: 45
 
@@ -61,17 +61,25 @@ jobs:
           # Only active .sql migrations are copied. Archived .draft files and
           # the repository's Supabase link/cache state are deliberately excluded.
           for migration in "$GITHUB_WORKSPACE"/supabase/migrations/*.sql; do
-            if [[ "$(basename "$migration")" == "20261209120000_calendar_cloud_persistence.sql" ]]; then
+            case "$(basename "$migration")" in
+              20261209120000_calendar_cloud_persistence.sql|20261211120000_proactive_workflow_cloud_persistence.sql)
               continue
-            fi
+                ;;
+            esac
             cp "$migration" supabase/migrations/
           done
           cp "$GITHUB_WORKSPACE"/supabase/tests/task-cloud-persistence.test.sql \
             supabase/tests/
           cp "$GITHUB_WORKSPACE"/supabase/tests/calendar-cloud-persistence.test.sql \
             supabase/tests/
+          cp "$GITHUB_WORKSPACE"/supabase/tests/proactive-workflow-cloud-persistence.test.sql \
+            supabase/tests/
           if [[ ! -f supabase/migrations/20261204210125_tasks_cloud_persistence.sql ]]; then
             echo "::error::Required canonical migration 20261204210125_tasks_cloud_persistence.sql is missing from this branch; refusing to validate a partial migration chain."
+            exit 1
+          fi
+          if [[ ! -f "$GITHUB_WORKSPACE/supabase/migrations/20261211120000_proactive_workflow_cloud_persistence.sql" ]]; then
+            echo "::error::Required Proactive Workflow cloud migration is missing from this branch."
             exit 1
           fi
           test ! -e supabase/migrations/20261204120000_task_import_versioning.sql
@@ -152,6 +160,8 @@ jobs:
         run: |
           set -euo pipefail
           cp "$GITHUB_WORKSPACE/supabase/migrations/20261209120000_calendar_cloud_persistence.sql" \
+            supabase/migrations/
+          cp "$GITHUB_WORKSPACE/supabase/migrations/20261211120000_proactive_workflow_cloud_persistence.sql" \
             supabase/migrations/
           supabase db push --local
 

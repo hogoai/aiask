@@ -6,8 +6,10 @@ import type { AIConversation, ConversationMessage } from "../../lib/ai/conversat
 import { PARTNER_ROLE_IDS } from "../../lib/ai/contracts";
 import { isObject } from "../../lib/workspace/browser-records";
 import { createProactiveController } from "../../lib/proactive/controller";
+import { createCloudWorkflowSession } from "../../lib/proactive/cloud-storage";
 import { WORKFLOW_UPDATED } from "../../lib/proactive/storage";
 import { createClient } from "../../lib/supabase/client";
+import type { UnifiedWorkspaceData } from "../../lib/workspace/unified-data";
 import { useWorkspaceAccount } from "./useWorkspaceAccount";
 import "./workflow-connection.css";
 
@@ -47,19 +49,21 @@ function parseConversation(value: unknown, id: string): AIConversation | null {
   };
 }
 
-export function WorkflowConnect({ type, id }: SourceLink) {
+export function WorkflowConnect({ type, id, workspaceData }: SourceLink & { workspaceData?: UnifiedWorkspaceData }) {
   const account = useWorkspaceAccount();
   if (account.status !== "ready" || !account.userId) {
     return <span className="workflow-connect"><Link href="/login?next=%2Fworkspace">Sign in to link follow-up</Link></span>;
   }
-  return <OwnedWorkflowConnect key={`${account.userId}:${type}:${id}`} ownerId={account.userId} type={type} id={id} />;
+  return <OwnedWorkflowConnect key={`${account.userId}:${type}:${id}`} ownerId={account.userId} type={type} id={id} workspaceData={workspaceData} />;
 }
 
-function OwnedWorkflowConnect({ ownerId, type, id }: SourceLink & { ownerId: string }) {
+function OwnedWorkflowConnect({ ownerId, type, id, workspaceData }: SourceLink & { ownerId: string; workspaceData?: UnifiedWorkspaceData }) {
   const controller = useMemo(() => createProactiveController({
     getItem: key => window.localStorage.getItem(key),
     setItem: (key, value) => window.localStorage.setItem(key, value),
-  }, { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC" }), []);
+  }, { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", session: createCloudWorkflowSession({
+    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+  }), preserveLegacyPreferences: false }), []);
   const alive = useRef(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -68,37 +72,42 @@ function OwnedWorkflowConnect({ ownerId, type, id }: SourceLink & { ownerId: str
   useEffect(() => {
     alive.current = true;
     controller.setAccount({ status: "ready", userId: ownerId });
+    void controller.load().then(result => {
+      if (alive.current && result.status !== "ready") setMessage("Cloud workflow storage is unavailable. No browser workflow was used.");
+    });
     return () => {
       alive.current = false;
+      controller.setWorkspaceData(null);
       controller.setAccount({ status: "unavailable" });
     };
   }, [controller, ownerId]);
+
+  useEffect(() => {
+    controller.setWorkspaceData(workspaceData?.ownerId === ownerId ? workspaceData : null);
+  }, [controller, ownerId, workspaceData]);
 
   async function connect() {
     if (busy) return;
     setBusy(true);
     setMessage("");
     try {
+      const { data, error } = await createClient().auth.getUser();
+      if (!alive.current || error || data.user?.id !== ownerId) throw new Error("Account changed. Reopen this page.");
+      const loaded = await controller.load();
+      if (!alive.current || loaded.status !== "ready") throw new Error("Cloud workflow storage is unavailable. No browser workflow was used.");
       const before = controller.snapshot();
       if (before.status !== "ready") throw new Error(`Follow-up storage is unavailable (${before.status}).`);
-      if (!navigator.locks) throw new Error("This browser cannot safely connect follow-ups.");
       if (type === "calendar") {
         if (!ownershipConfirmed) throw new Error("Confirm that this Calendar event belongs to you before linking it.");
-        const { data, error } = await createClient().auth.getUser();
-        if (!alive.current || error || data.user?.id !== ownerId) throw new Error("Account changed. Reopen this page.");
-        const result = await navigator.locks.request("aiask-planner", () => controller.connectCalendar(before.token, id, ownershipConfirmed));
+        const result = await controller.connectCalendar(before.token, id, ownershipConfirmed);
         if (result.status !== "ready") throw new Error(`Could not connect this Calendar event (${result.status}).`);
       } else {
-        const verifyAccount = async () => {
-          const { data, error } = await createClient().auth.getUser();
-          if (!alive.current || error || data.user?.id !== ownerId) throw new Error("Account changed. Reopen this page.");
-        };
-        await verifyAccount();
         const response = await fetch(`/api/ai/conversations/${encodeURIComponent(id)}`);
         const payload: unknown = await response.json();
         const conversation = parseConversation(payload, id);
         if (!response.ok || !conversation) throw new Error("This AI Team conversation could not be connected.");
-        await verifyAccount();
+        const { data: verified, error: verifyError } = await createClient().auth.getUser();
+        if (!alive.current || verifyError || verified.user?.id !== ownerId) throw new Error("Account changed. Reopen this page.");
         const result = await controller.connectConversation(before.token, conversation);
         if (result.status !== "ready") throw new Error(`Could not connect this conversation (${result.status}).`);
       }

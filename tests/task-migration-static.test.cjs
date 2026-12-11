@@ -102,6 +102,7 @@ test("active migrations are linear and task drafts are preserved outside discove
     "20261201202328_documents_office_file_support.sql",
     canonicalName,
     "20261209120000_calendar_cloud_persistence.sql",
+    "20261211120000_proactive_workflow_cloud_persistence.sql",
   ]);
   assert.equal(existsSync(join(activeDir, "20261201113401_tasks_cloud_persistence.sql")), false);
   assert.equal(existsSync(join(activeDir, "20261204120000_task_import_versioning.sql")), false);

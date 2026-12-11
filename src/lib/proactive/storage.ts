@@ -10,9 +10,17 @@ export type WorkflowAccountScope = { status: "ready"; userId: string | null } | 
 export type WorkflowSessionToken = { ownerId: string; generation: number };
 export type WorkflowStorageResult =
   | { status: "ready"; state: WorkflowState; token: WorkflowSessionToken; changed: boolean }
-  | { status: "scope_unavailable" | "account_changed" | "read_failed" | "write_failed" | "invalid_update" | "corrupt" | "unsupported_version" | "locking_unavailable"; state: null };
+  | { status: "loading" | "scope_unavailable" | "account_changed" | "read_failed" | "write_failed" | "invalid_update" | "corrupt" | "unsupported_version" | "locking_unavailable" | "version_conflict" | "size_limit"; state: null };
 type LocalStorage = Pick<Storage, "getItem" | "setItem">;
-type SessionOptions = { timeZone?: string; locks?: Pick<LockManager, "request"> | null };
+export type SessionOptions = { timeZone?: string; locks?: Pick<LockManager, "request"> | null };
+export type WorkflowSession = {
+  setAccount(scope: WorkflowAccountScope): void;
+  read(): WorkflowStorageResult;
+  update(token: WorkflowSessionToken, reduce: (latest: WorkflowState) => WorkflowState): Promise<WorkflowStorageResult>;
+  load?(): Promise<WorkflowStorageResult>;
+  canImportInitial?(token: WorkflowSessionToken): boolean;
+  importInitial?(token: WorkflowSessionToken, state: WorkflowState): Promise<WorkflowStorageResult>;
+};
 
 export function workflowStorageKey(ownerId: string) {
   assertOwner(ownerId);

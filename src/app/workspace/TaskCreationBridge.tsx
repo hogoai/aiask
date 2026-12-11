@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useWorkspaceAccount } from "./useWorkspaceAccount";
 import { createClient } from "../../lib/supabase/client";
 import { createProactiveController } from "../../lib/proactive/controller";
+import { createCloudWorkflowSession } from "../../lib/proactive/cloud-storage";
 import { isObject, type PlannerTodo } from "../../lib/workspace/browser-records";
 import { isInstant } from "../../lib/proactive/rules";
 import { captureCreatedTaskAfterVerification, TASK_CREATED_EVENT } from "../../lib/proactive/creation";
@@ -18,6 +19,11 @@ export default function TaskCreationBridge({ workspaceData }: { workspaceData: U
 function ScopedCreationBridge({ ownerId, workspaceData }: { ownerId: string; workspaceData: UnifiedWorkspaceData }) {
   const [notice, setNotice] = useState("");
   const [pendingCloudTaskId, setPendingCloudTaskId] = useState<string | null>(null);
+  const controller = useMemo(() => createProactiveController({
+    getItem: key => window.localStorage.getItem(key), setItem: (key, value) => window.localStorage.setItem(key, value),
+  }, { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", session: createCloudWorkflowSession({
+    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+  }), preserveLegacyPreferences: false }), []);
   const cloudTaskConfirmed = pendingCloudTaskId !== null && workspaceData.mode === "cloud" && workspaceData.ownerId === ownerId
     && workspaceData.collections.tasks.status === "ready" && workspaceData.collections.tasks.ownerId === ownerId
     && workspaceData.collections.tasks.records.some(task => task.id === pendingCloudTaskId);
@@ -26,8 +32,6 @@ function ScopedCreationBridge({ ownerId, workspaceData }: { ownerId: string; wor
     : notice;
   useEffect(() => {
     let active = true;
-    const controller = createProactiveController({ getItem: key => window.localStorage.getItem(key), setItem: (key, value) => window.localStorage.setItem(key, value) },
-      { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC" });
     controller.setAccount({ status: "ready", userId: ownerId });
     const onCreated = (event: Event) => {
       const detail: unknown = (event as CustomEvent<unknown>).detail;
@@ -39,16 +43,21 @@ function ScopedCreationBridge({ ownerId, workspaceData }: { ownerId: string; wor
       const source = { record: { ...detail.record } as PlannerTodo, createdAt: detail.createdAt };
       void (async () => {
         try {
+          const loaded = await controller.load();
+          if (!active || loaded.status !== "ready") throw new Error("Cloud workflow storage is unavailable.");
           const result = await captureCreatedTaskAfterVerification(controller, source, async () => {
             const { data: { user }, error } = await createClient().auth.getUser();
             return active && !error && user?.id === ownerId ? user.id : null;
           });
-          if (active) setNotice(result.status === "ready" ? "Your new task is connected for proactive follow-up." : "The task is saved. Connect it from My Workspace to enable proactive follow-up.");
-        } catch { if (active) setNotice("The task is saved. Proactive follow-up can be connected from My Workspace."); }
+          if (active) setNotice(result.status === "ready" ? "Your new task is connected for proactive follow-up."
+            : "The task is saved locally. Review its ownership in Proactive Insights before connecting it.");
+        } catch { if (active) setNotice("The task is saved locally. Cloud follow-up is unavailable; no browser workflow was substituted."); }
       })();
     };
     window.addEventListener(TASK_CREATED_EVENT, onCreated);
-    return () => { active = false; controller.setAccount({ status: "unavailable" }); window.removeEventListener(TASK_CREATED_EVENT, onCreated); };
-  }, [ownerId]);
+    return () => { active = false; controller.setWorkspaceData(null); controller.setAccount({ status: "unavailable" }); window.removeEventListener(TASK_CREATED_EVENT, onCreated); };
+  }, [controller, ownerId]);
+
+  useEffect(() => { controller.setWorkspaceData(workspaceData.ownerId === ownerId ? workspaceData : null); }, [controller, ownerId, workspaceData]);
   return visibleNotice ? <p className="planner-sync-notice" role="status">{visibleNotice} <Link href="/workspace">Open My Workspace</Link></p> : null;
 }

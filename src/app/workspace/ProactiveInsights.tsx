@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { ArrowRight, Clock3, MessageCircleQuestion, Sparkles } from "lucide-react";
 import { PROACTIVE_CATEGORIES, type ProactiveCategory, type ProactiveCase, type TriggerType, type WorkflowCommand } from "../../lib/proactive/contracts";
 import type { WorkflowAccountScope } from "../../lib/proactive/storage";
+import type { LegacyWorkflowReview } from "../../lib/proactive/controller";
 import type { TaskReview } from "../../lib/proactive/sources";
 import { workflowSuggestion } from "../../lib/proactive/interfaces";
 import { workflowRoleNames, type WorkflowCoachRequest, type WorkflowConversationLink } from "../../lib/proactive/coach";
@@ -75,6 +76,7 @@ export default function ProactiveInsights(props: Props) {
 
 function ScopedInsights({ ownerId, onDiscuss, conversationLink, workspaceData }: Props & { ownerId: string }) {
   const { controller, view, busy, notice, setNotice, run, refresh } = useProactiveController(ownerId, workspaceData);
+  const processedConversationLink = useRef<string | null>(null);
   const [reviewOpen, setReviewOpen] = useState(false);
   const [acknowledged, setAcknowledged] = useState(false);
   const [reviews, setReviews] = useState<TaskReview[] | null>(null);
@@ -82,6 +84,8 @@ function ScopedInsights({ ownerId, onDiscuss, conversationLink, workspaceData }:
   const [ownershipConfirmed, setOwnershipConfirmed] = useState(false);
   const [search, setSearch] = useState("");
   const [timeZoneDraft, setTimeZoneDraft] = useState("");
+  const [legacyReview, setLegacyReview] = useState<LegacyWorkflowReview | null>(null);
+  const [legacyConfirmed, setLegacyConfirmed] = useState(false);
   const ready = view?.status === "ready";
   const state = ready ? view.state : null;
   const selectedReview = reviews?.find(review => review.record.id === selectedId);
@@ -91,15 +95,22 @@ function ScopedInsights({ ownerId, onDiscuss, conversationLink, workspaceData }:
     dismissed: state.cases.reduce((count, item) => count + item.memory.history.filter(entry => entry.event === "user_dismissed").length, 0),
   } : null;
   useEffect(() => {
-    if (conversationLink?.ownerId !== ownerId) return;
+    if (conversationLink?.ownerId !== ownerId || view?.status !== "ready") return;
+    const linkKey = `${conversationLink.caseId}:${conversationLink.conversationId}`;
+    if (processedConversationLink.current === linkKey) return;
     const before = controller.snapshot();
     if (before.status !== "ready") return;
     let active = true;
+    processedConversationLink.current = linkKey;
     void controller.dispatch(before.token, { type: "link_conversation", caseId: conversationLink.caseId, conversationId: conversationLink.conversationId }).then(result => {
-      if (active && result.status === "ready") { setNotice("Coach conversation linked."); void refresh(); }
+      if (!active) return;
+      if (result.status === "ready") { setNotice("Coach conversation linked."); void refresh(); }
+      else { processedConversationLink.current = null; setNotice("The Coach conversation could not be linked. Reload the latest workflow and try again."); void refresh(); }
+    }).catch(() => {
+      if (active) { processedConversationLink.current = null; setNotice("The Coach conversation could not be linked. Reload the latest workflow and try again."); }
     });
     return () => { active = false; };
-  }, [conversationLink, controller, ownerId, refresh, setNotice]);
+  }, [conversationLink, controller, ownerId, refresh, setNotice, view?.status]);
 
   function openReview(id = "") {
     setReviewOpen(true); setSelectedId(id); setReviews(null); setOwnershipConfirmed(false); setSearch("");
@@ -124,10 +135,13 @@ function ScopedInsights({ ownerId, onDiscuss, conversationLink, workspaceData }:
       <h2 id="proactive-insights-title">Proactive Insights</h2><p>Keep one useful question moving, at your pace.</p></div>
       {ready && <button type="button" onClick={() => openReview()} disabled={busy}>Connect a task</button>}</div>
     {!view && <p role="status">Loading your workflow...</p>}
-    {view && !ready && <div role="alert"><p>{view.status === "corrupt" || view.status === "unsupported_version"
-      ? "Workflow data cannot be read safely. The saved data has been preserved."
-      : view.status === "locking_unavailable" ? "This browser cannot safely save concurrent workflow updates. Use a browser with Web Locks support."
-      : "Your workflow is temporarily unavailable. Your saved data is preserved."}</p><button type="button" onClick={() => void refresh()}>Try again</button></div>}
+    {view && !ready && (view.status === "loading"
+      ? <p role="status">Loading your signed-in cloud workflow…</p>
+      : <div role="alert"><p>{view.status === "corrupt" || view.status === "unsupported_version"
+        ? "Workflow data cannot be read safely. The saved data has been preserved."
+        : view.status === "locking_unavailable" ? "This browser cannot safely save concurrent workflow updates. Use a browser with Web Locks support."
+          : view.status === "size_limit" ? "The saved workflow exceeds its supported size. No data was changed."
+            : "Your cloud workflow is temporarily unavailable. No browser workflow was substituted."}</p><button type="button" onClick={() => void refresh()}>Try again</button></div>)}
     {ready && state && <>
       <div className="proactive-settings">
         <label><input type="checkbox" checked={state.settings.enabled} disabled={busy} onChange={event => {
@@ -153,8 +167,27 @@ function ScopedInsights({ ownerId, onDiscuss, conversationLink, workspaceData }:
           <small>Use an IANA name, such as Europe/Berlin.</small><button disabled={busy || !timeZoneDraft.trim()}>Save time zone</button>
         </form></details>
       </div>
-      {pilotMetrics && pilotMetrics.asked > 0 && <p className="proactive-pilot-metrics" aria-label="Local pilot response summary">Local pilot · {pilotMetrics.asked} questions · {pilotMetrics.answered} answered · {pilotMetrics.dismissed} dismissed</p>}
+      {pilotMetrics && pilotMetrics.asked > 0 && <p className="proactive-pilot-metrics" aria-label="Cloud workflow summary">Your workflow · {pilotMetrics.asked} questions · {pilotMetrics.answered} answered · {pilotMetrics.dismissed} dismissed</p>}
       {!state.settings.enabled && <p className="proactive-note">Questions are paused. Your answers and follow-up times are preserved.</p>}
+      {controller.canImportLocalWorkflow(view.token) && <div className="proactive-source-review" aria-label="Review browser-only workflow data">
+        <h3>Browser-only workflow data</h3>
+        <p>Saved workflow history from this browser is not imported automatically. Review it and confirm before copying it to your signed-in account. The browser copy will remain unchanged.</p>
+        {!legacyReview && <button type="button" disabled={busy} onClick={() => {
+          try { setLegacyReview(controller.reviewLocalWorkflow(view.token)); setLegacyConfirmed(false); }
+          catch { setLegacyReview({ status: "corrupt" }); }
+        }}>Review browser workflow</button>}
+        {legacyReview?.status === "missing" && <p role="status">No older browser workflow was found for this account.</p>}
+        {legacyReview?.status === "corrupt" && <p role="alert">The browser copy could not be read safely. It has not been changed or imported.</p>}
+        {legacyReview?.status === "ready" && <>
+          <p>Review summary: {legacyReview.caseCount} follow-ups and {legacyReview.answerCount} saved answers. Proactive questions are {legacyReview.enabled ? "enabled" : "paused"} in that copy.</p>
+          <label className="proactive-check"><input type="checkbox" checked={legacyConfirmed} disabled={busy} onChange={event => setLegacyConfirmed(event.target.checked)} /> I confirm this browser workflow belongs to me and want to copy it to my signed-in account.</label>
+          <button type="button" disabled={busy || !legacyConfirmed} onClick={async () => {
+            if (await run(token => controller.importLocalWorkflow(token, legacyReview.state, legacyConfirmed), "Browser workflow copied to your account. The browser copy is unchanged.")) {
+              setLegacyReview(null); setLegacyConfirmed(false);
+            }
+          }}>Copy reviewed workflow to cloud</button>
+        </>}
+      </div>}
       {reviewOpen && <div id="proactive-source-review" className="proactive-source-review" aria-label="Review task ownership">
         <div className="proactive-review-heading"><h3>Connect a task you own</h3><button type="button" onClick={() => { setReviewOpen(false); setReviews(null); }}>Close</button></div>
         <p>Browser-stored tasks can be shared across accounts on this device. Nothing is automatically assigned to you. Review a task and confirm that it belongs to you before connecting its snapshot.</p>
@@ -195,7 +228,7 @@ function ScopedInsights({ ownerId, onDiscuss, conversationLink, workspaceData }:
           sourceStatus={source.status} onReview={() => openReview(source.sourceId)} onDiscuss={() => discuss(item)}
           command={command => run(token => controller.dispatch(token, command))} />;
       })}</div>
-      <p className="proactive-privacy">Workflow memory is saved locally for this account. Changed task details need review. Follow-up is checked when the app opens or is active; no background notifications or external actions are sent.</p>
+      <p className="proactive-privacy">Workflow answers and preferences are saved to your signed-in account. Any older browser workflow stays separate unless you review and explicitly copy it; the browser copy is retained. Changed task details need review. Follow-up is checked when the app opens or is active; no background notifications or external actions are sent.</p>
     </>}
     {notice && <p className="proactive-notice" role="status">{notice}</p>}
   </section>;

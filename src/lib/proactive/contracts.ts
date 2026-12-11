@@ -4,6 +4,7 @@ import type { IdeaRecord, PlannerEvent, PlannerTodo } from "../workspace/browser
 
 export const PROACTIVE_CATEGORIES = ["deadlines", "calendar", "followups"] as const;
 export type ProactiveCategory = typeof PROACTIVE_CATEGORIES[number];
+export const MAX_CLOUD_WORKFLOW_BYTES = 240 * 1024;
 
 export const WORKFLOW_STATUSES = [
   "pending", "waiting_for_answer", "answered", "waiting_for_followup", "snoozed", "dismissed", "resolved",

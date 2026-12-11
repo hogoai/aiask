@@ -2,14 +2,17 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createProactiveController, type ProactiveSnapshot } from "../../lib/proactive/controller";
+import { createCloudWorkflowSession } from "../../lib/proactive/cloud-storage";
 import { PLANNER_KEY } from "../../lib/workspace/browser-records";
-import { WORKFLOW_UPDATED, workflowStorageKey, type WorkflowSessionToken, type WorkflowStorageResult } from "../../lib/proactive/storage";
+import { WORKFLOW_UPDATED, type WorkflowSessionToken, type WorkflowStorageResult } from "../../lib/proactive/storage";
 import type { UnifiedWorkspaceData } from "../../lib/workspace/unified-data";
 
 export function useProactiveController(ownerId: string, workspaceData: UnifiedWorkspaceData) {
   const [controller] = useState(() => createProactiveController({
     getItem: key => window.localStorage.getItem(key), setItem: (key, value) => window.localStorage.setItem(key, value),
-  }, { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC" }));
+  }, { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", session: createCloudWorkflowSession({
+    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+  }), preserveLegacyPreferences: false }));
   const [view, setView] = useState<ProactiveSnapshot | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
@@ -21,12 +24,13 @@ export function useProactiveController(ownerId: string, workspaceData: UnifiedWo
   const refresh = useCallback(async () => {
     if (!lifetime.current || pending.current || refreshing.current) return;
     const requestEpoch = epoch.current;
-    const before = controller.snapshot();
-    if (before.status !== "ready") return;
     refreshing.current = true;
     try {
-      const result = await controller.refresh(before.token);
-      if (lifetime.current && epoch.current === requestEpoch) setView(result.status === "ready" ? controller.snapshot() : result);
+      const loaded = await controller.load();
+      if (!lifetime.current || epoch.current !== requestEpoch) return;
+      if (loaded.status !== "ready") { setView(loaded); return; }
+      const result = await controller.refresh(loaded.token);
+      if (lifetime.current && epoch.current === requestEpoch) setView(result.status === "ready" || result.status === "version_conflict" ? controller.snapshot() : result);
     } finally { if (epoch.current === requestEpoch) refreshing.current = false; }
   }, [controller]);
 
@@ -37,7 +41,7 @@ export function useProactiveController(ownerId: string, workspaceData: UnifiedWo
     refreshing.current = false;
     controller.setAccount({ status: "ready", userId: ownerId });
     const onStorage = (event: StorageEvent) => {
-      if (event.key === null || event.key === PLANNER_KEY || event.key === workflowStorageKey(ownerId)) void refresh();
+      if (event.key === null || event.key === PLANNER_KEY) void refresh();
     };
     const onVisible = () => { if (!document.hidden) void refresh(); };
     window.addEventListener("storage", onStorage);
@@ -45,6 +49,7 @@ export function useProactiveController(ownerId: string, workspaceData: UnifiedWo
     window.addEventListener("focus", onVisible);
     document.addEventListener("visibilitychange", onVisible);
     const timer = window.setInterval(onVisible, 60_000);
+    void refresh();
     return () => {
       lifetime.current = false;
       controller.setWorkspaceData(null);
@@ -83,7 +88,15 @@ export function useProactiveController(ownerId: string, workspaceData: UnifiedWo
     try {
       const result = await action(before.token);
       if (!lifetime.current || epoch.current !== requestEpoch) return false;
-      if (result.status !== "ready") { setView(controller.snapshot()); setNotice(result.status === "invalid_update" ? "This task or workflow changed. Review the source and try again." : "The workflow could not be saved. Your previous data is preserved."); return false; }
+      if (result.status !== "ready") {
+        setView(controller.snapshot());
+        setNotice(result.status === "version_conflict" ? "This workflow changed on another device. The latest saved version is loaded; review it before continuing."
+          : result.status === "size_limit" ? "Workflow history reached its safe storage limit. No saved data was removed."
+            : result.status === "invalid_update" ? "This task or workflow changed. Review the source and try again."
+              : result.status === "account_changed" ? "The signed-in account changed. Reload the Workspace before continuing."
+                : "The workflow could not be saved. Your previous data is preserved.");
+        return false;
+      }
       setView(controller.snapshot());
       setNotice(message);
       return true;

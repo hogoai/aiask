@@ -156,6 +156,65 @@ test("Calendar connection is explicit and follow-up only observes the chosen eve
   assert.equal(view.sourceViews.find(source => source.sourceId === "selected-event").status, "completed");
 });
 
+test("cloud proactive state preserves calendar workflows while authenticated Workspace data is unavailable", async () => {
+  const localStorage = memoryStorage([]);
+  const planner = JSON.parse(localStorage.original);
+  planner.events = [{ id: "calendar-loading-event", title: "Synthetic planning event", scheduledDate: "2026-11-20", scheduledTime: null, todoId: null, ideaId: null }];
+  localStorage.values.set("aiask-planner", JSON.stringify(planner));
+  const local = setup(localStorage);
+  const localView = local.controller.snapshot();
+  const created = await local.controller.connectCalendar(localView.token, "calendar-loading-event", true);
+  assert.equal(created.status, "ready");
+  const cloudState = created.state;
+  assert.ok(cloudState.cases.some(item => item.sourceType === "calendar"));
+
+  for (const workspaceData of [
+    null,
+    { mode: "local" },
+    composeUnifiedWorkspaceData({
+      ownerId: owner,
+      cloudEnabled: true,
+      localRecords: readWorkspaceRecords({ getItem: () => null }),
+      tasks: { ownerId: owner, records: [], loading: true },
+      calendarEvents: { ownerId: owner, records: [], loading: true },
+      ideas: { ownerId: owner, records: [], loading: true },
+    }),
+    composeUnifiedWorkspaceData({
+      ownerId: owner,
+      cloudEnabled: true,
+      localRecords: readWorkspaceRecords({ getItem: () => null }),
+      tasks: { ownerId: owner, records: [], loading: true },
+      calendarEvents: { ownerId: owner, records: [], loading: false },
+      ideas: { ownerId: owner, records: [], loading: false },
+    }),
+  ]) {
+    const token = { ownerId: owner, generation: 1 };
+    let remoteState = cloudState;
+    const session = {
+      setAccount() {},
+      read() { return { status: "ready", state: remoteState, token, changed: false }; },
+      async update(requestToken, reduce) {
+        if (requestToken.ownerId !== token.ownerId || requestToken.generation !== token.generation) return { status: "account_changed", state: null };
+        const next = reduce(remoteState);
+        const changed = JSON.stringify(next) !== JSON.stringify(remoteState);
+        remoteState = next;
+        return { status: "ready", state: remoteState, token, changed };
+      },
+    };
+    const browserStorage = memoryStorage([]);
+    const cloud = createProactiveController(browserStorage, { session, now: () => new Date(clock) });
+    cloud.setWorkspaceData(workspaceData);
+    const before = cloud.snapshot();
+    assert.equal(before.sourceViews.find(view => view.sourceId === "calendar-loading-event")?.status, "unavailable");
+    assert.equal(before.insights.length, 0);
+    const refreshed = await cloud.refresh(token);
+    assert.equal(refreshed.status, "ready");
+    assert.deepEqual(remoteState, cloudState);
+    assert.ok(!browserStorage.reads.includes("aiask-planner"));
+    assert.equal(browserStorage.writes.length, 0);
+  }
+});
+
 test("AI Team conversation follow-up can continue through its created To-do", async () => {
   const { controller, storage } = setup(memoryStorage([]));
   const initial = controller.snapshot();

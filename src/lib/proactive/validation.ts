@@ -1,6 +1,6 @@
 import { PARTNER_ROLE_IDS } from "../ai/contracts";
 import { isObject } from "../workspace/browser-records";
-import { PROACTIVE_CATEGORIES, TRIGGER_TYPES, WORKFLOW_STATUSES, type ProactiveCase, type TeamSource, type WorkflowState, type WorkflowStatus } from "./contracts";
+import { MAX_CLOUD_WORKFLOW_BYTES, PROACTIVE_CATEGORIES, TRIGGER_TYPES, WORKFLOW_STATUSES, type ProactiveCase, type TeamSource, type WorkflowState, type WorkflowStatus } from "./contracts";
 import { ALLOWED_TRANSITIONS } from "./engine";
 import { isReviewedTaskSource } from "./sources";
 import { isDateKey, isInstant, isTimeZone } from "./rules";
@@ -89,4 +89,12 @@ export function isWorkflowState(value: unknown, ownerId: string): value is Workf
     new Set(value.teamSources.map(source => source.record.id)).size !== value.teamSources.length)) return false;
   return new Set(value.cases.map(item => item.id)).size === value.cases.length &&
     new Set(value.cases.map(item => JSON.stringify([item.sourceType, item.sourceId]))).size === value.cases.length;
+}
+
+/** Additional database bounds for authenticated cloud snapshots; local legacy state is never rewritten by this check. */
+export function isCloudWorkflowState(value: unknown, ownerId: string): value is WorkflowState {
+  if (!isWorkflowState(value, ownerId)) return false;
+  if (value.cases.length > 100 || (value.taskSources?.length ?? 0) > 100 || (value.teamSources?.length ?? 0) > 100) return false;
+  try { return new TextEncoder().encode(JSON.stringify(value)).byteLength <= MAX_CLOUD_WORKFLOW_BYTES; }
+  catch { return false; }
 }
