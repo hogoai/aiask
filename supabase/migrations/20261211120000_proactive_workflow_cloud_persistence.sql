@@ -326,9 +326,7 @@ begin
       where old_question.value->>'id'=q.value->>'id'
     ));
 
-  if v_new_questions_today > case
-    when v_daily_limit > v_existing_questions_today then v_daily_limit-v_existing_questions_today
-    else 0 end then
+  if v_existing_questions_today + v_new_questions_today > v_daily_limit then
     raise exception using errcode='22023', message='proactive_daily_question_limit';
   end if;
 
