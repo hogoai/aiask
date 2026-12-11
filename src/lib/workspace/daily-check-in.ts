@@ -2,15 +2,12 @@ import { isObject, localDateKey, type Priority, type WorkspaceRecords } from "./
 import { isDailyQuestionKind, isShortQuestion, type DailyQuestionKind } from "./daily-question";
 import { isAppLocale, type AppLocale } from "../../i18n/config";
 import { calendarFacts, isImportant, smartFollowUps } from "./smart-follow-up";
+import { scoreDailyCandidate } from "../proactive/scoring";
 
 export type BriefingItem = { key: string; title: string; source: "todos" | "calendar" | "inbox"; date?: string; time?: string; priority?: Priority; kind?: DailyQuestionKind; relatedTitles?: string[]; dateMeaning?: "lastUpdate"; sourceDocumentId?: string; sourceDocumentTitle?: string };
 export type Candidate = BriefingItem & { kind: DailyQuestionKind; family: "deadline" | "calendar" | "idea" };
 
 const priorityRank = { urgent: 0, attention: 1, onTrack: 2 } as const;
-const kindRank: Record<DailyQuestionKind, number> = {
-  calendarConflict: 0, overdue: 1, dueToday: 2, importantEvent: 2, dueSoon: 3,
-  calendarFollowUp: 4, staleTodo: 5, ideaPlanNoProgress: 6, staleIdea: 7, missingNextStep: 8,
-};
 const rank = (item: BriefingItem) => priorityRank[item.priority ?? "onTrack"];
 const compareDate = (a: BriefingItem, b: BriefingItem) => (a.date ?? "").localeCompare(b.date ?? "") || (a.time ?? "").localeCompare(b.time ?? "") || a.key.localeCompare(b.key);
 
@@ -51,9 +48,8 @@ export function buildDailyCheckIn(records: WorkspaceRecords, now: Date) {
   }
 
   const ordered = (items: BriefingItem[]) => items.sort((a, b) => rank(a) - rank(b) || compareDate(a, b));
-  const weight = (item: Candidate) => item.kind === "importantEvent" && item.date !== today ? kindRank.dueSoon : kindRank[item.kind];
-  const compare = (a: Candidate, b: Candidate) => weight(a) - weight(b) || rank(a) - rank(b) ||
-    (a.kind === "calendarFollowUp" && b.kind === "calendarFollowUp" ? compareDate(b, a) : compareDate(a, b));
+  const compare = (a: Candidate, b: Candidate) => scoreDailyCandidate(b, today).score - scoreDailyCandidate(a, today).score ||
+    rank(a) - rank(b) || a.key.localeCompare(b.key);
   candidates.push(...followUps);
   candidates.sort(compare);
   followUps.sort(compare);

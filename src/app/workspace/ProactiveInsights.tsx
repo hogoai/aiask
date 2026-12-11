@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { ArrowRight, Clock3, MessageCircleQuestion, Sparkles } from "lucide-react";
-import type { ProactiveCase, TriggerType, WorkflowCommand } from "../../lib/proactive/contracts";
+import { PROACTIVE_CATEGORIES, type ProactiveCategory, type ProactiveCase, type TriggerType, type WorkflowCommand } from "../../lib/proactive/contracts";
 import type { WorkflowAccountScope } from "../../lib/proactive/storage";
 import type { TaskReview } from "../../lib/proactive/sources";
 import { workflowSuggestion } from "../../lib/proactive/interfaces";
@@ -23,6 +23,11 @@ type Props = {
 const statusText: Record<ProactiveCase["workflowStatus"], string> = {
   pending: "Queued", waiting_for_answer: "Waiting for your answer", answered: "Answer saved",
   waiting_for_followup: "Follow-up scheduled", snoozed: "Snoozed", dismissed: "Follow-up dismissed", resolved: "Follow-up resolved",
+};
+const categoryLabels: Record<ProactiveCategory, string> = {
+  deadlines: "Task deadlines and next steps",
+  calendar: "Calendar events",
+  followups: "Agreed follow-ups",
 };
 
 function quickAnswers(trigger: TriggerType) {
@@ -128,7 +133,21 @@ function ScopedInsights({ ownerId, onDiscuss, conversationLink, workspaceData }:
         <label><input type="checkbox" checked={state.settings.enabled} disabled={busy} onChange={event => {
           const enabled = event.target.checked; void run(token => controller.settings(token, { enabled }), enabled ? "Proactive questions enabled." : "Proactive questions paused.");
         }} /> Proactive questions</label>
-        <span className="proactive-daily-limit">At most one new question per local day ({state.settings.timeZone})</span>
+        <label>New questions per day<select aria-label="New proactive questions per day" value={state.settings.maxQuestionsPerDay ?? 1} disabled={busy}
+          onChange={event => { const maxQuestionsPerDay = Number(event.target.value); void run(token => controller.settings(token, { maxQuestionsPerDay }), "Question frequency saved."); }}>
+          <option value={1}>1</option><option value={2}>2</option><option value={3}>3</option>
+        </select></label>
+        <span className="proactive-daily-limit">Questions use your local day ({state.settings.timeZone}); at most {state.settings.maxVisibleQuestions} can be open at once.</span>
+        <fieldset className="proactive-category-settings"><legend>Reminder categories</legend>
+          {PROACTIVE_CATEGORIES.map(category => <label key={category}><input type="checkbox" checked={(state.settings.notificationCategories ?? [...PROACTIVE_CATEGORIES]).includes(category)} disabled={busy}
+            onChange={event => {
+              const categories = state.settings.notificationCategories ?? [...PROACTIVE_CATEGORIES];
+              const notificationCategories = event.target.checked
+                ? [...categories, category]
+                : categories.filter(value => value !== category);
+              void run(token => controller.settings(token, { notificationCategories }), "Reminder categories saved.");
+            }} /> {categoryLabels[category]}</label>)}
+        </fieldset>
         <details><summary>Time zone: {state.settings.timeZone}</summary><form onSubmit={event => { event.preventDefault(); if (!isTimeZone(timeZoneDraft.trim())) { setNotice("Use a valid IANA time zone, such as Europe/Berlin."); return; } void run(token => controller.settings(token, { timeZone: timeZoneDraft.trim() })); }}>
           <label>Time zone<input required aria-label="Workflow time zone" value={timeZoneDraft} placeholder={state.settings.timeZone} onChange={event => setTimeZoneDraft(event.target.value)} /></label>
           <small>Use an IANA name, such as Europe/Berlin.</small><button disabled={busy || !timeZoneDraft.trim()}>Save time zone</button>
@@ -170,8 +189,9 @@ function ScopedInsights({ ownerId, onDiscuss, conversationLink, workspaceData }:
         const item = state.cases.find(entry => entry.sourceType === sourceType && entry.sourceId === source.sourceId);
         if (!item) return <article className="proactive-case" key={`${sourceType}:${source.sourceId}`}><h3>{source.title}</h3><p>{source.status === "completed" ? "This item is complete. No follow-up is needed." : source.status === "current" ? "Connected. Your AI Team will check in when a useful trigger arrives." : "Review this source before starting a check-in."}</p>{sourceType === "task" && source.status !== "completed" && <button type="button" disabled={busy} onClick={() => openReview(source.sourceId)}>Review task for a check-in</button>}</article>;
         const current = source.status === "current";
+        const insight = view.insights.find(entry => entry.caseId === item.id);
         return <TaskCaseCard key={item.id} item={item} current={current}
-          showQuestion={view.insights.some(insight => insight.caseId === item.id)} enabled={state.settings.enabled} busy={busy} timeZone={state.settings.timeZone}
+          showQuestion={Boolean(insight)} priorityReasons={insight?.priorityReasons ?? []} enabled={state.settings.enabled} busy={busy} timeZone={state.settings.timeZone}
           sourceStatus={source.status} onReview={() => openReview(source.sourceId)} onDiscuss={() => discuss(item)}
           command={command => run(token => controller.dispatch(token, command))} />;
       })}</div>
@@ -181,8 +201,8 @@ function ScopedInsights({ ownerId, onDiscuss, conversationLink, workspaceData }:
   </section>;
 }
 
-export function TaskCaseCard({ item, current, showQuestion, enabled, busy, timeZone, sourceStatus, onReview, onDiscuss, command }: {
-  item: ProactiveCase; current: boolean; showQuestion: boolean; enabled: boolean; busy: boolean; timeZone: string;
+export function TaskCaseCard({ item, current, showQuestion, priorityReasons = [], enabled, busy, timeZone, sourceStatus, onReview, onDiscuss, command }: {
+  item: ProactiveCase; current: boolean; showQuestion: boolean; priorityReasons: string[]; enabled: boolean; busy: boolean; timeZone: string;
   sourceStatus: string; onReview: () => void; onDiscuss: () => void; command: (command: WorkflowCommand) => Promise<boolean>;
 }) {
   const [draft, setDraft] = useState<{ questionId: string; text: string }>({ questionId: "", text: "" });
@@ -193,6 +213,7 @@ export function TaskCaseCard({ item, current, showQuestion, enabled, busy, timeZ
   return <article className="proactive-case">
     <div className="proactive-case-meta"><span>{workflowRoleNames[item.assignedRoleId]}</span><small>{statusText[item.workflowStatus]}</small></div>
     <h3><Link href={item.sourceType === "calendar" ? "/?view=calendar" : item.sourceType === "conversation" ? "/partners" : "/?view=todos"}>{item.sourceSnapshot.title}</Link></h3><p className="proactive-reason">{item.triggerReason}</p>
+    {showQuestion && priorityReasons.length > 0 && <small className="proactive-priority-reasons">Prioritized because: {priorityReasons.join(" · ")}</small>}
     {!current && !closed && <div className="proactive-review-required" role="status"><p>{sourceStatus === "completed" ? "This item is complete. Follow-up has stopped."
       : sourceStatus === "missing" ? "The linked item is no longer available. Follow-up is paused."
       : sourceStatus === "unavailable" ? "The linked item cannot be read safely. Follow-up is paused."

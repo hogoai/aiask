@@ -84,7 +84,7 @@ export function createProactiveController(storage: StorageAccess, options: Optio
     const currentIds = new Set(observations.map(entry => JSON.stringify([entry.source.type, entry.source.record.id])));
     const completedIds = new Set(views.filter(view => view.status === "completed").map(view => JSON.stringify([view.type ?? "task", view.sourceId])));
     return { ...result, state, sourceViews: views,
-      insights: selectProactiveInsights(state).filter(insight =>
+      insights: selectProactiveInsights(state, now()).filter(insight =>
         currentIds.has(JSON.stringify([insight.sourceType, insight.sourceId])) &&
         !completedIds.has(JSON.stringify([insight.sourceType, insight.sourceId]))),
     };

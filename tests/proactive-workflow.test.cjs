@@ -256,16 +256,18 @@ test("disabled prompts generate no new Cases and resume existing questions witho
 
 test("at most one new question is asked per day while other sources stay queued", () => {
   const sources = ["a", "b", "c", "d"].map(id => observation(id));
-  let state = advanceWorkflows(setWorkflowSettings(fresh(), { maxVisibleQuestions: 2 }), sources, start);
+  let state = advanceWorkflows(setWorkflowSettings(fresh(), { maxVisibleQuestions: 2, maxQuestionsPerDay: 1 }), sources, start);
   assert.equal(state.cases.length, 4);
   assert.equal(selectProactiveInsights(state).length, 1);
   assert.equal(state.cases.filter(row => row.workflowStatus === "pending").length, 3);
   const unchanged = advanceWorkflows(state, sources, start);
   assert.equal(unchanged, state);
-  state = answer(state, "The requirements are confirmed.");
+  const active = state.cases.find(row => row.workflowStatus === "waiting_for_answer");
+  state = change(state, { type: "answer", caseId: active.id, questionId: active.currentQuestion.id, text: "The requirements are confirmed." }, start);
   state = advanceWorkflows(state, sources, start);
   assert.equal(selectProactiveInsights(state).length, 0);
-  assert.deepEqual(state.cases.map(row => row.workflowStatus), ["answered", "pending", "pending", "pending"]);
+  assert.equal(state.cases.filter(row => row.workflowStatus === "answered").length, 1);
+  assert.equal(state.cases.filter(row => row.workflowStatus === "pending").length, 3);
   const tomorrow = new Date(start.getTime() + 24 * 60 * 60 * 1000);
   state = advanceWorkflows(state, sources, tomorrow);
   assert.equal(selectProactiveInsights(state).length, 1);
@@ -314,7 +316,7 @@ test("invalid transitions, duplicate confirmations, stale output, and unsupporte
   assert.throws(() => change(replied, { type: "ask", output: generateRuleQuestion({ ...buildQuestionInput({ ...item(replied), workflowStatus: "pending" }) }) }), /question_not_available/);
   const confirmed = blocked();
   assert.throws(() => change(confirmed, { type: "confirm_inference", inferenceId: item(confirmed).memory.inferences[0].id }), /inference_not_confirmable/);
-  const pending = advanceWorkflows(setWorkflowSettings(fresh(), { maxVisibleQuestions: 1 }), [observation("1"), observation("2")], start).cases[1];
+  const pending = advanceWorkflows(setWorkflowSettings(fresh(), { maxVisibleQuestions: 1 }), [observation("1"), observation("2")], start).cases.find(row => row.workflowStatus === "pending");
   const state = { ...fresh(), cases: [pending] };
   const output = generateRuleQuestion(buildQuestionInput(pending));
   for (const changes of [{ sourceRevision: "stale" }, { partnerRole: "seventh_partner" }, { locale: "zh-CN" }, { caseId: "other" }]) {
@@ -436,7 +438,10 @@ test("cross-tab transactions re-read latest data under the same account lock", a
   ]);
   assert.equal(first.status, "ready");
   assert.equal(second.status, "ready");
-  assert.deepEqual(a.read().state.settings, { enabled: false, timeZone: "Europe/Berlin", maxVisibleQuestions: 2 });
+  assert.deepEqual(a.read().state.settings, {
+    enabled: false, timeZone: "Europe/Berlin", maxVisibleQuestions: 2, maxQuestionsPerDay: 1,
+    notificationCategories: ["deadlines", "calendar", "followups"],
+  });
 });
 
 test("malformed and future-version data fail safely and are preserved byte-for-byte", async () => {

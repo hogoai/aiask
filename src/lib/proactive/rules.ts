@@ -1,7 +1,7 @@
 import { PARTNER_ROLE_IDS, PARTNER_ROLE_ID, type PartnerRole } from "../ai/contracts";
 import { dailyQuestionRole } from "../workspace/daily-question";
 import type { PlannerTodo } from "../workspace/browser-records";
-import type { OwnedSourceObservation, ProactiveCase, SourceSnapshot, TriggerDetection, TriggerType, WorkflowState } from "./contracts";
+import { type OwnedSourceObservation, type ProactiveCase, type ProactiveCategory, type SourceSnapshot, type TriggerDetection, type TriggerType, type WorkflowSettings, type WorkflowState } from "./contracts";
 
 export const DEADLINE_HORIZON_DAYS = 3;
 export const QUESTION_COOLDOWN_MS = 24 * 60 * 60 * 1000;
@@ -15,6 +15,21 @@ export const triggerRole = {
   calendar_prepare: PARTNER_ROLE_ID.planner,
   calendar_review: PARTNER_ROLE_ID.actionPartner,
 } as const satisfies Record<TriggerType, PartnerRole>;
+
+export function triggerCategory(type: TriggerType, sourceType: OwnedSourceObservation["source"]["type"]): ProactiveCategory {
+  if (type === "blocker_followup" || type === "followup_due") return "followups";
+  if (type === "calendar_prepare" || type === "calendar_review" || sourceType === "calendar") return "calendar";
+  if (sourceType === "task") return "deadlines";
+  return "followups";
+}
+
+export function isWorkflowCategoryEnabled(settings: WorkflowSettings, category: ProactiveCategory) {
+  return settings.notificationCategories === undefined || settings.notificationCategories.includes(category);
+}
+
+export function dailyQuestionLimit(settings: WorkflowSettings) {
+  return settings.maxQuestionsPerDay ?? 1;
+}
 
 export class WorkflowError extends Error {
   constructor(readonly code: string) { super(code); this.name = "WorkflowError"; }
@@ -85,11 +100,11 @@ export function sourceSnapshot({ source }: OwnedSourceObservation): SourceSnapsh
     return { title, dueDate: null, completed: false, revision: JSON.stringify([title, partnerRole, nextStep, perspective]) };
   }
   const { title, scheduledDate, scheduledTime } = source.record;
-  return { title, dueDate: scheduledDate, completed: source.record.completed ?? false, revision: JSON.stringify([title, scheduledDate, scheduledTime, source.record.completed ?? false]) };
+  return { title, dueDate: scheduledDate, completed: source.record.completed ?? false, revision: JSON.stringify([title, scheduledDate, scheduledTime, source.record.completed ?? false]), priority: source.record.priority };
 }
 /** A projection, not an ownership assertion. Safe to use when comparing an unapproved browser record. */
 export function taskSnapshot({ title, dueDate, status, priority }: PlannerTodo): SourceSnapshot {
-  return { title, dueDate: dueDate || null, completed: status === "Done", revision: JSON.stringify([title, dueDate, status, priority ?? null]) };
+  return { title, dueDate: dueDate || null, completed: status === "Done", revision: JSON.stringify([title, dueDate, status, priority ?? null]), priority };
 }
 export function isQuotation(title: string) { return /\b(?:quote|quotation)\b/i.test(title); }
 export function isTerminal(item: ProactiveCase) { return item.workflowStatus === "resolved" || item.workflowStatus === "dismissed"; }
@@ -111,6 +126,8 @@ export function detectTriggers(state: WorkflowState, observations: readonly Owne
     }
     if (existing && isTerminal(existing)) continue;
     const add = (type: TriggerType, identity: unknown, reason: string) => {
+      // Source updates still invalidate stale questions even when that category is muted.
+      if (type !== "source_updated" && !isWorkflowCategoryEnabled(state.settings, triggerCategory(type, source.type))) return;
       const key = JSON.stringify([source.type, source.record.id, type, identity]);
       if (!existing?.handledTriggers.includes(key)) triggers.push({ sourceType: source.type, sourceId: source.record.id, type, key, reason, snapshot });
     };

@@ -2,6 +2,9 @@ import type { AppLocale } from "../../i18n/config";
 import type { PartnerRole } from "../ai/contracts";
 import type { IdeaRecord, PlannerEvent, PlannerTodo } from "../workspace/browser-records";
 
+export const PROACTIVE_CATEGORIES = ["deadlines", "calendar", "followups"] as const;
+export type ProactiveCategory = typeof PROACTIVE_CATEGORIES[number];
+
 export const WORKFLOW_STATUSES = [
   "pending", "waiting_for_answer", "answered", "waiting_for_followup", "snoozed", "dismissed", "resolved",
 ] as const;
@@ -36,11 +39,16 @@ export type SourceSnapshot = {
   dueDate: string | null;
   completed: boolean;
   revision: string;
+  priority?: "urgent" | "attention" | "onTrack";
 };
 export type WorkflowSettings = {
   enabled: boolean;
   timeZone: string;
   maxVisibleQuestions: number;
+  /** Optional for backward compatibility with existing v1 local envelopes. */
+  maxQuestionsPerDay?: number;
+  /** Missing means all supported categories are enabled for existing v1 envelopes. */
+  notificationCategories?: ProactiveCategory[];
 };
 export type WorkflowAnswer = { id: string; questionId: string; text: string; answeredAt: string };
 export type WorkflowInference = {
@@ -193,4 +201,5 @@ export type ProactiveInsight = {
   question: WorkflowQuestion;
   lastAnswer: WorkflowAnswer | null;
   nextFollowUpAt: string | null;
+  priorityReasons: string[];
 };

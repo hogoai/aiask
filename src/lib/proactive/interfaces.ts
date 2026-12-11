@@ -1,6 +1,7 @@
 import { defaultLocale } from "../../i18n/config";
 import type { InferenceProposal, ProactiveCase, ProactiveInsight, QuestionGeneratorInput, QuestionGeneratorOutput, WorkflowAnswer, WorkflowContext, WorkflowState, WorkspaceCoachHandoff } from "./contracts";
-import { isQuotation, WorkflowError } from "./rules";
+import { isQuotation, isWorkflowCategoryEnabled, triggerCategory, WorkflowError, zonedDateKey } from "./rules";
+import { scoreWorkflowCase } from "./scoring";
 
 export const DRAWINGS_BLOCKER = "Waiting for final design drawings.";
 
@@ -73,14 +74,19 @@ export function workflowSuggestion(item: ProactiveCase): string | null {
     : "Would you like help working out a small next step around this blocker?";
 }
 
-export function selectProactiveInsights(state: WorkflowState): ProactiveInsight[] {
+export function selectProactiveInsights(state: WorkflowState, now = new Date()): ProactiveInsight[] {
   if (!state.settings.enabled) return [];
-  return state.cases.filter(item => item.workflowStatus === "waiting_for_answer" && item.currentQuestion)
-    .slice(0, 1).map(item => ({
+  const today = zonedDateKey(now, state.settings.timeZone);
+  return state.cases.filter(item => item.workflowStatus === "waiting_for_answer" && item.currentQuestion &&
+    isWorkflowCategoryEnabled(state.settings, triggerCategory(item.triggerType, item.sourceType)))
+    .map(item => ({ item, score: scoreWorkflowCase(item, today) }))
+    .sort((a, b) => b.score.score - a.score.score || a.item.id.localeCompare(b.item.id))
+    .slice(0, state.settings.maxVisibleQuestions)
+    .map(({ item, score }) => ({
       caseId: item.id, sourceType: item.sourceType, sourceId: item.sourceId, sourceTitle: item.sourceSnapshot.title,
       partnerRole: item.assignedRoleId, triggerReason: item.triggerReason, question: { ...item.currentQuestion! },
       lastAnswer: item.memory.answers.length ? { ...item.memory.answers[item.memory.answers.length - 1] } : null,
-      nextFollowUpAt: item.nextFollowUpAt,
+      nextFollowUpAt: item.nextFollowUpAt, priorityReasons: score.reasons,
     }));
 }
 

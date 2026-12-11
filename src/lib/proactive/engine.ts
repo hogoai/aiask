@@ -1,6 +1,7 @@
-import type { OwnedSourceObservation, ProactiveCase, WorkflowCommand, WorkflowHistoryEntry, WorkflowInference, WorkflowSettings, WorkflowState, WorkflowStatus, WorkflowTrigger } from "./contracts";
+import { PROACTIVE_CATEGORIES, type OwnedSourceObservation, type ProactiveCase, type WorkflowCommand, type WorkflowHistoryEntry, type WorkflowInference, type WorkflowSettings, type WorkflowState, type WorkflowStatus, type WorkflowTrigger } from "./contracts";
 import { buildQuestionInput, DRAWINGS_BLOCKER, generateRuleQuestion, proposeAnswerInferences } from "./interfaces";
-import { assertClock, assertObservations, assertOwner, detectTriggers, isTerminal, isTimeZone, normalizeFollowUpTime, sourceSnapshot, triggerRole, WorkflowError, zonedDateKey } from "./rules";
+import { assertClock, assertObservations, assertOwner, dailyQuestionLimit, detectTriggers, isTerminal, isTimeZone, isWorkflowCategoryEnabled, normalizeFollowUpTime, sourceSnapshot, triggerCategory, triggerRole, WorkflowError, zonedDateKey } from "./rules";
+import { scoreWorkflowCase } from "./scoring";
 
 export const ALLOWED_TRANSITIONS: Readonly<Record<WorkflowStatus, readonly WorkflowStatus[]>> = {
   pending: ["waiting_for_answer", "snoozed", "dismissed", "resolved"],
@@ -11,13 +12,18 @@ export const ALLOWED_TRANSITIONS: Readonly<Record<WorkflowStatus, readonly Workf
   dismissed: ["pending"], // Explicit restart after a fresh source review only; detectors still skip terminal Cases.
   resolved: ["pending"],
 };
+
+function questionsAskedOn(cases: readonly ProactiveCase[], today: string, timeZone: string) {
+  return cases.reduce((count, item) => count + item.memory.questions.filter(question =>
+    zonedDateKey(new Date(question.askedAt), timeZone) === today).length, 0);
+}
 type Runtime = { newId?: () => string };
 const id = (runtime: Runtime) => (runtime.newId ?? (() => crypto.randomUUID()))();
 
 export function createWorkflowState(ownerId: string, timeZone = "UTC"): WorkflowState {
   assertOwner(ownerId);
   if (!isTimeZone(timeZone)) throw new WorkflowError("invalid_timezone");
-  return { version: 1, ownerId, settings: { enabled: true, timeZone, maxVisibleQuestions: 1 }, cases: [] };
+  return { version: 1, ownerId, settings: { enabled: true, timeZone, maxVisibleQuestions: 1, maxQuestionsPerDay: 1, notificationCategories: [...PROACTIVE_CATEGORIES] }, cases: [] };
 }
 
 /** A reviewed existing task can request clarification without pretending it was just created. */
@@ -58,10 +64,23 @@ export function holdQuestionsForSourceReview(state: WorkflowState, caseIds: read
 }
 
 export function setWorkflowSettings(state: WorkflowState, changes: Partial<WorkflowSettings>): WorkflowState {
-  const settings = { ...state.settings, ...changes };
+  const settings: WorkflowSettings = {
+    enabled: changes.enabled ?? state.settings.enabled,
+    timeZone: changes.timeZone ?? state.settings.timeZone,
+    maxVisibleQuestions: changes.maxVisibleQuestions ?? state.settings.maxVisibleQuestions,
+    maxQuestionsPerDay: changes.maxQuestionsPerDay ?? state.settings.maxQuestionsPerDay ?? 1,
+    notificationCategories: [...(changes.notificationCategories ?? state.settings.notificationCategories ?? PROACTIVE_CATEGORIES)],
+  };
   if (typeof settings.enabled !== "boolean" || !isTimeZone(settings.timeZone) ||
-    !Number.isInteger(settings.maxVisibleQuestions) || settings.maxVisibleQuestions < 1 || settings.maxVisibleQuestions > 3) throw new WorkflowError("invalid_settings");
-  return settings.enabled === state.settings.enabled && settings.timeZone === state.settings.timeZone && settings.maxVisibleQuestions === state.settings.maxVisibleQuestions
+    !Number.isInteger(settings.maxVisibleQuestions) || settings.maxVisibleQuestions < 1 || settings.maxVisibleQuestions > 3 ||
+    !Number.isInteger(settings.maxQuestionsPerDay) || settings.maxQuestionsPerDay! < 1 || settings.maxQuestionsPerDay! > 3 ||
+    !Array.isArray(settings.notificationCategories) || new Set(settings.notificationCategories).size !== settings.notificationCategories.length ||
+    settings.notificationCategories.some(category => !PROACTIVE_CATEGORIES.includes(category))) throw new WorkflowError("invalid_settings");
+  return settings.enabled === state.settings.enabled && settings.timeZone === state.settings.timeZone &&
+    settings.maxVisibleQuestions === state.settings.maxVisibleQuestions &&
+    settings.maxQuestionsPerDay === (state.settings.maxQuestionsPerDay ?? 1) &&
+    settings.notificationCategories!.length === (state.settings.notificationCategories ?? PROACTIVE_CATEGORIES).length &&
+    settings.notificationCategories!.every(category => (state.settings.notificationCategories ?? PROACTIVE_CATEGORIES).includes(category))
     ? state : { ...state, settings };
 }
 
@@ -128,12 +147,17 @@ export function advanceWorkflows(state: WorkflowState, observations: readonly Ow
   }
   if (!next.settings.enabled) return next;
   const today = zonedDateKey(now, next.settings.timeZone);
-  const alreadyAskedToday = next.cases.some(item => item.lastAskedAt &&
-    zonedDateKey(new Date(item.lastAskedAt), next.settings.timeZone) === today);
-  let available = alreadyAskedToday ? 0 : Math.max(0, 1 - next.cases.filter(item => item.workflowStatus === "waiting_for_answer").length);
-  for (const item of next.cases) {
+  const askedToday = questionsAskedOn(next.cases, today, next.settings.timeZone);
+  const visibleCount = next.cases.filter(item => item.workflowStatus === "waiting_for_answer" &&
+    isWorkflowCategoryEnabled(next.settings, triggerCategory(item.triggerType, item.sourceType))).length;
+  let available = Math.min(Math.max(0, dailyQuestionLimit(next.settings) - askedToday),
+    Math.max(0, next.settings.maxVisibleQuestions - visibleCount));
+  const queue = next.cases.filter(item => item.workflowStatus === "pending" &&
+    isWorkflowCategoryEnabled(next.settings, triggerCategory(item.triggerType, item.sourceType)))
+    .map(item => ({ item, score: scoreWorkflowCase(item, today).score }))
+    .sort((a, b) => b.score - a.score || a.item.id.localeCompare(b.item.id));
+  for (const { item } of queue) {
     if (available <= 0) break;
-    if (item.workflowStatus !== "pending") continue;
     // Do not ask from a cached snapshot without a current, owned source observation.
     if (!observations.some(observation => observation.source.type === item.sourceType && observation.source.record.id === item.sourceId)) continue;
     next = applyWorkflowCommand(next, { type: "ask", caseId: item.id, output: generateRuleQuestion(buildQuestionInput(item)) }, now, runtime);
@@ -157,10 +181,12 @@ export function applyWorkflowCommand(state: WorkflowState, command: WorkflowComm
   if (command.type === "ask") {
     const output = command.output;
     const today = zonedDateKey(now, state.settings.timeZone);
-    const alreadyAskedToday = state.cases.some(entry => entry.lastAskedAt &&
-      zonedDateKey(new Date(entry.lastAskedAt), state.settings.timeZone) === today);
+    const askedToday = questionsAskedOn(state.cases, today, state.settings.timeZone);
+    const visibleCount = state.cases.filter(entry => entry.workflowStatus === "waiting_for_answer" &&
+      isWorkflowCategoryEnabled(state.settings, triggerCategory(entry.triggerType, entry.sourceType))).length;
     if (!state.settings.enabled || item.workflowStatus !== "pending" ||
-      alreadyAskedToday || state.cases.filter(entry => entry.workflowStatus === "waiting_for_answer").length >= 1) throw new WorkflowError("question_not_available");
+      askedToday >= dailyQuestionLimit(state.settings) || visibleCount >= state.settings.maxVisibleQuestions ||
+      !isWorkflowCategoryEnabled(state.settings, triggerCategory(item.triggerType, item.sourceType))) throw new WorkflowError("question_not_available");
     if (output.caseId !== item.id || output.triggerKey !== item.triggerKey || output.sourceRevision !== item.sourceSnapshot.revision ||
       output.partnerRole !== item.assignedRoleId || output.locale !== "en" || typeof output.question !== "string" || !output.question.trim() || output.question.length > 500) throw new WorkflowError("stale_or_invalid_question");
     const question = { id: id(runtime), text: output.question, askedAt: at, triggerKey: item.triggerKey, sourceRevision: item.sourceSnapshot.revision, invalidatedAt: null };
