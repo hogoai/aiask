@@ -175,9 +175,12 @@ if [[ "$b_status" -eq 0 ]] || ! grep -Fq "proactive_version_conflict" "$b_log"; 
 fi
 
 sed \
-  -e 's/public.save_personal_proactive_state(1,/public.save_personal_proactive_state(2,/' \
-  -e 's/0000000001983/0000000001984/' \
+  -e "s/^  1,'00000000-0000-4000-8000-000000001983'::uuid,/  2,'00000000-0000-4000-8000-000000001984'::uuid,/" \
   "$b_sql" > "$c_sql"
+if ! grep -Fq "  2,'00000000-0000-4000-8000-000000001984'::uuid," "$c_sql"; then
+  echo "Current-version retry fixture did not update its expected version and request ID." >&2
+  exit 1
+fi
 set +e
 docker exec -i "$db_container" psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 <"$c_sql" >"$c_log" 2>&1
 c_status=$?
