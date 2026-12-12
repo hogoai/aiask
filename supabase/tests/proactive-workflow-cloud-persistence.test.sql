@@ -276,7 +276,7 @@ select throws_ok(
 select is(
   (select saved_version from public.save_personal_proactive_state(
     0,'00000000-0000-4000-8000-000000001192'::uuid,
-    current_setting('aiask.ci.proactive_legacy_action_state')::jsonb,true)),
+    current_setting('aiask.ci.proactive_legacy_duplicate_state')::jsonb,true)),
   1::bigint,
   'explicit initial legacy import preserves duplicate historical question entries'
 );
