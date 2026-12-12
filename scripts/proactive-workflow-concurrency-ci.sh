@@ -10,6 +10,7 @@ c_sql="$run_dir/session-c.sql"
 a_log="$run_dir/session-a.log"
 b_log="$run_dir/session-b.log"
 c_log="$run_dir/session-c.log"
+db_container="supabase_db_aiask-migration-ci"
 a_pid=""
 b_pid=""
 
@@ -19,6 +20,11 @@ cleanup() {
   supabase db query --local "delete from auth.users where id = '$fixture_user'::uuid;" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
+
+if ! docker inspect "$db_container" --format '{{.State.Running}}' 2>/dev/null | grep -Fxq true; then
+  echo "The isolated Supabase PostgreSQL container is unavailable." >&2
+  exit 1
+fi
 
 # This test only targets the disposable local PostgreSQL service created by this workflow.
 supabase db query --local "$(cat <<'SQL'
@@ -50,52 +56,41 @@ SQL
 )"
 
 cat > "$a_sql" <<'SQL'
-/* pg_sleep(8) lock hold */
-WITH session_context AS MATERIALIZED (
-  SELECT pg_catalog.set_config('role','authenticated',true) AS role_context,
-    pg_catalog.set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000198',true) AS claim_sub,
-    pg_catalog.set_config('request.jwt.claims','{"sub":"00000000-0000-4000-8000-000000000198","role":"authenticated"}',true) AS claims
-),
-saved AS MATERIALIZED (
-  SELECT result.saved_version
-  FROM session_context
-  CROSS JOIN LATERAL public.save_personal_proactive_state(
-    1,'00000000-0000-4000-8000-000000001982'::uuid,
-    pg_catalog.jsonb_build_object(
-      'version',1,'ownerId','00000000-0000-4000-8000-000000000198',
-      'settings',pg_catalog.jsonb_build_object('enabled',true,'timeZone','UTC','maxVisibleQuestions',1,
-        'maxQuestionsPerDay',1,'notificationCategories',array['deadlines','calendar','followups']),
-      'cases',pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object(
-        'id','race-case-a','ownerId','00000000-0000-4000-8000-000000000198',
-        'sourceType','task','sourceId','race-task-a','triggerKey','race-trigger-a',
-        'sourceSnapshot',pg_catalog.jsonb_build_object('revision','race-revision-a'),
-        'currentQuestion',pg_catalog.jsonb_build_object('id','race-question-a','text','Synthetic race question A',
+begin;
+set local role authenticated;
+select pg_catalog.set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000198',true);
+select pg_catalog.set_config('request.jwt.claims','{"sub":"00000000-0000-4000-8000-000000000198","role":"authenticated"}',true);
+select * from public.save_personal_proactive_state(
+  1,'00000000-0000-4000-8000-000000001982'::uuid,
+  pg_catalog.jsonb_build_object(
+    'version',1,'ownerId','00000000-0000-4000-8000-000000000198',
+    'settings',pg_catalog.jsonb_build_object('enabled',true,'timeZone','UTC','maxVisibleQuestions',1,
+      'maxQuestionsPerDay',1,'notificationCategories',array['deadlines','calendar','followups']),
+    'cases',pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object(
+      'id','race-case-a','ownerId','00000000-0000-4000-8000-000000000198',
+      'sourceType','task','sourceId','race-task-a','triggerKey','race-trigger-a',
+      'sourceSnapshot',pg_catalog.jsonb_build_object('revision','race-revision-a'),
+      'currentQuestion',pg_catalog.jsonb_build_object('id','race-question-a','text','Synthetic race question A',
+        'askedAt',pg_catalog.to_char(pg_catalog.transaction_timestamp() at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+        'triggerKey','race-trigger-a','sourceRevision','race-revision-a','invalidatedAt',null),
+      'memory',pg_catalog.jsonb_build_object('questions',pg_catalog.jsonb_build_array(
+        pg_catalog.jsonb_build_object('id','race-question-a','text','Synthetic race question A',
           'askedAt',pg_catalog.to_char(pg_catalog.transaction_timestamp() at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
-          'triggerKey','race-trigger-a','sourceRevision','race-revision-a','invalidatedAt',null),
-        'memory',pg_catalog.jsonb_build_object('questions',pg_catalog.jsonb_build_array(
-          pg_catalog.jsonb_build_object('id','race-question-a','text','Synthetic race question A',
-            'askedAt',pg_catalog.to_char(pg_catalog.transaction_timestamp() at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
-            'triggerKey','race-trigger-a','sourceRevision','race-revision-a','invalidatedAt',null)
-        ))
+          'triggerKey','race-trigger-a','sourceRevision','race-revision-a','invalidatedAt',null)
       ))
-    )
-  ) AS result
-),
-held AS MATERIALIZED (
-  SELECT pg_catalog.pg_sleep(8) AS delayed FROM saved
-)
-SELECT saved.saved_version FROM saved CROSS JOIN held;
+    ))
+  )
+);
+select pg_catalog.pg_sleep(8);
+commit;
 SQL
 
 cat > "$b_sql" <<'SQL'
-WITH session_context AS MATERIALIZED (
-  SELECT pg_catalog.set_config('role','authenticated',true) AS role_context,
-    pg_catalog.set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000198',true) AS claim_sub,
-    pg_catalog.set_config('request.jwt.claims','{"sub":"00000000-0000-4000-8000-000000000198","role":"authenticated"}',true) AS claims
-)
-SELECT result.saved_version
-FROM session_context
-CROSS JOIN LATERAL public.save_personal_proactive_state(
+begin;
+set local role authenticated;
+select pg_catalog.set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000198',true);
+select pg_catalog.set_config('request.jwt.claims','{"sub":"00000000-0000-4000-8000-000000000198","role":"authenticated"}',true);
+select * from public.save_personal_proactive_state(
   1,'00000000-0000-4000-8000-000000001983'::uuid,
   pg_catalog.jsonb_build_object(
     'version',1,'ownerId','00000000-0000-4000-8000-000000000198',
@@ -115,10 +110,11 @@ CROSS JOIN LATERAL public.save_personal_proactive_state(
       ))
     ))
   )
-) AS result;
+);
+commit;
 SQL
 
-supabase db query --local "$(cat "$a_sql")" >"$a_log" 2>&1 &
+docker exec -i "$db_container" psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 <"$a_sql" >"$a_log" 2>&1 &
 a_pid=$!
 
 # Wait until session A has acquired the Workspace lock and entered its deliberate hold.
@@ -138,7 +134,7 @@ if [[ "$hold_seen" -ne 1 ]]; then
   exit 1
 fi
 
-supabase db query --local "$(cat "$b_sql")" >"$b_log" 2>&1 &
+docker exec -i "$db_container" psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 <"$b_sql" >"$b_log" 2>&1 &
 b_pid=$!
 
 # Require evidence that session B is blocked on an advisory lock before A releases it.
@@ -177,11 +173,12 @@ if [[ "$b_status" -eq 0 ]] || ! grep -Fq "proactive_version_conflict" "$b_log"; 
   exit 1
 fi
 
-set +e
-supabase db query --local "$(sed \
+sed \
   -e 's/public.save_personal_proactive_state(1,/public.save_personal_proactive_state(2,/' \
   -e 's/0000000001983/0000000001984/' \
-  "$b_sql")" >"$c_log" 2>&1
+  "$b_sql" > "$c_sql"
+set +e
+docker exec -i "$db_container" psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 <"$c_sql" >"$c_log" 2>&1
 c_status=$?
 set -e
 if [[ "$c_status" -eq 0 ]] || ! grep -Fq "proactive_daily_question_limit" "$c_log"; then
