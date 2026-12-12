@@ -48,13 +48,15 @@ SQL
 )"
 
 cat > "$a_sql" <<'SQL'
-begin;
-set local role authenticated;
-select set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000198',true);
-select set_config('request.jwt.claims','{"sub":"00000000-0000-4000-8000-000000000198","role":"authenticated"}',true);
-select * from public.save_personal_proactive_state(
-  1,'00000000-0000-4000-8000-000000001982'::uuid,
-  pg_catalog.jsonb_build_object(
+DO $race_a$/* pg_sleep(8) */
+DECLARE
+  v_saved_version bigint;
+  v_state jsonb;
+BEGIN
+  EXECUTE 'SET LOCAL ROLE authenticated';
+  PERFORM pg_catalog.set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000198',true);
+  PERFORM pg_catalog.set_config('request.jwt.claims','{"sub":"00000000-0000-4000-8000-000000000198","role":"authenticated"}',true);
+  v_state := pg_catalog.jsonb_build_object(
     'version',1,'ownerId','00000000-0000-4000-8000-000000000198',
     'settings',pg_catalog.jsonb_build_object('enabled',true,'timeZone','UTC','maxVisibleQuestions',1,
       'maxQuestionsPerDay',1,'notificationCategories',array['deadlines','calendar','followups']),
@@ -71,20 +73,27 @@ select * from public.save_personal_proactive_state(
           'triggerKey','race-trigger-a','sourceRevision','race-revision-a','invalidatedAt',null)
       ))
     ))
-  )
-);
-select pg_catalog.pg_sleep(8);
-commit;
+  );
+  SELECT saved_version INTO v_saved_version
+  FROM public.save_personal_proactive_state(1,'00000000-0000-4000-8000-000000001982'::uuid,v_state);
+  IF v_saved_version <> 2 THEN
+    RAISE EXCEPTION 'proactive_race_first_write_failed';
+  END IF;
+  PERFORM pg_catalog.pg_sleep(8);
+END;
+$race_a$;
 SQL
 
 cat > "$b_sql" <<'SQL'
-begin;
-set local role authenticated;
-select set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000198',true);
-select set_config('request.jwt.claims','{"sub":"00000000-0000-4000-8000-000000000198","role":"authenticated"}',true);
-select * from public.save_personal_proactive_state(
-  1,'00000000-0000-4000-8000-000000001983'::uuid,
-  pg_catalog.jsonb_build_object(
+DO $race_b$
+DECLARE
+  v_saved_version bigint;
+  v_state jsonb;
+BEGIN
+  EXECUTE 'SET LOCAL ROLE authenticated';
+  PERFORM pg_catalog.set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000198',true);
+  PERFORM pg_catalog.set_config('request.jwt.claims','{"sub":"00000000-0000-4000-8000-000000000198","role":"authenticated"}',true);
+  v_state := pg_catalog.jsonb_build_object(
     'version',1,'ownerId','00000000-0000-4000-8000-000000000198',
     'settings',pg_catalog.jsonb_build_object('enabled',true,'timeZone','UTC','maxVisibleQuestions',1,
       'maxQuestionsPerDay',1,'notificationCategories',array['deadlines','calendar','followups']),
@@ -101,9 +110,32 @@ select * from public.save_personal_proactive_state(
           'triggerKey','race-trigger-b','sourceRevision','race-revision-b','invalidatedAt',null)
       ))
     ))
-  )
-);
-commit;
+  );
+
+  -- First attempt with the stale version must wait for session A and conflict.
+  BEGIN
+    SELECT saved_version INTO v_saved_version
+    FROM public.save_personal_proactive_state(1,'00000000-0000-4000-8000-000000001983'::uuid,v_state);
+    RAISE EXCEPTION 'proactive_stale_conflict_missing';
+  EXCEPTION WHEN SQLSTATE '40001' THEN
+    IF SQLERRM <> 'proactive_version_conflict' THEN
+      RAISE;
+    END IF;
+  END;
+
+  -- Retrying with the now-current version must still respect the shared daily limit.
+  BEGIN
+    SELECT saved_version INTO v_saved_version
+    FROM public.save_personal_proactive_state(2,'00000000-0000-4000-8000-000000001984'::uuid,v_state);
+    RAISE EXCEPTION 'proactive_quota_rejection_missing';
+  EXCEPTION WHEN SQLSTATE '22023' THEN
+    IF SQLERRM <> 'proactive_daily_question_limit' THEN
+      RAISE;
+    END IF;
+    RAISE EXCEPTION USING ERRCODE='P0001', MESSAGE='proactive_daily_question_limit';
+  END;
+END;
+$race_b$;
 SQL
 
 supabase db query --local "$(cat "$a_sql")" >"$a_log" 2>&1 &
@@ -159,9 +191,9 @@ if [[ "$a_status" -ne 0 ]]; then
   echo "The first isolated session failed unexpectedly." >&2
   exit 1
 fi
-if [[ "$b_status" -eq 0 ]] || ! grep -Fq "proactive_version_conflict" "$b_log"; then
+if [[ "$b_status" -eq 0 ]] || ! grep -Fq "proactive_daily_question_limit" "$b_log"; then
   cat "$b_log"
-  echo "The competing session did not fail with the expected stale-version conflict." >&2
+  echo "The competing session was not rejected by the UTC daily quota after its stale-version conflict." >&2
   exit 1
 fi
 
@@ -189,4 +221,4 @@ $verify$;
 SQL
 )"
 
-echo "Two-session race passed: one question persisted, competing stale write rejected."
+echo "Two-session race passed: stale write conflicted and the daily quota rejected the retry."
