@@ -6,8 +6,10 @@ run_dir="${RUNNER_TEMP}/aiask-proactive-concurrency"
 mkdir -p "$run_dir"
 a_sql="$run_dir/session-a.sql"
 b_sql="$run_dir/session-b.sql"
+c_sql="$run_dir/session-c.sql"
 a_log="$run_dir/session-a.log"
 b_log="$run_dir/session-b.log"
+c_log="$run_dir/session-c.log"
 a_pid=""
 b_pid=""
 
@@ -48,52 +50,54 @@ SQL
 )"
 
 cat > "$a_sql" <<'SQL'
-DO $race_a$/* pg_sleep(8) */
-DECLARE
-  v_saved_version bigint;
-  v_state jsonb;
-BEGIN
-  EXECUTE 'SET LOCAL ROLE authenticated';
-  PERFORM pg_catalog.set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000198',true);
-  PERFORM pg_catalog.set_config('request.jwt.claims','{"sub":"00000000-0000-4000-8000-000000000198","role":"authenticated"}',true);
-  v_state := pg_catalog.jsonb_build_object(
-    'version',1,'ownerId','00000000-0000-4000-8000-000000000198',
-    'settings',pg_catalog.jsonb_build_object('enabled',true,'timeZone','UTC','maxVisibleQuestions',1,
-      'maxQuestionsPerDay',1,'notificationCategories',array['deadlines','calendar','followups']),
-    'cases',pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object(
-      'id','race-case-a','ownerId','00000000-0000-4000-8000-000000000198',
-      'sourceType','task','sourceId','race-task-a','triggerKey','race-trigger-a',
-      'sourceSnapshot',pg_catalog.jsonb_build_object('revision','race-revision-a'),
-      'currentQuestion',pg_catalog.jsonb_build_object('id','race-question-a','text','Synthetic race question A',
-        'askedAt',pg_catalog.to_char(pg_catalog.transaction_timestamp() at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
-        'triggerKey','race-trigger-a','sourceRevision','race-revision-a','invalidatedAt',null),
-      'memory',pg_catalog.jsonb_build_object('questions',pg_catalog.jsonb_build_array(
-        pg_catalog.jsonb_build_object('id','race-question-a','text','Synthetic race question A',
+/* pg_sleep(8) lock hold */
+WITH session_context AS MATERIALIZED (
+  SELECT pg_catalog.set_config('role','authenticated',true) AS role_context,
+    pg_catalog.set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000198',true) AS claim_sub,
+    pg_catalog.set_config('request.jwt.claims','{"sub":"00000000-0000-4000-8000-000000000198","role":"authenticated"}',true) AS claims
+),
+saved AS MATERIALIZED (
+  SELECT result.saved_version
+  FROM session_context
+  CROSS JOIN LATERAL public.save_personal_proactive_state(
+    1,'00000000-0000-4000-8000-000000001982'::uuid,
+    pg_catalog.jsonb_build_object(
+      'version',1,'ownerId','00000000-0000-4000-8000-000000000198',
+      'settings',pg_catalog.jsonb_build_object('enabled',true,'timeZone','UTC','maxVisibleQuestions',1,
+        'maxQuestionsPerDay',1,'notificationCategories',array['deadlines','calendar','followups']),
+      'cases',pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object(
+        'id','race-case-a','ownerId','00000000-0000-4000-8000-000000000198',
+        'sourceType','task','sourceId','race-task-a','triggerKey','race-trigger-a',
+        'sourceSnapshot',pg_catalog.jsonb_build_object('revision','race-revision-a'),
+        'currentQuestion',pg_catalog.jsonb_build_object('id','race-question-a','text','Synthetic race question A',
           'askedAt',pg_catalog.to_char(pg_catalog.transaction_timestamp() at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
-          'triggerKey','race-trigger-a','sourceRevision','race-revision-a','invalidatedAt',null)
+          'triggerKey','race-trigger-a','sourceRevision','race-revision-a','invalidatedAt',null),
+        'memory',pg_catalog.jsonb_build_object('questions',pg_catalog.jsonb_build_array(
+          pg_catalog.jsonb_build_object('id','race-question-a','text','Synthetic race question A',
+            'askedAt',pg_catalog.to_char(pg_catalog.transaction_timestamp() at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+            'triggerKey','race-trigger-a','sourceRevision','race-revision-a','invalidatedAt',null)
+        ))
       ))
-    ))
-  );
-  SELECT saved_version INTO v_saved_version
-  FROM public.save_personal_proactive_state(1,'00000000-0000-4000-8000-000000001982'::uuid,v_state);
-  IF v_saved_version <> 2 THEN
-    RAISE EXCEPTION 'proactive_race_first_write_failed';
-  END IF;
-  PERFORM pg_catalog.pg_sleep(8);
-END;
-$race_a$;
+    )
+  ) AS result
+),
+held AS MATERIALIZED (
+  SELECT pg_catalog.pg_sleep(8) AS delayed FROM saved
+)
+SELECT saved.saved_version FROM saved CROSS JOIN held;
 SQL
 
 cat > "$b_sql" <<'SQL'
-DO $race_b$
-DECLARE
-  v_saved_version bigint;
-  v_state jsonb;
-BEGIN
-  EXECUTE 'SET LOCAL ROLE authenticated';
-  PERFORM pg_catalog.set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000198',true);
-  PERFORM pg_catalog.set_config('request.jwt.claims','{"sub":"00000000-0000-4000-8000-000000000198","role":"authenticated"}',true);
-  v_state := pg_catalog.jsonb_build_object(
+WITH session_context AS MATERIALIZED (
+  SELECT pg_catalog.set_config('role','authenticated',true) AS role_context,
+    pg_catalog.set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000198',true) AS claim_sub,
+    pg_catalog.set_config('request.jwt.claims','{"sub":"00000000-0000-4000-8000-000000000198","role":"authenticated"}',true) AS claims
+)
+SELECT result.saved_version
+FROM session_context
+CROSS JOIN LATERAL public.save_personal_proactive_state(
+  1,'00000000-0000-4000-8000-000000001983'::uuid,
+  pg_catalog.jsonb_build_object(
     'version',1,'ownerId','00000000-0000-4000-8000-000000000198',
     'settings',pg_catalog.jsonb_build_object('enabled',true,'timeZone','UTC','maxVisibleQuestions',1,
       'maxQuestionsPerDay',1,'notificationCategories',array['deadlines','calendar','followups']),
@@ -110,32 +114,8 @@ BEGIN
           'triggerKey','race-trigger-b','sourceRevision','race-revision-b','invalidatedAt',null)
       ))
     ))
-  );
-
-  -- First attempt with the stale version must wait for session A and conflict.
-  BEGIN
-    SELECT saved_version INTO v_saved_version
-    FROM public.save_personal_proactive_state(1,'00000000-0000-4000-8000-000000001983'::uuid,v_state);
-    RAISE EXCEPTION 'proactive_stale_conflict_missing';
-  EXCEPTION WHEN SQLSTATE '40001' THEN
-    IF SQLERRM <> 'proactive_version_conflict' THEN
-      RAISE;
-    END IF;
-  END;
-
-  -- Retrying with the now-current version must still respect the shared daily limit.
-  BEGIN
-    SELECT saved_version INTO v_saved_version
-    FROM public.save_personal_proactive_state(2,'00000000-0000-4000-8000-000000001984'::uuid,v_state);
-    RAISE EXCEPTION 'proactive_quota_rejection_missing';
-  EXCEPTION WHEN SQLSTATE '22023' THEN
-    IF SQLERRM <> 'proactive_daily_question_limit' THEN
-      RAISE;
-    END IF;
-    RAISE EXCEPTION USING ERRCODE='P0001', MESSAGE='proactive_daily_question_limit';
-  END;
-END;
-$race_b$;
+  )
+) AS result;
 SQL
 
 supabase db query --local "$(cat "$a_sql")" >"$a_log" 2>&1 &
@@ -191,34 +171,37 @@ if [[ "$a_status" -ne 0 ]]; then
   echo "The first isolated session failed unexpectedly." >&2
   exit 1
 fi
-if [[ "$b_status" -eq 0 ]] || ! grep -Fq "proactive_daily_question_limit" "$b_log"; then
+if [[ "$b_status" -eq 0 ]] || ! grep -Fq "proactive_version_conflict" "$b_log"; then
   cat "$b_log"
-  echo "The competing session was not rejected by the UTC daily quota after its stale-version conflict." >&2
+  echo "The competing session did not fail with the expected stale-version conflict." >&2
+  exit 1
+fi
+
+set +e
+supabase db query --local "$(sed \
+  -e 's/public.save_personal_proactive_state(1,/public.save_personal_proactive_state(2,/' \
+  -e 's/0000000001983/0000000001984/' \
+  "$b_sql")" >"$c_log" 2>&1
+c_status=$?
+set -e
+if [[ "$c_status" -eq 0 ]] || ! grep -Fq "proactive_daily_question_limit" "$c_log"; then
+  cat "$c_log"
+  echo "The current-version retry was not rejected by the UTC daily question limit." >&2
   exit 1
 fi
 
 supabase db query --local "$(cat <<'SQL'
-do $verify$
-declare
-  v_version bigint;
-  v_case_count integer;
-  v_question_count bigint;
-begin
-  select s.version,
-    pg_catalog.jsonb_array_length(s.state->'cases'),
-    coalesce((select pg_catalog.sum(pg_catalog.jsonb_array_length(c.value->'memory'->'questions'))
-      from pg_catalog.jsonb_array_elements(s.state->'cases') as c(value)),0)
-  into v_version,v_case_count,v_question_count
+select 1 / case when coalesce((
+  select s.version=2
+    and pg_catalog.jsonb_array_length(s.state->'cases')=1
+    and coalesce((select pg_catalog.sum(pg_catalog.jsonb_array_length(c.value->'memory'->'questions'))
+      from pg_catalog.jsonb_array_elements(s.state->'cases') as c(value)),0)=1
   from public.proactive_workspace_state s
   join public.workspaces w on w.id=s.workspace_id
   where w.owner_id='00000000-0000-4000-8000-000000000198'::uuid
-    and w.kind='personal';
-  if v_version<>2 or v_case_count<>1 or v_question_count<>1 then
-    raise exception 'proactive_concurrent_issuance_result_invalid';
-  end if;
-end
-$verify$;
+    and w.kind='personal'
+),false) then 1 else 0 end as concurrent_question_result_verified;
 SQL
 )"
 
-echo "Two-session race passed: stale write conflicted and the daily quota rejected the retry."
+echo "Two-session race passed: stale write conflicted, latest-version retry hit the daily quota, and only one question persisted."
