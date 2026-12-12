@@ -95,7 +95,8 @@ test("daily question issuance uses UTC quotas, does not block unrelated writes, 
   assert.match(migration, /proactive_question_history_is_immutable/i);
   assert.match(migration, /proactive_duplicate_question/i);
   assert.match(migration, /proactive_question_timestamp_invalid/i);
-  assert.match(migration, /v_new_questions_today > pg_catalog\.greatest\(v_daily_limit::bigint - v_existing_questions_today, 0::bigint\)[\s\S]*?proactive_daily_question_limit/i);
+  assert.match(migration, /v_new_questions_today > greatest\(v_daily_limit::bigint - v_existing_questions_today, 0::bigint\)[\s\S]*?proactive_daily_question_limit/i);
+  assert.doesNotMatch(migration, /pg_catalog\.greatest/i);
   assert.match(migration, /group by c\.value->>'id',q\.value->>'triggerKey',q\.value->>'sourceRevision'[\s\S]*?proactive_duplicate_question/i);
   assert.match(migration, /p_preserve_legacy_question_history and p_expected_version <> 0/i);
   assert.match(migration, /proactive_state_capacity_reached/i);

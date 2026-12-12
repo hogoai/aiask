@@ -376,7 +376,7 @@ begin
     ));
 
   if not (not v_found and p_preserve_legacy_question_history)
-    and v_new_questions_today > pg_catalog.greatest(v_daily_limit::bigint - v_existing_questions_today, 0::bigint) then
+    and v_new_questions_today > greatest(v_daily_limit::bigint - v_existing_questions_today, 0::bigint) then
     raise exception using errcode='22023', message='proactive_daily_question_limit';
   end if;
 
