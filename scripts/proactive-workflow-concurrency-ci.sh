@@ -174,13 +174,37 @@ if [[ "$b_status" -eq 0 ]] || ! grep -Fq "proactive_version_conflict" "$b_log"; 
   exit 1
 fi
 
-sed \
-  -e "s/^  1,'00000000-0000-4000-8000-000000001983'::uuid,/  2,'00000000-0000-4000-8000-000000001984'::uuid,/" \
-  "$b_sql" > "$c_sql"
-if ! grep -Fq "  2,'00000000-0000-4000-8000-000000001984'::uuid," "$c_sql"; then
-  echo "Current-version retry fixture did not update its expected version and request ID." >&2
-  exit 1
-fi
+cat > "$c_sql" <<'SQL'
+begin;
+set local role authenticated;
+select pg_catalog.set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000198',true);
+select pg_catalog.set_config('request.jwt.claims','{"sub":"00000000-0000-4000-8000-000000000198","role":"authenticated"}',true);
+select * from public.save_personal_proactive_state(
+  2,'00000000-0000-4000-8000-000000001984'::uuid,
+  (
+    select pg_catalog.jsonb_set(
+      s.state,
+      '{cases}',
+      s.state->'cases' || pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object(
+        'id','race-case-b','ownerId','00000000-0000-4000-8000-000000000198',
+        'sourceType','task','sourceId','race-task-b','triggerKey','race-trigger-b',
+        'sourceSnapshot',pg_catalog.jsonb_build_object('revision','race-revision-b'),
+        'currentQuestion',pg_catalog.jsonb_build_object('id','race-question-b','text','Synthetic race question B',
+          'askedAt',pg_catalog.to_char(pg_catalog.transaction_timestamp() at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+          'triggerKey','race-trigger-b','sourceRevision','race-revision-b','invalidatedAt',null),
+        'memory',pg_catalog.jsonb_build_object('questions',pg_catalog.jsonb_build_array(
+          pg_catalog.jsonb_build_object('id','race-question-b','text','Synthetic race question B',
+            'askedAt',pg_catalog.to_char(pg_catalog.transaction_timestamp() at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+            'triggerKey','race-trigger-b','sourceRevision','race-revision-b','invalidatedAt',null)
+        ))
+      ))
+    )
+    from public.proactive_workspace_state s
+    where s.state->>'ownerId'='00000000-0000-4000-8000-000000000198'
+  )
+);
+commit;
+SQL
 set +e
 docker exec -i "$db_container" psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 <"$c_sql" >"$c_log" 2>&1
 c_status=$?
