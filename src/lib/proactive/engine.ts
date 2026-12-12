@@ -13,9 +13,9 @@ export const ALLOWED_TRANSITIONS: Readonly<Record<WorkflowStatus, readonly Workf
   resolved: ["pending"],
 };
 
-function questionsAskedOn(cases: readonly ProactiveCase[], today: string, timeZone: string) {
+function questionsAskedOn(cases: readonly ProactiveCase[], utcDay: string) {
   return cases.reduce((count, item) => count + item.memory.questions.filter(question =>
-    zonedDateKey(new Date(question.askedAt), timeZone) === today).length, 0);
+    new Date(question.askedAt).toISOString().slice(0, 10) === utcDay).length, 0);
 }
 type Runtime = { newId?: () => string };
 const id = (runtime: Runtime) => (runtime.newId ?? (() => crypto.randomUUID()))();
@@ -147,7 +147,7 @@ export function advanceWorkflows(state: WorkflowState, observations: readonly Ow
   }
   if (!next.settings.enabled) return next;
   const today = zonedDateKey(now, next.settings.timeZone);
-  const askedToday = questionsAskedOn(next.cases, today, next.settings.timeZone);
+  const askedToday = questionsAskedOn(next.cases, now.toISOString().slice(0, 10));
   const visibleCount = next.cases.filter(item => item.workflowStatus === "waiting_for_answer" &&
     isWorkflowCategoryEnabled(next.settings, triggerCategory(item.triggerType, item.sourceType))).length;
   let available = Math.min(Math.max(0, dailyQuestionLimit(next.settings) - askedToday),
@@ -180,8 +180,7 @@ export function applyWorkflowCommand(state: WorkflowState, command: WorkflowComm
   const at = now.toISOString();
   if (command.type === "ask") {
     const output = command.output;
-    const today = zonedDateKey(now, state.settings.timeZone);
-    const askedToday = questionsAskedOn(state.cases, today, state.settings.timeZone);
+    const askedToday = questionsAskedOn(state.cases, now.toISOString().slice(0, 10));
     const visibleCount = state.cases.filter(entry => entry.workflowStatus === "waiting_for_answer" &&
       isWorkflowCategoryEnabled(state.settings, triggerCategory(entry.triggerType, entry.sourceType))).length;
     if (!state.settings.enabled || item.workflowStatus !== "pending" ||

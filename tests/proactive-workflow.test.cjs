@@ -278,6 +278,22 @@ test("at most one new question is asked per day while other sources stay queued"
   assert.throws(() => setWorkflowSettings(state, { maxVisibleQuestions: 6 }), /invalid_settings/);
 });
 
+test("daily question quota uses a shared UTC day across scheduling timezone changes", () => {
+  const sources = ["utc-a", "utc-b"].map(id => observation(id));
+  const firstInstant = new Date("2026-11-18T01:00:00.000Z");
+  const laterSameUtcDay = new Date("2026-11-18T23:00:00.000Z");
+  let state = advanceWorkflows(
+    setWorkflowSettings(fresh(), { maxVisibleQuestions: 2, maxQuestionsPerDay: 1 }),
+    sources,
+    firstInstant,
+  );
+  assert.equal(selectProactiveInsights(state).length, 1);
+  state = setWorkflowSettings(state, { timeZone: "Asia/Tokyo" });
+  state = advanceWorkflows(state, sources, laterSameUtcDay);
+  assert.equal(selectProactiveInsights(state).length, 1);
+  assert.equal(state.cases.filter(row => row.workflowStatus === "pending").length, 1);
+});
+
 test("deadline rules use the selected IANA time zone rather than host time", () => {
   const source = observation("due", { title: "Submit deliverable", dueDate: "2026-11-21" }, { taskCreated: false });
   const clock = new Date("2026-11-18T00:30:00.000Z");

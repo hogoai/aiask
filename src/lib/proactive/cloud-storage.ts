@@ -86,14 +86,14 @@ export function createCloudWorkflowSession(options: Options = {}): WorkflowSessi
     return read();
   }
 
-  async function save(token: WorkflowSessionToken, expectedVersion: number, state: WorkflowState): Promise<WorkflowStorageResult> {
+  async function save(token: WorkflowSessionToken, expectedVersion: number, state: WorkflowState, preserveLegacyQuestionHistory = false): Promise<WorkflowStorageResult> {
     if (!matches(token)) return resultError("account_changed");
     if (!loaded) return resultError("loading");
     if (!isWorkflowState(state, token.ownerId)) return resultError("invalid_update");
     if (!isCloudWorkflowState(state, token.ownerId)) return resultError("size_limit");
     const requestId = createRequestId();
     if (!REQUEST_ID.test(requestId)) return resultError("invalid_update");
-    const body = JSON.stringify({ expectedUserId: token.ownerId, expectedVersion, requestId, state });
+    const body = JSON.stringify({ expectedUserId: token.ownerId, expectedVersion, requestId, preserveLegacyQuestionHistory, state });
     let response: Response | null = null;
     // A network retry reuses the same request ID and payload, so an uncertain response cannot duplicate a save.
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -150,7 +150,7 @@ export function createCloudWorkflowSession(options: Options = {}): WorkflowSessi
     if (!matches(token)) return resultError("account_changed");
     if (!loaded) return resultError("loading");
     if (!canImportInitial(token)) return resultError("version_conflict");
-    return save(token, 0, state);
+    return save(token, 0, state, true);
   }
 
   return { setAccount, read, load: () => load(), update, canImportInitial, importInitial };

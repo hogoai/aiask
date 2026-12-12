@@ -4,6 +4,9 @@ const { test } = require("node:test");
 
 const migration = readFileSync("supabase/migrations/20261211120000_proactive_workflow_cloud_persistence.sql", "utf8");
 const pgTap = readFileSync("supabase/tests/proactive-workflow-cloud-persistence.test.sql", "utf8");
+const apiRoute = readFileSync("src/app/api/workspace/proactive-state/route.ts", "utf8");
+const capacityUi = readFileSync("src/app/workspace/ProactiveInsights.tsx", "utf8");
+const controllerHook = readFileSync("src/app/workspace/useProactiveController.ts", "utf8");
 
 function assertBalancedSql(source, label) {
   const stack = [];
@@ -81,27 +84,41 @@ test("state writes use authenticated fixed-search-path CAS RPC and reject direct
   assert.match(migration, /v_row\.version <> p_expected_version/i);
   assert.match(migration, /proactive_version_conflict/i);
   assert.match(migration, /proactive_idempotency_conflict/i);
-  assert.match(migration, /revoke all on function public\.save_personal_proactive_state\(bigint,uuid,jsonb\) from public, anon, authenticated/i);
-  assert.match(migration, /grant execute on function public\.save_personal_proactive_state\(bigint,uuid,jsonb\) to authenticated/i);
+  assert.match(migration, /revoke all on function public\.save_personal_proactive_state\(bigint,uuid,jsonb,boolean\) from public, anon, authenticated/i);
+  assert.match(migration, /grant execute on function public\.save_personal_proactive_state\(bigint,uuid,jsonb,boolean\) to authenticated/i);
   assert.match(migration, /revoke all on table public\.proactive_workspace_state from public, anon, authenticated/i);
 });
 
-test("daily question issuance is database-authoritative, time-zone consistent, and append-only", () => {
-  assert.match(migration, /pg_advisory_xact_lock[\s\S]*?v_today := \(pg_catalog\.transaction_timestamp\(\) at time zone v_time_zone\)::date/i);
+test("daily question issuance uses UTC quotas, does not block unrelated writes, and preserves history", () => {
+  assert.match(migration, /pg_advisory_xact_lock[\s\S]*?v_today := \(pg_catalog\.transaction_timestamp\(\) at time zone 'UTC'\)::date/i);
   assert.match(migration, /pg_catalog\.pg_timezone_names[\s\S]*?maxQuestionsPerDay/i);
   assert.match(migration, /proactive_question_history_is_immutable/i);
   assert.match(migration, /proactive_duplicate_question/i);
   assert.match(migration, /proactive_question_timestamp_invalid/i);
-  assert.match(migration, /v_existing_questions_today \+ v_new_questions_today > v_daily_limit then[\s\S]*?proactive_daily_question_limit/i);
+  assert.match(migration, /v_new_questions_today > pg_catalog\.greatest\(v_daily_limit::bigint - v_existing_questions_today, 0::bigint\)[\s\S]*?proactive_daily_question_limit/i);
+  assert.match(migration, /group by c\.value->>'id',q\.value->>'triggerKey',q\.value->>'sourceRevision'[\s\S]*?proactive_duplicate_question/i);
+  assert.match(migration, /p_preserve_legacy_question_history and p_expected_version <> 0/i);
+  assert.match(migration, /proactive_state_capacity_reached/i);
   assert.match(migration, /currentQuestion[\s\S]*?memory[\s\S]*?questions/i);
+  assert.match(migration, /preserve_legacy_question_history[\s\S]*?request_id/i);
   for (const fragment of [
     "the database rejects a single write that exceeds the account daily question limit",
     "a rejected over-limit write does not confirm or persist additional questions",
     "a second device from the same version cannot commit a competing question",
     "even a fresh version cannot exceed the persisted account daily limit",
-    "a newly issued question cannot reuse an already handled trigger key",
+    "a new question cannot reuse a case trigger and source-revision identity already in history",
     "persisted question history cannot be removed to regain daily quota",
-    "the database rejects an unknown time zone instead of using inconsistent daily-limit dates",
+    "the database rejects an unknown scheduling time zone while quota days remain UTC-based",
+    "ordinary initial workflow creation rejects duplicate questions for one trigger revision",
+    "explicit initial legacy import preserves duplicate historical question entries",
+    "lowering the daily limit and changing timezone still allows a preference update after the quota was already used",
+    "an answer and its feedback history save after the lowered daily quota is exhausted",
+    "snoozing a workflow remains available after the lowered daily quota is exhausted",
+    "dismissing a workflow remains available after the lowered daily quota is exhausted",
+    "resolving a workflow remains available after the lowered daily quota is exhausted",
+    "the database reports an explicit capacity error before an oversized workflow snapshot can be saved",
+    "new questions remain blocked after lowering the daily limit below the already-issued count",
+    "multiple new questions for one workflow trigger revision are rejected in the same update",
   ]) assert.ok(pgTap.includes(fragment), fragment);
 });
 
@@ -116,4 +133,19 @@ test("PostgreSQL regression tests cover account isolation, idempotency, stale CA
     "authenticated clients cannot bypass CAS with a direct update",
     "anonymous users cannot read workflow state",
   ]) assert.ok(pgTap.includes(fragment), fragment);
+});
+
+test("explicit legacy import is initial-only and capacity failures remain visible", () => {
+  assert.match(apiRoute, /preserveLegacyQuestionHistory === true && payload\.expectedVersion !== 0/);
+  assert.match(apiRoute, /payload\.preserveLegacyQuestionHistory === true/);
+  assert.match(capacityUi, /latest change was not confirmed/);
+  assert.match(controllerHook, /latest change was not confirmed because workflow history reached its safe storage limit/i);
+  assert.match(migration, /proactive_state_capacity_reached/);
+});
+
+test("isolated PostgreSQL CI launches the real two-session race check", () => {
+  assert.match(readFileSync(".github/workflows/database-migrations.yml", "utf8"), /Verify simultaneous proactive issuance from two database sessions/);
+  assert.match(readFileSync("scripts/proactive-workflow-concurrency-ci.sh", "utf8"), /supabase db query --local/);
+  assert.match(readFileSync("scripts/proactive-workflow-concurrency-ci.sh", "utf8"), /proactive_version_conflict/);
+  assert.match(readFileSync("scripts/proactive-workflow-concurrency-ci.sh", "utf8"), /pg_catalog\.pg_locks[\s\S]*?not granted/);
 });

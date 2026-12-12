@@ -7,6 +7,7 @@ on:
     paths:
       - 'supabase/migrations/**'
       - 'supabase/tests/**'
+      - 'scripts/proactive-workflow-concurrency-ci.sh'
       - '.github/workflows/database-migrations.yml'
   pull_request:
     branches:
@@ -168,6 +169,11 @@ jobs:
       - name: Run PostgreSQL runtime and security tests
         working-directory: ${{ steps.workspace.outputs.path }}
         run: supabase test db --local
+
+      - name: Verify simultaneous proactive issuance from two database sessions
+        shell: bash
+        working-directory: ${{ steps.workspace.outputs.path }}
+        run: bash "$GITHUB_WORKSPACE/scripts/proactive-workflow-concurrency-ci.sh"
 
       - name: Verify failed migrations roll back atomically
         shell: bash

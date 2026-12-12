@@ -140,7 +140,7 @@ function ScopedInsights({ ownerId, onDiscuss, conversationLink, workspaceData }:
       : <div role="alert"><p>{view.status === "corrupt" || view.status === "unsupported_version"
         ? "Workflow data cannot be read safely. The saved data has been preserved."
         : view.status === "locking_unavailable" ? "This browser cannot safely save concurrent workflow updates. Use a browser with Web Locks support."
-          : view.status === "size_limit" ? "The saved workflow exceeds its supported size. No data was changed."
+          : view.status === "size_limit" ? "Cloud workflow storage is full for now. Nothing already saved was removed; the latest change was not confirmed."
             : "Your cloud workflow is temporarily unavailable. No browser workflow was substituted."}</p><button type="button" onClick={() => void refresh()}>Try again</button></div>)}
     {ready && state && <>
       <div className="proactive-settings">
@@ -151,7 +151,7 @@ function ScopedInsights({ ownerId, onDiscuss, conversationLink, workspaceData }:
           onChange={event => { const maxQuestionsPerDay = Number(event.target.value); void run(token => controller.settings(token, { maxQuestionsPerDay }), "Question frequency saved."); }}>
           <option value={1}>1</option><option value={2}>2</option><option value={3}>3</option>
         </select></label>
-        <span className="proactive-daily-limit">Questions use your local day ({state.settings.timeZone}); at most {state.settings.maxVisibleQuestions} can be open at once.</span>
+        <span className="proactive-daily-limit">New-question limits use the UTC calendar day for consistent cross-device enforcement. Reminder scheduling uses {state.settings.timeZone}; at most {state.settings.maxVisibleQuestions} questions can be open at once.</span>
         <fieldset className="proactive-category-settings"><legend>Reminder categories</legend>
           {PROACTIVE_CATEGORIES.map(category => <label key={category}><input type="checkbox" checked={(state.settings.notificationCategories ?? [...PROACTIVE_CATEGORIES]).includes(category)} disabled={busy}
             onChange={event => {

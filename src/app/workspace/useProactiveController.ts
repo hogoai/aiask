@@ -91,7 +91,7 @@ export function useProactiveController(ownerId: string, workspaceData: UnifiedWo
       if (result.status !== "ready") {
         setView(controller.snapshot());
         setNotice(result.status === "version_conflict" ? "This workflow changed on another device. The latest saved version is loaded; review it before continuing."
-          : result.status === "size_limit" ? "Workflow history reached its safe storage limit. No saved data was removed."
+          : result.status === "size_limit" ? "The latest change was not confirmed because workflow history reached its safe storage limit. No saved data was removed."
             : result.status === "invalid_update" ? "This task or workflow changed. Review the source and try again."
               : result.status === "account_changed" ? "The signed-in account changed. Reload the Workspace before continuing."
                 : "The workflow could not be saved. Your previous data is preserved.");

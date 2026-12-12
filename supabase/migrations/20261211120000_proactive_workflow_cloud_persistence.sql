@@ -8,7 +8,7 @@ begin
     raise exception 'proactive_workflow_schema_precondition_failed';
   end if;
   if to_regclass('public.proactive_workspace_state') is not null
-    or to_regprocedure('public.save_personal_proactive_state(bigint,uuid,jsonb)') is not null
+    or to_regprocedure('public.save_personal_proactive_state(bigint,uuid,jsonb,boolean)') is not null
     or to_regprocedure('public.bump_proactive_workspace_state_version()') is not null then
     raise exception 'proactive_workflow_objects_already_exist';
   end if;
@@ -67,7 +67,8 @@ for each row execute function public.bump_proactive_workspace_state_version();
 create function public.save_personal_proactive_state(
   p_expected_version bigint,
   p_request_id uuid,
-  p_state jsonb
+  p_state jsonb,
+  p_preserve_legacy_question_history boolean default false
 )
 returns table(saved_version bigint, saved_state jsonb, idempotent boolean)
 language plpgsql security definer set search_path=''
@@ -81,7 +82,6 @@ declare
   v_history jsonb;
   v_hash text;
   v_next_version bigint;
-  v_time_zone text;
   v_today date;
   v_daily_limit integer;
   v_existing_questions_today bigint := 0;
@@ -93,18 +93,22 @@ begin
     raise exception using errcode='28000', message='proactive_auth_required';
   end if;
   if p_expected_version is null or p_expected_version < 0 or p_request_id is null
+    or p_preserve_legacy_question_history is null
+    or (p_preserve_legacy_question_history and p_expected_version <> 0)
     or p_state is null or pg_catalog.jsonb_typeof(p_state) is distinct from 'object'
     or p_state->>'version' is distinct from '1'
     or p_state->>'ownerId' is distinct from v_user_id::text then
     raise exception using errcode='42501', message='proactive_state_not_authorized';
   end if;
-  if pg_catalog.octet_length(p_state::text) > 262144
-    or pg_catalog.jsonb_typeof(p_state->'settings') is distinct from 'object'
+  if pg_catalog.octet_length(p_state::text) > 262144 then
+    raise exception using errcode='22023', message='proactive_state_capacity_reached';
+  end if;
+  if pg_catalog.jsonb_typeof(p_state->'settings') is distinct from 'object'
     or pg_catalog.jsonb_typeof(p_state->'cases') is distinct from 'array' then
     raise exception using errcode='22023', message='proactive_state_invalid';
   end if;
   if pg_catalog.jsonb_array_length(p_state->'cases') > 100 then
-    raise exception using errcode='22023', message='proactive_state_invalid';
+    raise exception using errcode='22023', message='proactive_state_capacity_reached';
   end if;
   if pg_catalog.jsonb_typeof(p_state->'settings'->'enabled') is distinct from 'boolean'
     or pg_catalog.jsonb_typeof(p_state->'settings'->'timeZone') is distinct from 'string'
@@ -116,7 +120,6 @@ begin
     or not exists(select 1 from pg_catalog.pg_timezone_names tz where tz.name=p_state->'settings'->>'timeZone') then
     raise exception using errcode='22023', message='proactive_state_invalid';
   end if;
-  v_time_zone := p_state->'settings'->>'timeZone';
   v_daily_limit := coalesce((p_state->'settings'->>'maxQuestionsPerDay')::integer,1);
   if exists (
     select 1 from pg_catalog.jsonb_array_elements(p_state->'cases') as c(value)
@@ -181,8 +184,10 @@ begin
     if pg_catalog.jsonb_typeof(p_state->'taskSources') is distinct from 'array' then
       raise exception using errcode='22023', message='proactive_state_invalid';
     end if;
-    if pg_catalog.jsonb_array_length(p_state->'taskSources') > 100
-      or exists(select 1 from pg_catalog.jsonb_array_elements(p_state->'taskSources') as s(value)
+    if pg_catalog.jsonb_array_length(p_state->'taskSources') > 100 then
+      raise exception using errcode='22023', message='proactive_state_capacity_reached';
+    end if;
+    if exists(select 1 from pg_catalog.jsonb_array_elements(p_state->'taskSources') as s(value)
         where pg_catalog.jsonb_typeof(s.value) is distinct from 'object'
           or s.value->>'ownerId' is distinct from v_user_id::text) then
       raise exception using errcode='42501', message='proactive_state_not_authorized';
@@ -193,12 +198,16 @@ begin
       raise exception using errcode='22023', message='proactive_state_invalid';
     end if;
     if pg_catalog.jsonb_array_length(p_state->'teamSources') > 100 then
-      raise exception using errcode='22023', message='proactive_state_invalid';
+      raise exception using errcode='22023', message='proactive_state_capacity_reached';
     end if;
   end if;
 
   v_workspace_id := public.task_current_personal_workspace();
-  v_hash := pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(p_state::text,'UTF8')),'hex');
+  v_hash := pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
+    pg_catalog.jsonb_build_object(
+      'state',p_state,
+      'preserve_legacy_question_history',p_preserve_legacy_question_history
+    )::text,'UTF8')),'hex');
   -- Serialize first-write races as well as updates; compare-and-swap still rejects stale clients.
   perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(v_workspace_id::text,0));
   select * into v_row from public.proactive_workspace_state s
@@ -227,10 +236,9 @@ begin
     v_next_version := 1;
   end if;
 
-  -- The configured IANA time zone defines the account's calendar day. The database
-  -- clock is authoritative, so devices at different offsets cannot reset the quota.
-  -- Use the database transaction timestamp so each RPC has one stable quota date.
-  v_today := (pg_catalog.transaction_timestamp() at time zone v_time_zone)::date;
+  -- UTC calendar days are shared by every device and do not change when a user
+  -- edits their display/scheduling time zone.
+  v_today := (pg_catalog.transaction_timestamp() at time zone 'UTC')::date;
 
   -- Question history is append-only: otherwise a caller could remove or retimestamp
   -- a question and evade the shared daily limit from another device.
@@ -270,22 +278,63 @@ begin
     raise exception using errcode='22023', message='proactive_question_source_mismatch';
   end if;
 
-  if v_found and exists (
+  if not v_found and not p_preserve_legacy_question_history and exists (
     select 1
     from pg_catalog.jsonb_array_elements(p_state->'cases') as c(value)
     cross join lateral pg_catalog.jsonb_array_elements(c.value->'memory'->'questions') as q(value)
-    where not exists (
+    group by c.value->>'id',q.value->>'triggerKey',q.value->>'sourceRevision'
+    having count(*) > 1
+  ) then
+    raise exception using errcode='22023', message='proactive_duplicate_question';
+  end if;
+
+  if v_found and (
+    exists (
       select 1
-      from pg_catalog.jsonb_array_elements(v_row.state->'cases') as old_case(value)
-      cross join lateral pg_catalog.jsonb_array_elements(old_case.value->'memory'->'questions') as old_question(value)
-      where old_case.value->>'id'=c.value->>'id'
-        and old_question.value->>'id'=q.value->>'id'
-    ) and exists (
+      from pg_catalog.jsonb_array_elements(p_state->'cases') as c(value)
+      cross join lateral pg_catalog.jsonb_array_elements(c.value->'memory'->'questions') as q(value)
+      where not exists (
+        select 1
+        from pg_catalog.jsonb_array_elements(v_row.state->'cases') as old_case(value)
+        cross join lateral pg_catalog.jsonb_array_elements(old_case.value->'memory'->'questions') as old_question(value)
+        where old_case.value->>'id'=c.value->>'id'
+          and old_question.value->>'id'=q.value->>'id'
+      ) and exists (
+        select 1
+        from pg_catalog.jsonb_array_elements(v_row.state->'cases') as old_case(value)
+        cross join lateral pg_catalog.jsonb_array_elements(old_case.value->'memory'->'questions') as old_question(value)
+        where old_case.value->>'id'=c.value->>'id'
+          and old_question.value->>'triggerKey'=q.value->>'triggerKey'
+          and old_question.value->>'sourceRevision'=q.value->>'sourceRevision'
+      )
+    )
+    or exists (
       select 1
-      from pg_catalog.jsonb_array_elements(v_row.state->'cases') as old_case(value)
-      cross join lateral pg_catalog.jsonb_array_elements(old_case.value->'memory'->'questions') as old_question(value)
-      where old_case.value->>'id'=c.value->>'id'
-        and old_question.value->>'triggerKey'=q.value->>'triggerKey'
+      from pg_catalog.jsonb_array_elements(p_state->'cases') as c(value)
+      cross join lateral pg_catalog.jsonb_array_elements(c.value->'memory'->'questions') as q(value)
+      where not exists (
+        select 1
+        from pg_catalog.jsonb_array_elements(v_row.state->'cases') as old_case(value)
+        cross join lateral pg_catalog.jsonb_array_elements(old_case.value->'memory'->'questions') as old_question(value)
+        where old_case.value->>'id'=c.value->>'id'
+          and old_question.value->>'id'=q.value->>'id'
+      )
+      and exists (
+        select 1
+        from pg_catalog.jsonb_array_elements(p_state->'cases') as other_case(value)
+        cross join lateral pg_catalog.jsonb_array_elements(other_case.value->'memory'->'questions') as other_question(value)
+        where other_case.value->>'id'=c.value->>'id'
+          and other_question.value->>'id'<>q.value->>'id'
+          and other_question.value->>'triggerKey'=q.value->>'triggerKey'
+          and other_question.value->>'sourceRevision'=q.value->>'sourceRevision'
+          and not exists (
+            select 1
+            from pg_catalog.jsonb_array_elements(v_row.state->'cases') as old_case(value)
+            cross join lateral pg_catalog.jsonb_array_elements(old_case.value->'memory'->'questions') as old_question(value)
+            where old_case.value->>'id'=other_case.value->>'id'
+              and old_question.value->>'id'=other_question.value->>'id'
+          )
+      )
     )
   ) then
     raise exception using errcode='22023', message='proactive_duplicate_question';
@@ -295,12 +344,12 @@ begin
     select pg_catalog.count(*) into v_existing_questions_today
     from pg_catalog.jsonb_array_elements(v_row.state->'cases') as c(value)
     cross join lateral pg_catalog.jsonb_array_elements(c.value->'memory'->'questions') as q(value)
-    where ((q.value->>'askedAt')::timestamptz at time zone v_time_zone)::date = v_today;
+    where ((q.value->>'askedAt')::timestamptz at time zone 'UTC')::date = v_today;
   end if;
 
-  -- New question timestamps must belong to the database's current date in the
-  -- account time zone. Imports into an empty row may retain historical questions.
-  if v_found and exists (
+  -- New question timestamps must belong to the database's current UTC date.
+  -- Explicit imports into an empty row may retain historical questions.
+  if not (not v_found and p_preserve_legacy_question_history) and exists (
     select 1
     from pg_catalog.jsonb_array_elements(p_state->'cases') as c(value)
     cross join lateral pg_catalog.jsonb_array_elements(c.value->'memory'->'questions') as q(value)
@@ -310,7 +359,7 @@ begin
       cross join lateral pg_catalog.jsonb_array_elements(old_case.value->'memory'->'questions') as old_question(value)
       where old_question.value->>'id'=q.value->>'id'
     )
-      and ((q.value->>'askedAt')::timestamptz at time zone v_time_zone)::date <> v_today
+      and ((q.value->>'askedAt')::timestamptz at time zone 'UTC')::date <> v_today
   ) then
     raise exception using errcode='22023', message='proactive_question_timestamp_invalid';
   end if;
@@ -318,7 +367,7 @@ begin
   select pg_catalog.count(*) into v_new_questions_today
   from pg_catalog.jsonb_array_elements(p_state->'cases') as c(value)
   cross join lateral pg_catalog.jsonb_array_elements(c.value->'memory'->'questions') as q(value)
-  where ((q.value->>'askedAt')::timestamptz at time zone v_time_zone)::date = v_today
+  where ((q.value->>'askedAt')::timestamptz at time zone 'UTC')::date = v_today
     and (not v_found or not exists (
       select 1
       from pg_catalog.jsonb_array_elements(v_row.state->'cases') as old_case(value)
@@ -326,7 +375,8 @@ begin
       where old_question.value->>'id'=q.value->>'id'
     ));
 
-  if v_existing_questions_today + v_new_questions_today > v_daily_limit then
+  if not (not v_found and p_preserve_legacy_question_history)
+    and v_new_questions_today > pg_catalog.greatest(v_daily_limit::bigint - v_existing_questions_today, 0::bigint) then
     raise exception using errcode='22023', message='proactive_daily_question_limit';
   end if;
 
@@ -350,8 +400,8 @@ end;
 $function$;
 
 revoke all on function public.bump_proactive_workspace_state_version() from public, anon, authenticated;
-revoke all on function public.save_personal_proactive_state(bigint,uuid,jsonb) from public, anon, authenticated;
-grant execute on function public.save_personal_proactive_state(bigint,uuid,jsonb) to authenticated;
+revoke all on function public.save_personal_proactive_state(bigint,uuid,jsonb,boolean) from public, anon, authenticated;
+grant execute on function public.save_personal_proactive_state(bigint,uuid,jsonb,boolean) to authenticated;
 
 do $privileges$
 begin
@@ -362,13 +412,13 @@ begin
     or pg_catalog.has_table_privilege('anon','public.proactive_workspace_state','insert')
     or pg_catalog.has_table_privilege('anon','public.proactive_workspace_state','update')
     or pg_catalog.has_table_privilege('anon','public.proactive_workspace_state','delete')
-    or pg_catalog.has_function_privilege('anon','public.save_personal_proactive_state(bigint,uuid,jsonb)','execute')
+    or pg_catalog.has_function_privilege('anon','public.save_personal_proactive_state(bigint,uuid,jsonb,boolean)','execute')
     or exists(select 1 from pg_catalog.pg_proc p
-      where p.oid='public.save_personal_proactive_state(bigint,uuid,jsonb)'::regprocedure
+      where p.oid='public.save_personal_proactive_state(bigint,uuid,jsonb,boolean)'::regprocedure
         and exists(select 1 from pg_catalog.aclexplode(coalesce(p.proacl,pg_catalog.acldefault('f',p.proowner))) acl
           where acl.grantee=0 and acl.privilege_type='EXECUTE'))
     or not pg_catalog.has_table_privilege('authenticated','public.proactive_workspace_state','select')
-    or not pg_catalog.has_function_privilege('authenticated','public.save_personal_proactive_state(bigint,uuid,jsonb)','execute') then
+    or not pg_catalog.has_function_privilege('authenticated','public.save_personal_proactive_state(bigint,uuid,jsonb,boolean)','execute') then
     raise exception 'proactive_workspace_privileges_invalid';
   end if;
 end;

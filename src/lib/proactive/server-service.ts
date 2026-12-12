@@ -2,7 +2,7 @@ import "server-only";
 
 import { getCurrentPersonalWorkspace, WorkspaceResolutionError } from "../workspace/server";
 import type { WorkflowState } from "./contracts";
-import { isCloudWorkflowState } from "./validation";
+import { isCloudWorkflowState, isWorkflowState } from "./validation";
 
 const REQUEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -35,6 +35,7 @@ function databaseFailure(stage: string, error: unknown): ProactiveServiceError {
   const detail = error as DatabaseError;
   const code = typeof detail?.code === "string" ? detail.code : "";
   const message = typeof detail?.message === "string" ? detail.message : "";
+  if (message === "proactive_state_capacity_reached") return new ProactiveServiceError("size_limit", 413, "Cloud workflow storage is full for now. Nothing already saved was removed; the latest change was not confirmed.");
   if (code === "28000") return new ProactiveServiceError("sign_in_required", 401, "Sign in to access your workflow.");
   if (code === "40001" || message === "proactive_version_conflict") return new ProactiveServiceError("version_conflict", 409, "This workflow changed on another device. Reload and review it.");
   if (message === "proactive_idempotency_conflict") return new ProactiveServiceError("version_conflict", 409, "This save request was already used with different workflow data.");
@@ -88,19 +89,26 @@ export async function savePersonalProactiveState(
   requestId: unknown,
   value: unknown,
   expectedUserId?: string,
+  preserveLegacyQuestionHistory = false,
 ) {
   if (!Number.isSafeInteger(expectedVersion) || (expectedVersion as number) < 0 ||
-    typeof requestId !== "string" || !REQUEST_ID.test(requestId)) {
+    typeof requestId !== "string" || !REQUEST_ID.test(requestId) ||
+    typeof preserveLegacyQuestionHistory !== "boolean" ||
+    (preserveLegacyQuestionHistory && expectedVersion !== 0)) {
     throw new ProactiveServiceError("invalid_input", 400, "Provide a valid workflow version and request ID.");
   }
   const context = await getContext(expectedUserId);
-  if (!isCloudWorkflowState(value, context.userId)) {
+  if (!isWorkflowState(value, context.userId)) {
     throw new ProactiveServiceError("access_denied", 403, "The workflow does not belong to the signed-in account or is invalid.");
+  }
+  if (!isCloudWorkflowState(value, context.userId)) {
+    throw new ProactiveServiceError("size_limit", 413, "Cloud workflow storage is full for now. Nothing already saved was removed; the latest change was not confirmed.");
   }
   const { data, error } = await context.supabase.rpc("save_personal_proactive_state", {
     p_expected_version: expectedVersion,
     p_request_id: requestId,
     p_state: value,
+    p_preserve_legacy_question_history: preserveLegacyQuestionHistory,
   });
   if (error) throw databaseFailure("save", error);
   const rows = Array.isArray(data) ? data : [];

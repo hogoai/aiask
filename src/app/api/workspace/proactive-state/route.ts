@@ -4,7 +4,7 @@ import { ProactiveServiceError, readPersonalProactiveState, savePersonalProactiv
 
 export const runtime = "nodejs";
 const NO_STORE = { "Cache-Control": "no-store, max-age=0" };
-const REQUEST_KEYS = ["expectedUserId", "expectedVersion", "requestId", "state"] as const;
+const REQUEST_KEYS = ["expectedUserId", "expectedVersion", "requestId", "preserveLegacyQuestionHistory", "state"] as const;
 const MAX_REQUEST_BYTES = 280 * 1024;
 
 function requestError(message: string, status = 400) {
@@ -40,10 +40,13 @@ export async function PUT(request: Request) {
     const payload: unknown = await readBoundedJson(request, MAX_REQUEST_BYTES);
     if (!isJsonRecord(payload) || !hasOnlyKeys(payload, REQUEST_KEYS) || !expectedUserId(payload.expectedUserId) ||
       !Number.isSafeInteger(payload.expectedVersion) || (payload.expectedVersion as number) < 0 ||
-      typeof payload.requestId !== "string" || !isJsonRecord(payload.state)) {
+      typeof payload.requestId !== "string" ||
+      (payload.preserveLegacyQuestionHistory !== undefined && typeof payload.preserveLegacyQuestionHistory !== "boolean") ||
+      (payload.preserveLegacyQuestionHistory === true && payload.expectedVersion !== 0) ||
+      !isJsonRecord(payload.state)) {
       return requestError("Provide a valid workflow version, request ID, and workflow state.");
     }
-    const result = await savePersonalProactiveState(payload.expectedVersion, payload.requestId, payload.state, payload.expectedUserId);
+    const result = await savePersonalProactiveState(payload.expectedVersion, payload.requestId, payload.state, payload.expectedUserId, payload.preserveLegacyQuestionHistory === true);
     return NextResponse.json(result, { headers: NO_STORE });
   } catch (error) { return apiError(error); }
 }

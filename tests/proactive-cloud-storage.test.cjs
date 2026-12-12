@@ -208,15 +208,16 @@ test("a delayed save response cannot roll the session cache back behind a newer 
   assert.equal(session.read().state.settings.maxQuestionsPerDay, 3);
 });
 
-test("legacy workflow copy is available only for an empty cloud state", async () => {
+test("legacy workflow copy is available only for an empty cloud state and marks the explicit import", async () => {
   let version = 0;
   let state = null;
+  let requestBody;
   const session = createCloudWorkflowSession({ createRequestId: () => id(120), fetcher: async (_url, init) => {
     if (init?.method !== "PUT") return json({ version, state });
-    const body = JSON.parse(init.body);
-    if (body.expectedVersion !== version) return json({ error: { code: "workflow_version_conflict" } }, 409);
+    requestBody = JSON.parse(init.body);
+    if (requestBody.expectedVersion !== version) return json({ error: { code: "workflow_version_conflict" } }, 409);
     version++;
-    state = body.state;
+    state = requestBody.state;
     return json({ version, state, idempotent: false });
   } });
   session.setAccount({ status: "ready", userId: ownerA });
@@ -224,6 +225,49 @@ test("legacy workflow copy is available only for an empty cloud state", async ()
   const token = session.read().token;
   assert.equal(session.canImportInitial(token), true);
   assert.equal((await session.importInitial(token, readyState(ownerA))).status, "ready");
+  assert.equal(requestBody.preserveLegacyQuestionHistory, true);
   assert.equal(session.canImportInitial(token), false);
   assert.equal((await session.importInitial(token, readyState(ownerA, false))).status, "version_conflict");
+});
+
+test("cloud storage rejects more than 100 cases without sending a write", async () => {
+  let writes = 0;
+  const session = createCloudWorkflowSession({ fetcher: async (_url, init) => {
+    if (init?.method !== "PUT") return json({ version: 0, state: null });
+    writes++;
+    return json({ version: 1, state: JSON.parse(init.body).state });
+  } });
+  session.setAccount({ status: "ready", userId: ownerA });
+  await session.load();
+  const sources = Array.from({ length: 101 }, (_, index) => ({
+    ownerId: ownerA, ownership: "verified_owner", taskCreated: true,
+    source: { type: "task", record: {
+      id: `capacity-task-${index}`, title: "Synthetic capacity fixture", description: "", status: "Open",
+      dueDate: "2026-11-20", ideaId: null, eventId: null,
+    } },
+  }));
+  const expanded = advanceWorkflows(createWorkflowState(ownerA, "UTC"), sources, new Date("2026-11-18T09:00:00.000Z"));
+  const result = await session.update(session.read().token, () => expanded);
+  assert.equal(result.status, "size_limit");
+  assert.equal(writes, 0);
+});
+
+test("cloud storage rejects state beyond the byte cap without submitting history", async () => {
+  let writes = 0;
+  const session = createCloudWorkflowSession({ fetcher: async (_url, init) => {
+    if (init?.method !== "PUT") return json({ version: 0, state: null });
+    writes++;
+    return json({ version: 1, state: JSON.parse(init.body).state });
+  } });
+  session.setAccount({ status: "ready", userId: ownerA });
+  await session.load();
+  const oversized = readyState(ownerA);
+  oversized.teamSources = Array.from({ length: 40 }, (_, index) => ({
+    type: "conversation",
+    record: { id: `capacity-conversation-${index}`, title: "Synthetic capacity source", partnerRole: "guide",
+      nextStep: "n".repeat(4_000), perspective: "p".repeat(5_000) },
+  }));
+  const result = await session.update(session.read().token, () => oversized);
+  assert.equal(result.status, "size_limit");
+  assert.equal(writes, 0);
 });
