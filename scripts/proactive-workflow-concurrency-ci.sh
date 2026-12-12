@@ -4,6 +4,7 @@ set -euo pipefail
 fixture_user="00000000-0000-4000-8000-000000000198"
 run_dir="${RUNNER_TEMP}/aiask-proactive-concurrency"
 mkdir -p "$run_dir"
+initial_sql="$run_dir/session-initial.sql"
 a_sql="$run_dir/session-a.sql"
 b_sql="$run_dir/session-b.sql"
 c_sql="$run_dir/session-c.sql"
@@ -37,11 +38,11 @@ values
 SQL
 )"
 
-supabase db query --local "$(cat <<'SQL'
+cat > "$initial_sql" <<'SQL'
 begin;
 set local role authenticated;
-select set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000198',true);
-select set_config('request.jwt.claims','{"sub":"00000000-0000-4000-8000-000000000198","role":"authenticated"}',true);
+select pg_catalog.set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000198',true);
+select pg_catalog.set_config('request.jwt.claims','{"sub":"00000000-0000-4000-8000-000000000198","role":"authenticated"}',true);
 select * from public.save_personal_proactive_state(
   0,'00000000-0000-4000-8000-000000001981'::uuid,
   pg_catalog.jsonb_build_object(
@@ -53,7 +54,7 @@ select * from public.save_personal_proactive_state(
 );
 commit;
 SQL
-)"
+docker exec -i "$db_container" psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 <"$initial_sql"
 
 cat > "$a_sql" <<'SQL'
 begin;
