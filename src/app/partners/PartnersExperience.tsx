@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import Link from "next/link";
 import { ArrowLeft, ArrowRight, ArrowUpRight, BrainCircuit, CalendarDays, Check, ChartNoAxesCombined, ChevronDown, Compass, Lightbulb, MessageCircleQuestion, Sparkles, Target, X } from "lucide-react";
 import SiteNavigation from "../SiteNavigation";
@@ -12,7 +12,7 @@ import { isPartnerResponse, type ConversationMessage } from "../../lib/ai/conver
 import { PARTNER_ROLE_ID, validateAIASKOutput, type PartnerResponse, type PartnerRole } from "../../lib/ai/contracts";
 import type { AIContextReceipt, AIContextSource, AIContextSourceStatus } from "../../lib/ai/context-engine";
 import { AI_ROLE_REGISTRY } from "../../lib/ai/roles";
-import { IDEA_KEY, PLANNER_KEY, readWorkspaceRecords, type IdeaRecord, type PlannerEvent, type PlannerTodo } from "../../lib/workspace/browser-records";
+import { IDEA_KEY, PLANNER_KEY, readWorkspaceRecords, type IdeaRecord } from "../../lib/workspace/browser-records";
 import { loadCloudIdeas } from "../../lib/workspace/notes-client";
 import { defaultLocale } from "../../i18n/config";
 import "./partners.css";
@@ -29,6 +29,9 @@ type PendingReply =
   | { kind: "follow_up"; answer: string; model: string; usage?: Record<string, unknown> };
 type FailedRequest = { partnerId: PartnerId; kind: "structured_response" | "follow_up"; conversationId: string; userMessageId: string; question: string };
 type PartnerId = PartnerRole;
+type PartnersExperienceProps = { initialConversationId?: string; initialPartnerId?: string; initialIdeaId?: string; initialDocumentContext?: boolean; initialDocumentContextId?: string };
+type AccountScope = ReturnType<typeof useWorkspaceAccount>;
+type PastSessionsState = { key: string; sessions: PastSession[]; error: string };
 type Partner = {
   id: PartnerId;
   name: string;
@@ -55,6 +58,8 @@ const partners: Partner[] = Object.values(AI_ROLE_REGISTRY).map(role => ({
 }));
 
 const DEFAULT_WORKSPACE_CONTEXT_OPTIONS: WorkspaceContextOptions = { notes: false, tasks: false, calendar: false, proactive: false };
+const PLANNER_STORAGE_MISSING = "\u0000aiask-planner-missing";
+const PLANNER_STORAGE_UNAVAILABLE = "\u0000aiask-planner-unavailable";
 const CONTEXT_SOURCE_LABELS: Record<AIContextSource, string> = {
   notes: "Notes & Ideas", tasks: "To-do", calendar: "Calendar", proactive: "Proactive follow-up", document: "Selected document reference",
 };
@@ -93,16 +98,46 @@ function describeAIContextReceipt(receipt: AIContextReceipt) {
 
 function getPartner(id: PartnerId | null) { return partners.find(partner => partner.id === id) ?? null; }
 
-export default function PartnersExperience({ initialConversationId, initialPartnerId, initialIdeaId, initialDocumentContext = false, initialDocumentContextId }: { initialConversationId?: string; initialPartnerId?: string; initialIdeaId?: string; initialDocumentContext?: boolean; initialDocumentContextId?: string }) {
+function readPlannerStorageSnapshot() {
+  try { return window.localStorage.getItem(PLANNER_KEY) ?? PLANNER_STORAGE_MISSING; }
+  catch { return PLANNER_STORAGE_UNAVAILABLE; }
+}
+
+function subscribeToPlannerStorage(onChange: () => void) {
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === null || event.key === PLANNER_KEY) onChange();
+  };
+  window.addEventListener("storage", onStorage);
+  return () => window.removeEventListener("storage", onStorage);
+}
+
+function getServerPlannerStorageSnapshot() { return PLANNER_STORAGE_MISSING; }
+
+export default function PartnersExperience(props: PartnersExperienceProps) {
   const workflowAccount = useWorkspaceAccount();
+  const accountScopeKey = workflowAccount.status === "ready" ? workflowAccount.userId ?? "local" : workflowAccount.status;
+  const instanceKey = JSON.stringify([
+    accountScopeKey,
+    props.initialConversationId ?? "",
+    props.initialPartnerId ?? "",
+    props.initialIdeaId ?? "",
+    props.initialDocumentContext === true,
+    props.initialDocumentContextId ?? "",
+  ]);
+  return <PartnersExperienceContent key={instanceKey} {...props} workflowAccount={workflowAccount} />;
+}
+
+function PartnersExperienceContent({ initialConversationId, initialPartnerId, initialIdeaId, initialDocumentContext = false, initialDocumentContextId, workflowAccount }: PartnersExperienceProps & { workflowAccount: AccountScope }) {
   const partnerOwnerId = workflowAccount.status === "ready" ? workflowAccount.userId : null;
   const [savedIdeas, setSavedIdeas] = useState<SavedIdea[]>([]);
-  const [relatedTodos, setRelatedTodos] = useState<PlannerTodo[]>([]);
-  const [relatedEvents, setRelatedEvents] = useState<PlannerEvent[]>([]);
-  const [pastSessions, setPastSessions] = useState<PastSession[]>([]);
+  const subscribePlanner = useCallback((onChange: () => void) => partnerOwnerId ? () => {} : subscribeToPlannerStorage(onChange), [partnerOwnerId]);
+  const getPlannerSnapshot = useCallback(() => partnerOwnerId ? PLANNER_STORAGE_MISSING : readPlannerStorageSnapshot(), [partnerOwnerId]);
+  const plannerSnapshot = useSyncExternalStore(subscribePlanner, getPlannerSnapshot, getServerPlannerStorageSnapshot);
+  const localPlanner = useMemo(() => readWorkspaceRecords({
+    getItem: key => key === PLANNER_KEY && plannerSnapshot !== PLANNER_STORAGE_MISSING && plannerSnapshot !== PLANNER_STORAGE_UNAVAILABLE ? plannerSnapshot : null,
+  }).planner.data, [plannerSnapshot]);
   const [sessionsRefreshKey, setSessionsRefreshKey] = useState(0);
-  const [sessionsLoading, setSessionsLoading] = useState(false);
-  const [sessionsError, setSessionsError] = useState("");
+  const [pastSessionsState, setPastSessionsState] = useState<PastSessionsState | null>(null);
   const [notesLoadError, setNotesLoadError] = useState("");
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("team");
   const [ideaText, setIdeaText] = useState("");
@@ -127,7 +162,10 @@ export default function PartnersExperience({ initialConversationId, initialPartn
   const [liveLoading, setLiveLoading] = useState(false);
   const [liveError, setLiveError] = useState("");
   const [liveNeedsSignIn, setLiveNeedsSignIn] = useState(false);
-  const [conversationIdsByPartner, setConversationIdsByPartner] = useState<Partial<Record<PartnerId, string>>>({});
+  const [conversationIdsByPartner, setConversationIdsByPartner] = useState<Partial<Record<PartnerId, string>>>(() => {
+    const partner = getPartner(initialPartnerId as PartnerId);
+    return initialConversationId && partner ? { [partner.id]: initialConversationId } : {};
+  });
   const [conversationFocusByPartner, setConversationFocusByPartner] = useState<Partial<Record<PartnerId, string>>>({});
   const [conversationSaveStatus, setConversationSaveStatus] = useState<ConversationSaveStatus>("idle");
   const [conversationStorageNeedsSetup, setConversationStorageNeedsSetup] = useState(false);
@@ -170,35 +208,18 @@ export default function PartnersExperience({ initialConversationId, initialPartn
   useEffect(() => {
     let active = true;
     if (workflowAccount.status === "loading") {
-      setStorageReady(false);
-      setSavedIdeas([]);
-      setSelectedIdeaId("");
-      setIdeaText("");
       return () => { active = false; };
     }
-    setStorageReady(false);
-    setSavedIdeas([]);
-    setSelectedIdeaId("");
-    setIdeaText("");
-    setNotesLoadError("");
-    setSelectedDocumentContext(null);
-    setWorkspaceContextOptions(DEFAULT_WORKSPACE_CONTEXT_OPTIONS);
-    setContextReceipt(null);
-    clearLiveResponse();
-    setConversationIdsByPartner({});
-    setConversationFocusByPartner({});
     void (async () => {
     try {
       const documentContextKey = initialDocumentContext ? `${partnerOwnerId ?? "signed-out"}:${initialDocumentContextId ?? "legacy-document-context"}` : "";
       if (!documentContextKey) processedDocumentContext.current = "";
       if (documentContextKey && processedDocumentContext.current === documentContextKey) return;
 
-      const localRecords = readWorkspaceRecords({ getItem: key => key === PLANNER_KEY || (!partnerOwnerId && key === IDEA_KEY) ? window.localStorage.getItem(key) : null });
+      const localRecords = readWorkspaceRecords({ getItem: key => !partnerOwnerId && (key === PLANNER_KEY || key === IDEA_KEY) ? window.localStorage.getItem(key) : null });
       const savedNotes = partnerOwnerId ? (await loadCloudIdeas(partnerOwnerId)).notes : localRecords.ideas.data;
       if (!active) return;
       setSavedIdeas(savedNotes);
-      setRelatedTodos(localRecords.planner.data.todos);
-      setRelatedEvents(localRecords.planner.data.events);
       let selectedDocument: { id: string; title: string; classification: string; perspective: string; questions: string[]; risks: string[]; nextStep: string; uncertainty: string[] } | null = null;
       if (initialDocumentContext) {
         const rawContext = window.localStorage.getItem("aiask-document-team-context");
@@ -280,9 +301,7 @@ export default function PartnersExperience({ initialConversationId, initialPartn
     if (!storageReady || initialDocumentContext || !initialPartnerId || resumeHandled.current) return;
     resumeHandled.current = true;
     const partnerId = initialPartnerId as PartnerId;
-    setActivePartnerId(partnerId);
     if (initialConversationId) {
-      setConversationIdsByPartner({ [partnerId]: initialConversationId });
       void loadPartnerConversation(partnerId, initialConversationId);
     }
     window.requestAnimationFrame(() => document.getElementById("partner-detail")?.scrollIntoView({ behavior: "smooth", block: "start" }));
@@ -292,17 +311,18 @@ export default function PartnersExperience({ initialConversationId, initialPartn
   const hasIdea = Boolean(ideaText.trim());
   const focusKey = selectedDocumentContext ? `document:${selectedDocumentContext.id}` : selectedIdeaId ? `note:${selectedIdeaId}` : `text:${ideaText.trim()}`;
   const displayedUsage = followUpUsage || liveUsage;
+  const sessionQueryKey = JSON.stringify([selectedIdeaId, sessionsRefreshKey]);
+  const validSelectedIdea = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(selectedIdeaId);
+  const visiblePastSessionsState = pastSessionsState?.key === sessionQueryKey ? pastSessionsState : null;
+  const pastSessions = visiblePastSessionsState?.sessions ?? [];
+  const sessionsError = visiblePastSessionsState?.error ?? "";
+  const sessionsLoading = storageReady && validSelectedIdea && !visiblePastSessionsState;
+  const relatedTodos = useMemo(() => selectedIdeaId ? localPlanner.todos.filter(todo => todo.ideaId === selectedIdeaId) : [], [localPlanner, selectedIdeaId]);
+  const relatedEvents = useMemo(() => selectedIdeaId ? localPlanner.events.filter(event => event.ideaId === selectedIdeaId || Boolean(event.todoId && localPlanner.todos.some(todo => todo.id === event.todoId && todo.ideaId === selectedIdeaId))) : [], [localPlanner, selectedIdeaId]);
 
   useEffect(() => {
-    if (!storageReady || !selectedIdeaId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(selectedIdeaId)) {
-      setPastSessions([]);
-      setSessionsError("");
-      setSessionsLoading(false);
-      return;
-    }
+    if (!storageReady || !validSelectedIdea) return;
     const controller = new AbortController();
-    setSessionsLoading(true);
-    setSessionsError("");
     void fetch(`/api/ai/conversations?ideaId=${encodeURIComponent(selectedIdeaId)}`, { signal: controller.signal })
       .then(async response => {
         const payload: unknown = await response.json();
@@ -316,29 +336,15 @@ export default function PartnersExperience({ initialConversationId, initialPartn
         const sessions = (payload.conversations as PastSession[])
           .filter(session => session && typeof session.id === "string" && typeof session.title === "string" && getPartner(session.partnerRole))
           .slice(0, 6);
-        setPastSessions(sessions);
+        if (!controller.signal.aborted) setPastSessionsState({ key: sessionQueryKey, sessions, error: "" });
       })
       .catch(error => {
         if (!controller.signal.aborted) {
-          setPastSessions([]);
-          setSessionsError(error instanceof Error ? error.message : "Saved sessions could not be loaded.");
+          setPastSessionsState({ key: sessionQueryKey, sessions: [], error: error instanceof Error ? error.message : "Saved sessions could not be loaded." });
         }
-      })
-      .finally(() => { if (!controller.signal.aborted) setSessionsLoading(false); });
+      });
     return () => controller.abort();
-  }, [storageReady, selectedIdeaId, sessionsRefreshKey]);
-
-  useEffect(() => {
-    // Related local records are recomputed from storage when the selected focus changes.
-    try {
-      const planner = readWorkspaceRecords({ getItem: key => key === PLANNER_KEY ? window.localStorage.getItem(key) : null }).planner.data;
-      setRelatedTodos(selectedIdeaId ? planner.todos.filter(todo => todo.ideaId === selectedIdeaId) : []);
-      setRelatedEvents(selectedIdeaId ? planner.events.filter(event => event.ideaId === selectedIdeaId || Boolean(event.todoId && planner.todos.some(todo => todo.id === event.todoId && todo.ideaId === selectedIdeaId))) : []);
-    } catch {
-      setRelatedTodos([]);
-      setRelatedEvents([]);
-    }
-  }, [selectedIdeaId, savedIdeas]);
+  }, [storageReady, selectedIdeaId, validSelectedIdea, sessionQueryKey]);
 
   function selectSavedIdea(id: string) {
     clearLiveResponse();
