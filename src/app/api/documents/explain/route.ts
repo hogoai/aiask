@@ -29,7 +29,7 @@ function consumeRateLimit(userId: string) {
 
 function providerFailureMessage(error: AIProviderError) {
   const status = error.status;
-  if (status === 401 || status === 403) return "DeepSeek rejected the server API key. Check DEEPSEEK_API_KEY in .env.local, then restart the dev server. Never share the key.";
+  if (status === 401 || status === 403) return "DeepSeek rejected the server API key. Check DEEPSEEK_API_KEY in .env.aiask-dev.local, then restart the DEV server. Never share the key.";
   if (status === 402) return "The DeepSeek API account has no available balance. Check its billing status.";
   if (status === 429) return "DeepSeek rate limit reached. Wait a few minutes and try again.";
   if (status === 400 || status === 404) return `DeepSeek rejected the request (HTTP ${status}). Check the configured model and API settings.`;

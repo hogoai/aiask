@@ -31,6 +31,7 @@ import { readWorkMemory, validateExtractedWorkMemory, workMemoryDuplicateKey, wo
 import { TaskClientError, useCloudTasks, type ClientTask, type ClientTaskChanges, type ClientTaskWrite } from "../lib/tasks/client";
 import { CalendarClientError, useCloudCalendarEvents } from "../lib/calendar/client";
 import type { CalendarEventChanges, CalendarEventWrite } from "../lib/calendar/contracts";
+import { buildCalendarMonthGrid, calendarAgendaForDate, calendarDayCellItems, moveCalendarMonth, selectCalendarDate, shiftCalendarDate } from "../lib/calendar/view-model";
 
 type IdeaInboxFilter = "All" | "Inbox" | "In progress" | "Done";
 type NotesView = "daily" | "all";
@@ -365,15 +366,6 @@ function overdueDays(dueDate: string, today: string) {
   return dayNumber(today) - dayNumber(dueDate);
 }
 
-function countEventPriorities(events: PlannerEvent[], todos: PlannerTodo[]) {
-  return events.reduce((counts, event) => {
-    const linkedTodo = todos.find(todo => todo.id === event.todoId || todo.eventId === event.id);
-    const priority = event.cloudBacked ? getTaskPriority(event.priority) : getTaskPriority(linkedTodo?.priority ?? event.priority);
-    counts[priority] += 1;
-    return counts;
-  }, { urgent: 0, attention: 0, onTrack: 0 });
-}
-
 function plannerTodoFromCloud(task: ClientTask, ownerId: string): PlannerTodo {
   return {
     ownerId, id: task.id, ideaId: task.ideaId, eventId: null, title: task.title,
@@ -505,6 +497,7 @@ function HomeContent() {
   const [eventIdeaIdState, setEventIdeaIdState] = useState("");
   const [eventDraftScopeKey, setEventDraftScopeKey] = useState<string | null>(null);
   const [editingCalendarEvent, setEditingCalendarEvent] = useState<{ id: string; scopeKey: string; version?: number } | null>(null);
+  const [calendarFormOpen, setCalendarFormOpen] = useState(false);
   const [calendarDraftOverride, setCalendarDraftOverride] = useState<{ queryString: string; value: CalendarEventDraft } | null>(null);
   const [todoTitleState, setTodoTitle] = useState("");
   const [todoDescriptionState, setTodoDescription] = useState("");
@@ -748,13 +741,9 @@ function HomeContent() {
   }), [calendarCloud.events, calendarCloud.error, calendarCloud.loading, calendarCloud.ownerId, cloudTaskMode, ideas, ideasOwnerId, localIdeas.invalidCount, localIdeas.records, localIdeas.storageAvailable, notesFailedOwnerId, parsedPlannerSnapshot.error, plannerData, taskCloud.error, taskCloud.loading, taskCloud.ownerId, taskCloud.tasks, workflowOwnerId]);
   const visibleTodos = unifiedData.records.planner.data.todos;
   const calendarEvents = unifiedData.records.planner.data.events;
-  const monthStart = new Date(calendarCursor.getFullYear(), calendarCursor.getMonth(), 1);
-  const calendarGridStart = new Date(monthStart.getFullYear(), monthStart.getMonth(), 1 - ((monthStart.getDay() + 6) % 7));
-  const calendarDates = Array.from({ length: 42 }, (_, index) => {
-    const day = new Date(calendarGridStart.getFullYear(), calendarGridStart.getMonth(), calendarGridStart.getDate() + index);
-    return { date: toDateInputValue(day), day: day.getDate(), inMonth: day.getMonth() === calendarCursor.getMonth() };
-  });
-  const selectedDateEvents = calendarEvents.filter(event => event.scheduledDate === selectedCalendarDate).sort((a, b) => (a.scheduledTime ?? "").localeCompare(b.scheduledTime ?? ""));
+  const actualCalendarEvents = unifiedData.collections.calendarEvents.records;
+  const calendarDates = buildCalendarMonthGrid(calendarCursor);
+  const { events: selectedDateEvents, tasks: selectedDateTasks } = calendarAgendaForDate(selectedCalendarDate, calendarEvents, visibleTodos);
   function priorityForEvent(event: PlannerEvent) {
     return getTaskPriority(visibleTodos.find(todo => todo.id === event.todoId || todo.eventId === event.id)?.priority ?? event.priority);
   }
@@ -1503,6 +1492,7 @@ function HomeContent() {
     setEventIdeaIdState("");
     setCalendarDraftOverride(null);
     setEditingCalendarEvent(null);
+    setCalendarFormOpen(false);
     setEventDraftScopeKey(plannerScopeKey);
     setNewEventPriority("onTrack");
     clearCalendarDraftHandoff();
@@ -1510,6 +1500,7 @@ function HomeContent() {
 
   function beginEditCalendarEvent(event: PlannerEvent) {
     if (!event.cloudBacked || !event.version) return;
+    setCalendarFormOpen(true);
     setEditingCalendarEvent({ id: event.id, scopeKey: plannerScopeKey ?? "", version: event.version });
     setEventDraftScopeKey(plannerScopeKey);
     setEventTitleState(event.title);
@@ -1883,11 +1874,48 @@ function HomeContent() {
   }
 
   function changeCalendarMonth(offset: number) {
-    const nextMonth = new Date(calendarCursor.getFullYear(), calendarCursor.getMonth() + offset, 1);
-    setCalendarCursor(nextMonth);
-    setSelectedCalendarDate(toDateInputValue(nextMonth));
+    const nextMonth = moveCalendarMonth(calendarCursor, offset);
+    selectCalendarDay(toDateInputValue(nextMonth));
   }
 
+  function selectCalendarDay(dateKey: string) {
+    const selection = selectCalendarDate(dateKey);
+    if (!selection) return;
+    setSelectedCalendarDate(selection.selectedDate);
+    setCalendarCursor(selection.calendarCursor);
+    updateCalendarEventDraft("date", selection.eventDraftDate);
+  }
+
+  function handleCalendarDayKeyDown(event: React.KeyboardEvent<HTMLButtonElement>, dateKey: string) {
+    const offsets: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 };
+    const offset = offsets[event.key];
+    if (offset === undefined) return;
+    event.preventDefault();
+    const nextDate = shiftCalendarDate(dateKey, offset);
+    if (!nextDate) return;
+    selectCalendarDay(nextDate);
+    window.requestAnimationFrame(() => document.getElementById(`calendar-day-${nextDate}`)?.focus());
+  }
+
+  function openCalendarEventForm() {
+    if (editingCalendarEvent?.scopeKey === plannerScopeKey) {
+      setPlannerNotice("Finish or cancel the current Calendar edit before adding another event.");
+      return;
+    }
+    setCalendarFormOpen(true);
+    updateCalendarEventDraft("date", selectedCalendarDate);
+    window.requestAnimationFrame(() => {
+      const input = document.getElementById("event-title");
+      input?.scrollIntoView({ behavior: "smooth", block: "center" });
+      input?.focus();
+    });
+  }
+
+  function quickAddCalendarTask() {
+    beginTodoDraftForCurrentScope();
+    setTodoDueDate(selectedCalendarDate);
+    setView("todos");
+  }
 
   async function togglePlannerTodo(todoId: string) {
     const currentTodo = visibleTodos.find(todo => todo.id === todoId);
@@ -2176,59 +2204,82 @@ function HomeContent() {
         <NotesAIChat key={`${workflowOwnerId ?? "signed-out"}:${selectedChatNote?.id ?? "no-note"}`} note={selectedChatNote} currentViewNotes={visibleInboxIdeas} currentViewKey={currentViewKey} currentViewReady={storageReady} selectionIntent={notesChatSelectionIntent} userId={workflowOwnerId} accountStatus={workflowAccount.status} panelOpen={notesChatOpen} onTogglePanel={() => setNotesChatOpen(open => !open)} onConfirmAction={confirmNotesChatAction} />
         </div>
       </section>
-    ) : view === "calendar" ? <section className="planner-page wrap">
-      <button className="planner-back" onClick={() => setView("home")}><ArrowLeft size={14}/> Back to AIASK</button><div className="planner-page-heading"><div><div className="section-kicker">YOUR TIME, IN ONE PLACE</div><h1>AIASK <em>Calendar.</em></h1><p>Plans and next steps connected to the ideas behind them.</p></div><div className="planner-total"><CalendarDays size={17}/><span>{calendarEvents.length} {calendarEvents.length === 1 ? "event" : "events"}</span></div></div>
+    ) : view === "calendar" ? <section className="planner-page wrap calendar-page-redesign">
+      <button className="planner-back" type="button" onClick={() => setView("home")}><ArrowLeft size={14}/> Back to AIASK</button>
+      <header className="planner-page-heading calendar-page-header">
+        <div><div className="section-kicker">YOUR TIME, IN ONE PLACE</div><h1>AIASK <em>Calendar.</em></h1><p>Plan your time. Stay ahead.</p></div>
+        <div className="calendar-header-actions"><div className="planner-total"><CalendarDays size={17}/><span>{actualCalendarEvents.length} {actualCalendarEvents.length === 1 ? "event" : "events"}</span></div><button className="button button-dark" type="button" onClick={openCalendarEventForm}><Plus size={15}/> Add event</button></div>
+      </header>
       {cloudTaskMode && calendarCloud.loading && <p className="planner-sync-hint" role="status">Loading your cloud Calendar…</p>}
       {cloudTaskMode && calendarCloud.error && <div className="reminder-error" role="alert">{calendarCloud.error} <button type="button" onClick={() => void calendarCloud.reload()} disabled={calendarCloud.loading}>Retry</button></div>}
       {cloudTaskMode && workflowOwnerId && <CalendarMigration key={`calendar-migration-${workflowOwnerId}`} userId={workflowOwnerId} onImported={calendarCloud.reload} />}
-      <PlannerAIChat key={`calendar-ai-chat-${workflowOwnerId ?? "local"}`} scope="calendar" context={calendarAIContext} userId={workflowOwnerId} onConfirm={(change, conversationId) => confirmAIPlannerChange(change, conversationId)} />
       {plannerNotice && <div className="planner-sync-notice" role="status" aria-live="polite"><Check size={15}/><span>{plannerNotice}</span><button type="button" onClick={() => setPlannerNotice("")} aria-label="Dismiss notification"><X size={14}/></button></div>}
-      <div className="calendar-layout"><section className="calendar-panel"><div className="calendar-toolbar"><button aria-label="Previous month" onClick={() => changeCalendarMonth(-1)}><ArrowLeft size={15}/></button><h2>{new Intl.DateTimeFormat(defaultLocale, { month: "long", year: "numeric" }).format(calendarCursor)}</h2><button aria-label="Next month" onClick={() => changeCalendarMonth(1)}><ArrowRight size={15}/></button><button className="calendar-today" onClick={() => { const today = new Date(); setCalendarCursor(new Date(today.getFullYear(), today.getMonth(), 1)); setSelectedCalendarDate(toDateInputValue(today)); }}>Today</button></div><div className="calendar-priority-legend" aria-label="Priority color key"><span><i className="priority-urgent"/>Urgent</span><span><i className="priority-attention"/>Attention</span><span><i className="priority-onTrack"/>On Track</span></div><div className="calendar-weekdays">{["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map(day => <span key={day}>{day}</span>)}</div><div className="calendar-grid">{calendarDates.map(day => { const dayEvents = calendarEvents.filter(event => event.scheduledDate === day.date); const priorityCounts = countEventPriorities(dayEvents, visibleTodos); const prioritySummary = (["urgent", "attention", "onTrack"] as const).filter(priority => priorityCounts[priority] > 0); const accessibleSummary = prioritySummary.map(priority => `${priorityCounts[priority]} ${priority === "urgent" ? "urgent" : priority === "attention" ? "attention" : "on track"}`).join(", "); return <button key={day.date} aria-label={`${formatScheduleDate(day.date)}${dayEvents.length ? `, ${accessibleSummary}` : ", no events"}`} className={`calendar-day${day.inMonth ? "" : " outside"}${selectedCalendarDate === day.date ? " selected" : ""}${day.date === toDateInputValue(new Date()) ? " today" : ""}`} onClick={() => setSelectedCalendarDate(day.date)}><span>{day.day}</span>{prioritySummary.length > 0 ? <span className="calendar-priority-summary" aria-hidden="true">{prioritySummary.map(priority => <span className={`calendar-priority-count priority-${priority}`} key={priority}><i />{priorityCounts[priority]}</span>)}</span> : <span className="calendar-no-events" aria-hidden="true">—</span>}</button>; })}</div></section>
-        <aside className="calendar-agenda">
-          <div className="agenda-heading"><div><div className="section-kicker">DAY AGENDA</div><h2>{formatScheduleDate(selectedCalendarDate)}</h2></div><span>{selectedDateEvents.length}</span></div>
-          {selectedDateEvents.length === 0 ? <div className="agenda-empty">Nothing planned for this day yet.</div> : selectedDateEvents.map(event => {
-            const linkedTodo = visibleTodos.find(todo => todo.id === event.todoId || todo.eventId === event.id || todo.id === event.cloudTaskId);
-            const priority = event.origin === "task-deadline" ? getTaskPriority(linkedTodo?.priority ?? event.priority) : getTaskPriority(event.priority);
-            const lateDays = linkedTodo?.status === "Open" ? overdueDays(linkedTodo.dueDate, todayDate) : 0;
-            return <article className={`agenda-event priority-event-${priority}`} key={event.id}>
-              <div className="agenda-event-time">{event.scheduledTime ?? "ALL DAY"}</div>
-              <h3>{event.title}</h3>
-              <PriorityControl value={priority} onChange={value => setEventPriority(event.id, value)} label={`Priority for ${event.title}`} className="compact"/>
-              {lateDays > 0 && <span className="todo-overdue-status">{lateDays} {lateDays === 1 ? "day" : "days"} overdue</span>}
-              {event.description !== event.title && <p>{event.description}</p>}
-              {event.ideaId && <small>Linked to: {ideas.find(item => item.id === event.ideaId)?.text.slice(0, 58) ?? "Saved idea"}</small>}
-              {event.sourceDocumentId && <small><Link href={`/?view=documents&documentId=${encodeURIComponent(event.sourceDocumentId)}`}>Open source document</Link></small>}
-              <div className="agenda-event-actions">
-                <button onClick={() => linkedTodo && togglePlannerTodo(linkedTodo.id)}><Check size={13}/> {linkedTodo?.status ?? "Open"} to-do</button>
-                {event.cloudBacked && <button type="button" onClick={() => beginEditCalendarEvent(event)}><Pencil size={13}/> Edit</button>}
-                <button aria-label="Delete calendar event" onClick={() => void deleteCalendarEvent(event.id)}><Trash2 size={13}/></button>
-              </div>
-            </article>;
-          })}
-          <form className="planner-form" onSubmit={addCalendarEvent}>
+      <div className="calendar-layout calendar-redesign-layout">
+        <section className="calendar-panel calendar-month-panel" aria-label="Monthly calendar">
+          <div className="calendar-toolbar calendar-redesign-toolbar"><h2>{new Intl.DateTimeFormat(defaultLocale, { month: "long", year: "numeric" }).format(calendarCursor)}</h2><div className="calendar-month-actions"><button type="button" aria-label="Previous month" onClick={() => changeCalendarMonth(-1)}><ArrowLeft size={15}/></button><button type="button" className="calendar-today" onClick={() => selectCalendarDay(toDateInputValue(new Date()))}>Today</button><button type="button" aria-label="Next month" onClick={() => changeCalendarMonth(1)}><ArrowRight size={15}/></button></div></div>
+          <div className="calendar-priority-legend" aria-label="Priority color key"><span><i className="priority-urgent"/>Urgent</span><span><i className="priority-attention"/>Attention</span><span><i className="priority-onTrack"/>On Track</span></div>
+          <div className="calendar-weekdays" aria-hidden="true">{["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map(day => <span key={day}>{day}</span>)}</div>
+          <div className="calendar-grid calendar-redesign-grid" role="group" aria-label="Calendar dates">{calendarDates.map(day => {
+            const cell = calendarDayCellItems(day.date, calendarEvents, visibleTodos, 3);
+            const today = day.date === toDateInputValue(new Date());
+            const selected = selectedCalendarDate === day.date;
+            const labels = cell.items.map(item => `${item.kind === "task" ? "To-do due" : "Event"}: ${item.title}`);
+            const ariaLabel = `${formatScheduleDate(day.date)}; ${cell.eventCount} Calendar events; ${cell.taskCount} To-dos due${labels.length ? `; ${labels.join("; ")}` : ""}${cell.overflow ? `; ${cell.overflow} more` : ""}`;
+            return <button type="button" id={`calendar-day-${day.date}`} key={day.date} aria-label={ariaLabel} aria-pressed={selected} aria-current={today ? "date" : undefined} className={`calendar-day calendar-redesign-day${day.inMonth ? "" : " outside"}${selected ? " selected" : ""}${today ? " today" : ""}`} onClick={() => selectCalendarDay(day.date)} onKeyDown={event => handleCalendarDayKeyDown(event, day.date)}>
+              <span className="calendar-day-number">{day.day}</span><span className="calendar-day-items" aria-hidden="true">
+                {cell.items.map(item => <span className={`calendar-cell-item ${item.kind}${item.completed ? " completed" : ""} priority-${getTaskPriority(item.priority)}`} key={`${item.kind}:${item.id}`} title={item.title}><i/>{item.title}</span>)}
+                {cell.overflow > 0 && <span className="calendar-cell-overflow">+{cell.overflow} more</span>}{cell.items.length === 0 && <span className="calendar-no-events">—</span>}
+              </span>{(cell.eventCount > 0 || cell.taskCount > 0) && <span className="calendar-cell-counts" aria-hidden="true">{cell.eventCount > 0 && <span className="calendar-event-count">{cell.eventCount} event{cell.eventCount === 1 ? "" : "s"}</span>}{cell.taskCount > 0 && <span className="calendar-task-count">{cell.taskCount} task{cell.taskCount === 1 ? "" : "s"}</span>}</span>}
+            </button>;
+          })}</div>
+        </section>
+        <aside className="calendar-agenda calendar-redesign-agenda" aria-labelledby="calendar-agenda-title">
+          <div className="calendar-agenda-date"><div className="section-kicker">SELECTED DAY</div><h2 id="calendar-agenda-title">{formatScheduleDate(selectedCalendarDate)}</h2></div>
+          <section className="calendar-agenda-group" aria-labelledby="calendar-events-heading"><div className="calendar-agenda-group-heading"><h3 id="calendar-events-heading">Day Agenda</h3><span>{selectedDateEvents.length}</span></div>
+            {selectedDateEvents.length === 0 ? <p className="agenda-empty">No Calendar events for this day.</p> : selectedDateEvents.map(event => {
+              const linkedTodo = visibleTodos.find(todo => todo.id === event.todoId || todo.eventId === event.id || todo.id === event.cloudTaskId);
+              const priority = getTaskPriority(event.priority ?? linkedTodo?.priority);
+              const lateDays = linkedTodo?.status === "Open" ? overdueDays(linkedTodo.dueDate, todayDate) : 0;
+              return <article className={`agenda-event agenda-event-card priority-event-${priority}`} key={event.id}>
+                <div className="agenda-event-time">{event.scheduledTime ?? "ALL DAY"}</div><h4>{event.title}</h4>
+                <PriorityControl value={priority} onChange={value => setEventPriority(event.id, value)} label={`Priority for ${event.title}`} className="compact"/>
+                {lateDays > 0 && <span className="todo-overdue-status">{lateDays} {lateDays === 1 ? "day" : "days"} overdue</span>}
+                {event.description !== event.title && <p>{event.description}</p>}{event.ideaId && <small>Linked to: {ideas.find(item => item.id === event.ideaId)?.text.slice(0, 58) ?? "Saved idea"}</small>}
+                {event.sourceDocumentId && <small><Link href={`/?view=documents&documentId=${encodeURIComponent(event.sourceDocumentId)}`}>Open source document</Link></small>}
+                <div className="agenda-event-actions">{linkedTodo && <button type="button" onClick={() => void togglePlannerTodo(linkedTodo.id)}><Check size={13}/>{linkedTodo.status === "Done" ? "Reopen To-do" : "Complete To-do"}</button>}{event.cloudBacked && <button type="button" onClick={() => beginEditCalendarEvent(event)}><Pencil size={13}/> Edit</button>}<button type="button" aria-label={`Delete ${event.title}`} onClick={() => void deleteCalendarEvent(event.id)}><Trash2 size={13}/></button></div>
+              </article>;
+            })}
+          </section>
+          <section className="calendar-agenda-group" aria-labelledby="calendar-tasks-heading"><div className="calendar-agenda-group-heading"><h3 id="calendar-tasks-heading">Tasks due</h3><span>{selectedDateTasks.length}</span></div>
+            {selectedDateTasks.length === 0 ? <p className="agenda-empty">No To-dos are due on this day.</p> : selectedDateTasks.map(todo => <article className={`calendar-due-task${todo.status === "Done" ? " completed" : ""}`} key={todo.id}>
+              <button type="button" className={`todo-check-button${todo.status === "Done" ? " checked" : ""}`} aria-label={todo.status === "Done" ? `Reopen ${todo.title}` : `Complete ${todo.title}`} onClick={() => void togglePlannerTodo(todo.id)}>{todo.status === "Done" && <Check size={13}/>}</button>
+              <div className="calendar-due-task-copy"><h4>{todo.title}</h4>{todo.remindAt && <small><Clock3 size={12}/> Reminder {formatDate(todo.remindAt)}</small>}</div>
+              <PriorityControl value={getTaskPriority(todo.priority)} onChange={value => void setTodoPriority(todo.id, value)} label={`Priority for ${todo.title}`} className="compact"/>
+              <button type="button" className="calendar-agenda-icon-button" aria-label={`Edit ${todo.title}`} onClick={() => { setView("todos"); beginEditTodo(todo); }}><Pencil size={14}/></button>
+              <button type="button" className="calendar-agenda-icon-button" aria-label={`Delete ${todo.title}`} onClick={() => void deleteTodo(todo.id)}><Trash2 size={14}/></button>
+            </article>)}
+          </section>
+          <div className="calendar-quick-add"><span className="section-kicker">QUICK ADD</span><div><button type="button" onClick={openCalendarEventForm}><Plus size={14}/> Event</button><button type="button" onClick={quickAddCalendarTask}><Check size={14}/> To-do</button></div></div>
+          {calendarFormOpen && <form className="planner-form calendar-event-form" onSubmit={addCalendarEvent}>
             <div className="section-kicker">{editingCalendarEvent?.scopeKey === plannerScopeKey ? "EDIT CALENDAR EVENT" : "ADD TO CALENDAR"}</div>
-            <label htmlFor="event-title">What’s happening?</label>
-            <input id="event-title" required value={eventTitle} onChange={event => updateCalendarEventDraft("title", event.target.value)} placeholder="e.g. Call the gallery" />
-            <div className="planner-form-row">
-              <label>Date<input type="date" required value={eventDate} onChange={event => updateCalendarEventDraft("date", event.target.value)} /></label>
-              <label>Time<input type="time" step="1" value={eventTime} onChange={event => updateCalendarEventDraft("time", event.target.value)} /></label>
-            </div>
-            <label htmlFor="event-description">Description <span>Optional</span></label>
-            <textarea id="event-description" value={eventDescription} onChange={event => updateCalendarEventDraft("description", event.target.value)} rows={3} placeholder="Add details for this calendar entry" />
+            <label htmlFor="event-title">What’s happening?</label><input id="event-title" required value={eventTitle} onChange={event => updateCalendarEventDraft("title", event.target.value)} placeholder="e.g. Call the gallery"/>
+            <div className="planner-form-row"><label>Date<input type="date" required value={eventDate} onChange={event => updateCalendarEventDraft("date", event.target.value)}/></label><label>Time<input type="time" step="1" value={eventTime} onChange={event => updateCalendarEventDraft("time", event.target.value)}/></label></div>
+            <label htmlFor="event-description">Description <span>Optional</span></label><textarea id="event-description" value={eventDescription} onChange={event => updateCalendarEventDraft("description", event.target.value)} rows={3} placeholder="Add details for this calendar entry"/>
             {eventSourceDocument && <p className="planner-source-reference">Source document: <Link href={`/?view=documents&documentId=${encodeURIComponent(eventSourceDocument.id)}`}>{eventSourceDocument.title}</Link>. Only its reference is linked.</p>}
-            {!editingCalendarEvent && <><label className="planner-event-link-task"><input type="checkbox" checked={eventCreateLinkedTask} onChange={event => { setEventCreateLinkedTask(event.target.checked); if (event.target.checked) { setEventDraftScopeKey(plannerScopeKey); setEventLinkedTaskIdState(""); } setReminderError(""); }} /> Create a linked To-do</label>
-            {!eventCreateLinkedTask && <><label htmlFor="event-link-existing-task">Link an existing To-do <span>Optional</span></label><select id="event-link-existing-task" value={eventLinkedTaskId} onChange={event => { setEventDraftScopeKey(plannerScopeKey); setEventLinkedTaskIdState(event.target.value); }}><option value="">No linked To-do</option>{visibleTodos.filter(todo => todo.status !== "Done").map(todo => <option key={todo.id} value={todo.id}>{todo.title}{todo.status === "Done" ? " · Done" : ""}</option>)}</select></>}
-            {eventCreateLinkedTask ? <><label htmlFor="event-reminder">Remind me <span>Optional</span></label>
-            <input id="event-reminder" type="datetime-local" min={reminderMinimumTime} value={eventReminderAt} onChange={event => { updateCalendarEventDraft("reminderAt", event.target.value); setReminderError(""); }} />
-            <small className="planner-sync-hint">In-app reminders are stored on the newly linked To-do.</small></> : <small className="planner-sync-hint">A Calendar event can stand alone or link to an existing To-do. Its reminder stays unchanged.</small>}</>}
+            {!editingCalendarEvent && <><label className="planner-event-link-task"><input type="checkbox" checked={eventCreateLinkedTask} onChange={event => { setEventCreateLinkedTask(event.target.checked); if (event.target.checked) { setEventDraftScopeKey(plannerScopeKey); setEventLinkedTaskIdState(""); } setReminderError(""); }}/> Create a linked To-do</label>
+              {!eventCreateLinkedTask && <><label htmlFor="event-link-existing-task">Link an existing To-do <span>Optional</span></label><select id="event-link-existing-task" value={eventLinkedTaskId} onChange={event => { setEventDraftScopeKey(plannerScopeKey); setEventLinkedTaskIdState(event.target.value); }}><option value="">No linked To-do</option>{visibleTodos.filter(todo => todo.status !== "Done").map(todo => <option key={todo.id} value={todo.id}>{todo.title}</option>)}</select></>}
+              {eventCreateLinkedTask ? <><label htmlFor="event-reminder">Remind me <span>Optional</span></label><input id="event-reminder" type="datetime-local" min={reminderMinimumTime} value={eventReminderAt} onChange={event => { updateCalendarEventDraft("reminderAt", event.target.value); setReminderError(""); }}/><small className="planner-sync-hint">In-app reminders are stored on the newly linked To-do.</small></> : <small className="planner-sync-hint">A Calendar event can stand alone or link to a To-do. Its reminder stays unchanged.</small>}</>}
             {reminderError && <p className="reminder-error" role="alert">{reminderError}</p>}
-            <label htmlFor="event-idea">Related idea <span>Optional</span></label>
-            <select id="event-idea" value={eventIdeaId} onChange={event => updateCalendarEventDraft("ideaId", event.target.value)}><option value="">No linked idea</option>{ideas.map(item => <option key={item.id} value={item.id}>{item.text.replace(/\s+/g, " ").slice(0, 60)}</option>)}</select>
-            <PriorityControl value={eventPriority} onChange={setNewEventPriority} label="Priority for calendar event" className="priority-form-control" />
-            <div className="document-link-actions"><button className="button button-dark" type="submit">{editingCalendarEvent?.scopeKey === plannerScopeKey ? "Save event changes" : <><Plus size={14} /> {eventCreateLinkedTask ? "Add event &amp; linked to-do" : "Add event"}</>}</button>{editingCalendarEvent?.scopeKey === plannerScopeKey && <button className="button button-outline-light" type="button" onClick={resetCalendarEventForm}>Cancel</button>}</div>
-          </form>
-        </aside></div>
+            <label htmlFor="event-idea">Related idea <span>Optional</span></label><select id="event-idea" value={eventIdeaId} onChange={event => updateCalendarEventDraft("ideaId", event.target.value)}><option value="">No linked idea</option>{ideas.map(item => <option key={item.id} value={item.id}>{item.text.replace(/\s+/g, " ").slice(0, 60)}</option>)}</select>
+            <PriorityControl value={eventPriority} onChange={setNewEventPriority} label="Priority for calendar event" className="priority-form-control"/>
+            <div className="document-link-actions"><button className="button button-dark" type="submit">{editingCalendarEvent?.scopeKey === plannerScopeKey ? "Save event changes" : <><Plus size={14}/> {eventCreateLinkedTask ? "Add event & linked To-do" : "Add event"}</>}</button><button className="button button-outline-light" type="button" onClick={resetCalendarEventForm}>Cancel</button></div>
+          </form>}
+        </aside>
+        <section className="calendar-ai-planner" aria-labelledby="calendar-ai-planner-title"><div className="calendar-ai-planner-heading"><Sparkles size={16}/><div><div className="section-kicker">AI TEAM · PLANNER</div><h2 id="calendar-ai-planner-title">Plan with your AI Planner</h2></div></div><PlannerAIChat key={`calendar-ai-chat-${workflowOwnerId ?? "local"}`} scope="calendar" context={calendarAIContext} userId={workflowOwnerId} onConfirm={(change, conversationId) => confirmAIPlannerChange(change, conversationId)}/></section>
+      </div>
     </section> : view === "todos" ? <section className="planner-page wrap">
+
+
       <button className="planner-back" onClick={() => setView("home")}><ArrowLeft size={14}/> Back to AIASK</button><div className="planner-page-heading"><div><div className="section-kicker">SMALL STEPS, KEPT VISIBLE</div><h1>Your <em>To-do list.</em></h1><p>Set a due date to add the task to Calendar automatically. Add a reminder and AIASK will bring the next step back at the time you choose.</p></div><div className="planner-total"><Check size={17}/><span>{openTodos.length} open</span></div></div>
       {cloudTaskMode && workflowOwnerId && <TaskMigration key={`task-migration-${workflowOwnerId}`} userId={workflowOwnerId} onImported={taskCloud.reload} />}
       <PlannerAIChat key={`todo-ai-chat-${workflowOwnerId ?? "local"}`} scope="todos" context={todosAIContext} userId={workflowOwnerId} onConfirm={(change, conversationId) => confirmAIPlannerChange(change, conversationId)} />

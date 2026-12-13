@@ -533,7 +533,7 @@ export async function POST(request: NextRequest) {
       ...completion.usage,
       durationMs: Date.now() - startedAt,
     });
-    return NextResponse.json({ ...outputCandidate, saved });
+    return NextResponse.json({ ...outputCandidate, saved, ...(contextReceipt ? { contextReceipt } : {}) }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     const elapsed = Date.now() - startedAt;
     await setUserMessageStatus(supabase, userId, userMessageId, "failed");
@@ -541,7 +541,7 @@ export async function POST(request: NextRequest) {
     const retryDetails = { conversationId, userMessageId, historySaved: true };
     if (error instanceof AIConfigurationError) {
       console.warn("ai.request.unavailable", { userId, role: requestRole, status: "configuration_missing", durationMs: elapsed });
-      return jsonError(503, "ai_not_configured", "The server DeepSeek API key is missing. Add DEEPSEEK_API_KEY to .env.local and restart the server.", undefined, retryDetails);
+      return jsonError(503, "ai_not_configured", "The server DeepSeek API key is missing. Add it to .env.aiask-dev.local and restart the DEV server.", undefined, retryDetails);
     }
     if (error instanceof AIProviderError) {
       console.warn(`ai.request.failed ${JSON.stringify({
