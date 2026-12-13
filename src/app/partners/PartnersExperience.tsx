@@ -10,6 +10,7 @@ import { WorkflowConnect } from "../workspace/WorkflowConnection";
 import { useWorkspaceAccount } from "../workspace/useWorkspaceAccount";
 import { isPartnerResponse, type ConversationMessage } from "../../lib/ai/conversations";
 import { PARTNER_ROLE_ID, validateAIASKOutput, type PartnerResponse, type PartnerRole } from "../../lib/ai/contracts";
+import type { AIContextReceipt, AIContextSource, AIContextSourceStatus } from "../../lib/ai/context-engine";
 import { AI_ROLE_REGISTRY } from "../../lib/ai/roles";
 import { IDEA_KEY, PLANNER_KEY, readWorkspaceRecords, type IdeaRecord, type PlannerEvent, type PlannerTodo } from "../../lib/workspace/browser-records";
 import { loadCloudIdeas } from "../../lib/workspace/notes-client";
@@ -18,6 +19,7 @@ import "./partners.css";
 
 type SavedIdea = Pick<IdeaRecord, "id" | "text" | "createdAt" | "status" | "type">;
 type AIUsage = { model: string; totalTokens: number | null };
+type WorkspaceContextOptions = { notes: boolean; tasks: boolean; calendar: boolean; proactive: boolean };
 type FollowUpMessage = { role: "user" | "assistant"; content: string };
 type PastSession = { id: string; title: string; partnerRole: PartnerId; updatedAt: string };
 type WorkspaceTab = "team" | "discussion" | "summary" | "next-steps";
@@ -52,6 +54,43 @@ const partners: Partner[] = Object.values(AI_ROLE_REGISTRY).map(role => ({
   ...partnerPresentation[role.id],
 }));
 
+const DEFAULT_WORKSPACE_CONTEXT_OPTIONS: WorkspaceContextOptions = { notes: false, tasks: false, calendar: false, proactive: false };
+const CONTEXT_SOURCE_LABELS: Record<AIContextSource, string> = {
+  notes: "Notes & Ideas", tasks: "To-do", calendar: "Calendar", proactive: "Proactive follow-up", document: "Selected document reference",
+};
+
+function readAIContextReceipt(value: unknown): AIContextReceipt | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  if (typeof record.role !== "string" || !record.sources || typeof record.sources !== "object" || Array.isArray(record.sources)) return null;
+  const sourceRecord = record.sources as Record<string, unknown>;
+  const sourceKeys: AIContextSource[] = ["notes", "tasks", "calendar", "proactive", "document"];
+  const validStatuses: AIContextSourceStatus[] = ["ready", "empty", "incomplete", "unavailable", "not_requested", "not_applicable", "missing"];
+  const sources = {} as AIContextReceipt["sources"];
+  for (const key of sourceKeys) {
+    const item = sourceRecord[key];
+    if (!item || typeof item !== "object" || Array.isArray(item)) return null;
+    const source = item as Record<string, unknown>;
+    if (!validStatuses.includes(source.status as AIContextSourceStatus) || !Number.isInteger(source.included) || !Number.isInteger(source.omitted)) return null;
+    sources[key] = { status: source.status as AIContextSourceStatus, included: source.included as number, omitted: source.omitted as number };
+  }
+  if (!Number.isInteger(record.totalIncluded) || !Number.isInteger(record.characterLimit)) return null;
+  return { role: record.role as PartnerRole, sources, totalIncluded: record.totalIncluded as number, characterLimit: record.characterLimit as number };
+}
+
+function describeAIContextReceipt(receipt: AIContextReceipt) {
+  return (Object.keys(receipt.sources) as AIContextSource[]).flatMap(source => {
+    const item = receipt.sources[source];
+    if (item.status === "not_requested") return [];
+    if (item.status === "not_applicable") return [`${CONTEXT_SOURCE_LABELS[source]} not used for this role`];
+    if (item.status === "missing") return [`${CONTEXT_SOURCE_LABELS[source]} no longer available`];
+    if (item.status === "unavailable") return [`${CONTEXT_SOURCE_LABELS[source]} unavailable`];
+    if (item.status === "empty") return [`No ${CONTEXT_SOURCE_LABELS[source]} records found`];
+    const suffix = item.status === "incomplete" || item.omitted > 0 ? "; selection limited" : "";
+    return [`${CONTEXT_SOURCE_LABELS[source]}: ${item.included}${suffix}`];
+  });
+}
+
 function getPartner(id: PartnerId | null) { return partners.find(partner => partner.id === id) ?? null; }
 
 export default function PartnersExperience({ initialConversationId, initialPartnerId, initialIdeaId, initialDocumentContext = false, initialDocumentContextId }: { initialConversationId?: string; initialPartnerId?: string; initialIdeaId?: string; initialDocumentContext?: boolean; initialDocumentContextId?: string }) {
@@ -69,6 +108,8 @@ export default function PartnersExperience({ initialConversationId, initialPartn
   const [ideaText, setIdeaText] = useState("");
   const [selectedIdeaId, setSelectedIdeaId] = useState("");
   const [selectedDocumentContext, setSelectedDocumentContext] = useState<{ id: string; title: string } | null>(null);
+  const [workspaceContextOptions, setWorkspaceContextOptions] = useState<WorkspaceContextOptions>(DEFAULT_WORKSPACE_CONTEXT_OPTIONS);
+  const [contextReceipt, setContextReceipt] = useState<AIContextReceipt | null>(null);
   const [storageReady, setStorageReady] = useState(false);
   const [activePartnerId, setActivePartnerId] = useState<PartnerId | null>(() => getPartner(initialPartnerId as PartnerId)?.id ?? PARTNER_ROLE_ID.guide);
   const [followUp, setFollowUp] = useState("");
@@ -114,6 +155,7 @@ export default function PartnersExperience({ initialConversationId, initialPartn
     liveRequest.current = null;
     clearFollowUp();
     setLiveResponse(null);
+    setContextReceipt(null);
     setLiveUsage(null);
     setLiveError("");
     setLiveNeedsSignIn(false);
@@ -140,6 +182,8 @@ export default function PartnersExperience({ initialConversationId, initialPartn
     setIdeaText("");
     setNotesLoadError("");
     setSelectedDocumentContext(null);
+    setWorkspaceContextOptions(DEFAULT_WORKSPACE_CONTEXT_OPTIONS);
+    setContextReceipt(null);
     clearLiveResponse();
     setConversationIdsByPartner({});
     setConversationFocusByPartner({});
@@ -329,6 +373,7 @@ export default function PartnersExperience({ initialConversationId, initialPartn
     setLiveError("");
     setLiveNeedsSignIn(false);
     setLiveResponse(null);
+    setContextReceipt(null);
     setLiveUsage(null);
     setConversationSaveStatus("saving");
     setConversationStorageNeedsSetup(false);
@@ -347,7 +392,12 @@ export default function PartnersExperience({ initialConversationId, initialPartn
           partnerRole: partnerId,
           userMessage: idea,
           locale: defaultLocale,
-          ...(selectedIdeaId ? { context: { ideaId: selectedIdeaId } } : {}),
+          workspaceContextOptions,
+          ...(partnerOwnerId ? { expectedUserId: partnerOwnerId } : {}),
+          ...(selectedIdeaId || selectedDocumentContext ? { context: {
+            ...(selectedIdeaId ? { ideaId: selectedIdeaId } : {}),
+            ...(selectedDocumentContext ? { selectedDocumentId: selectedDocumentContext.id } : {}),
+          } } : {}),
           ...(conversationId ? { conversationId } : {}),
           ...(retryMessageId ? { retryMessageId } : {}),
         }),
@@ -380,6 +430,7 @@ export default function PartnersExperience({ initialConversationId, initialPartn
         throw new Error("The AI service returned an incomplete response. Please try again.");
       }
       const result = data.result;
+      setContextReceipt(readAIContextReceipt((payload as { contextReceipt?: unknown }).contextReceipt));
       if (data.conversationId) {
         setConversationIdsByPartner(current => ({ ...current, [partnerId]: data.conversationId }));
         setConversationFocusByPartner(current => ({ ...current, [partnerId]: focusKey }));
@@ -387,7 +438,7 @@ export default function PartnersExperience({ initialConversationId, initialPartn
       }
       setLiveResponse(result);
       const usage = data.usage;
-      const model = data.model || "OpenAI";
+      const model = data.model || "AI model";
       setLiveUsage({ model, totalTokens: typeof usage?.totalTokens === "number" ? usage.totalTokens : null });
       if (data.saved === false) {
         setConversationSaveStatus("failed");
@@ -442,6 +493,8 @@ export default function PartnersExperience({ initialConversationId, initialPartn
         const usage = latestFollowUp.metadata?.usage as { totalTokens?: unknown } | undefined;
         setFollowUpUsage({ model: typeof latestFollowUp.metadata?.model === "string" ? latestFollowUp.metadata.model : "AI model", totalTokens: typeof usage?.totalTokens === "number" ? usage.totalTokens : null });
       }
+      const latestContextMessage = messages.filter(message => message.role === "assistant" && (message.kind === "structured_response" || message.kind === "follow_up")).slice(-1)[0];
+      setContextReceipt(readAIContextReceipt(latestContextMessage?.metadata?.workspaceContextReceipt));
 
       const failedUserMessage = messages.slice().reverse().find(message => message.role === "user" && (message.status === "failed" || message.status === "save_failed"));
       if (failedUserMessage) {
@@ -599,6 +652,7 @@ export default function PartnersExperience({ initialConversationId, initialPartn
     setFollowUpLoading(true);
     setFollowUpError("");
     setFollowUpNeedsSignIn(false);
+    setContextReceipt(null);
     setConversationSaveStatus("saving");
     setConversationSaveError("");
     setPendingReply(null);
@@ -619,10 +673,15 @@ export default function PartnersExperience({ initialConversationId, initialPartn
           locale: defaultLocale,
           originalIdea: ideaText.trim(),
           perspectiveContext,
+          workspaceContextOptions,
+          ...(partnerOwnerId ? { expectedUserId: partnerOwnerId } : {}),
           // Full conversation context is loaded from saved messages by the server.
           history: nextHistory.map(message => ({ ...message, content: message.content.slice(0, 1200) })),
           ...(conversationId ? { conversationId } : {}),
-        ...(selectedIdeaId ? { context: { ideaId: selectedIdeaId } } : {}),
+        ...(selectedIdeaId || selectedDocumentContext ? { context: {
+          ...(selectedIdeaId ? { ideaId: selectedIdeaId } : {}),
+          ...(selectedDocumentContext ? { selectedDocumentId: selectedDocumentContext.id } : {}),
+        } } : {}),
           ...(retryMessageId ? { retryMessageId } : {}),
         }),
         signal: controller.signal,
@@ -657,6 +716,7 @@ export default function PartnersExperience({ initialConversationId, initialPartn
       if (!result || result.partnerRole !== activePartner.id || typeof result.answer !== "string") {
         throw new Error("The AI service returned an unexpected follow-up response.");
       }
+      setContextReceipt(readAIContextReceipt((payload as { contextReceipt?: unknown }).contextReceipt));
 
       if (result.conversationId) {
         setConversationIdsByPartner(current => ({ ...current, [activePartner.id]: result.conversationId }));
@@ -781,6 +841,15 @@ export default function PartnersExperience({ initialConversationId, initialPartn
           <header className="chat-panel-header"><div className="chat-panel-mark"><MessageCircleQuestion size={20} /></div><div className="chat-panel-title"><span className="workspace-kicker">AI TEAM</span><h2>{activePartner?.name ?? "Talk with your AI team"}</h2></div>{activePartnerId && <button type="button" className="chat-close-button" aria-label="Close selected partner" onClick={() => { clearLiveResponse(); setActivePartnerId(null); }}><X size={17} /></button>}</header>
           <div className="chat-role-select"><label htmlFor="active-role">AI partner</label><div className="select-wrap"><select id="active-role" value={activePartnerId ?? ""} onChange={event => event.target.value && openPartner(event.target.value as PartnerId)}><option value="" disabled>Select an AI partner</option>{partners.map(partner => <option value={partner.id} key={partner.id}>{partner.name}</option>)}</select><ChevronDown size={14} /></div></div>
           <div className="chat-focus-strip"><span>FOCUS</span><p>{selectedDocumentContext ? `Discussion includes the selected explanation for “${selectedDocumentContext.title}”.` : ideaText.trim() || "Add a focus in the left panel to begin."}</p>{selectedNote && <small>{selectedNote.type ?? "Saved Note"} · original Note remains unchanged</small>}{selectedDocumentContext && <small>Selected explanation only · full extracted text excluded</small>}</div>
+          <fieldset className="ai-context-controls" disabled={!partnerOwnerId || liveLoading || followUpLoading}>
+            <legend>Optional Workspace context</legend>
+            <p>All categories are off by default. Checked categories are summarized from your signed-in Personal Workspace for this request. Full documents and full conversation transcripts are excluded.</p>
+            <div className="ai-context-options">
+              {([ ["notes", "Notes & Ideas"], ["tasks", "To-do and deadlines"], ["calendar", "Calendar events"], ["proactive", "Proactive follow-ups and confirmed feedback"] ] as const).map(([source, label]) => <label key={source}><input type="checkbox" checked={workspaceContextOptions[source]} onChange={event => setWorkspaceContextOptions(current => ({ ...current, [source]: event.target.checked }))} />{label}</label>)}
+            </div>
+            {!partnerOwnerId && <small>Sign in to include cloud Workspace records. Your local records are not sent as fallback.</small>}
+          </fieldset>
+          {contextReceipt && <div className="ai-context-receipt" role="status" aria-live="polite"><strong>Workspace context for {getPartner(contextReceipt.role)?.name ?? "this response"}</strong><span>{describeAIContextReceipt(contextReceipt).join(" · ") || "No optional Workspace records were sent."}</span></div>}
           <div className="chat-history" aria-live="polite" aria-relevant="additions text">
             {!activePartner && <div className="chat-empty"><MessageCircleQuestion size={20} /><p>Choose a partner above or open a card to start a conversation.</p></div>}
             {activePartner && !liveResponse && followUpMessages.length === 0 && !liveLoading && <div className="chat-empty"><p>Your focus is ready. Generate a perspective or ask a follow-up below.</p></div>}

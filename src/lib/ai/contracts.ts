@@ -1,3 +1,5 @@
+import type { AIWorkspaceContextSnapshot } from "./context-engine";
+
 export const PARTNER_ROLE_ID = {
   guide: "guide",
   planner: "planner",
@@ -19,8 +21,16 @@ export const PARTNER_ROLE_IDS = [
 export type PartnerRole = typeof PARTNER_ROLE_IDS[number];
 export type ResponseMode = "normal" | "concise" | "detailed";
 
+export type AIASKWorkspaceContextOptions = {
+  notes: boolean;
+  tasks: boolean;
+  calendar: boolean;
+  proactive: boolean;
+};
+
 export type AIASKContext = {
   ideaId?: string;
+  selectedDocumentId?: string;
   projectId?: string;
   goal?: string;
   currentDate?: string;
@@ -29,6 +39,8 @@ export type AIASKContext = {
   relevantTasks?: string[];
   relevantCalendarItems?: string[];
   userPreferences?: Record<string, unknown>;
+  /** Server-created only. Client payloads containing this field are rejected. */
+  workspaceSnapshot?: AIWorkspaceContextSnapshot;
 };
 
 export type AIASKInput = {
@@ -36,6 +48,7 @@ export type AIASKInput = {
   userMessage: string;
   partnerRole: PartnerRole;
   context?: AIASKContext;
+  workspaceContextOptions?: AIASKWorkspaceContextOptions;
   responseMode?: ResponseMode;
   locale?: string;
 };
@@ -283,6 +296,9 @@ function validateStringList(value: unknown, field: string, maximumItems = 50): V
 function validateContext(value: unknown): ValidationResult<AIASKContext | undefined> {
   if (value === undefined) return { success: true, data: undefined };
   if (!isRecord(value)) return { success: false, error: "context must be an object when provided." };
+  if (value.workspaceSnapshot !== undefined) {
+    return { success: false, error: "Workspace snapshots are created by the server and cannot be supplied by the client." };
+  }
 
   const context: AIASKContext = {};
   for (const field of ["ideaId", "projectId", "goal"] as const) {
@@ -292,6 +308,13 @@ function validateContext(value: unknown): ValidationResult<AIASKContext | undefi
       return { success: false, error: `context.${field} must be a non-empty string.` };
     }
     context[field] = item.trim();
+  }
+
+  if (value.selectedDocumentId !== undefined) {
+    if (typeof value.selectedDocumentId !== "string" || !UUID_PATTERN.test(value.selectedDocumentId)) {
+      return { success: false, error: "context.selectedDocumentId must be a valid document ID." };
+    }
+    context.selectedDocumentId = value.selectedDocumentId;
   }
 
   if (value.currentDate !== undefined) {
@@ -315,6 +338,23 @@ function validateContext(value: unknown): ValidationResult<AIASKContext | undefi
   }
 
   return { success: true, data: context };
+}
+
+function validateWorkspaceContextOptions(value: unknown): ValidationResult<AIASKWorkspaceContextOptions | undefined> {
+  if (value === undefined) return { success: true, data: undefined };
+  if (!isRecord(value)) return { success: false, error: "workspaceContextOptions must be an object." };
+  const allowed = ["notes", "tasks", "calendar", "proactive"] as const;
+  if (Object.keys(value).some(key => !allowed.includes(key as typeof allowed[number]))) {
+    return { success: false, error: "workspaceContextOptions contains an unsupported source." };
+  }
+  const options = { notes: false, tasks: false, calendar: false, proactive: false };
+  for (const key of allowed) {
+    if (value[key] !== undefined && typeof value[key] !== "boolean") {
+      return { success: false, error: `workspaceContextOptions.${key} must be a boolean.` };
+    }
+    if (typeof value[key] === "boolean") options[key] = value[key];
+  }
+  return { success: true, data: options };
 }
 
 export function parseAIASKInput(value: unknown): ValidationResult<AIASKInput> {
@@ -358,6 +398,8 @@ export function parseAIASKInput(value: unknown): ValidationResult<AIASKInput> {
 
   const context = validateContext(value.context);
   if (!context.success) return context;
+  const workspaceContextOptions = validateWorkspaceContextOptions(value.workspaceContextOptions);
+  if (!workspaceContextOptions.success) return workspaceContextOptions;
 
   return {
     success: true,
@@ -366,6 +408,7 @@ export function parseAIASKInput(value: unknown): ValidationResult<AIASKInput> {
       userMessage: value.userMessage.trim(),
       partnerRole,
       ...(context.data ? { context: context.data } : {}),
+      ...(workspaceContextOptions.data ? { workspaceContextOptions: workspaceContextOptions.data } : {}),
       ...(responseMode ? { responseMode } : {}),
       ...(locale ? { locale } : {}),
     },
@@ -425,6 +468,9 @@ export function parseAIASKRunRequest(value: unknown): ValidationResult<AIASKRunR
       return { success: false, error: "Notes chat requires a valid Selected Note or Current View context." };
     }
   }
+  if ((value.notesChat === true || value.plannerChat === true) && value.workspaceContextOptions !== undefined) {
+    return { success: false, error: "Workspace context options are not available in Notes chat or Planner chat." };
+  }
   const historyResult = isFollowUp ? validateFollowUpHistory(value.history) : null;
   if (historyResult && !historyResult.success) return historyResult;
 
@@ -437,6 +483,7 @@ export function parseAIASKRunRequest(value: unknown): ValidationResult<AIASKRunR
     userMessage: value.userMessage ?? legacyMessage,
     partnerRole: rawPartnerRole,
     context: value.context,
+    workspaceContextOptions: value.workspaceContextOptions,
     responseMode: value.responseMode,
     locale: value.locale,
   });

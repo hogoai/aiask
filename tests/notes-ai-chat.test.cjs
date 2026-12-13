@@ -7,7 +7,7 @@ const previousLoader = require.extensions[".ts"];
 require.extensions[".ts"] = (module, path) => module._compile(ts.transpileModule(readFileSync(path, "utf8"), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText, path);
-const { PARTNER_ROLE_IDS, parseAIASKRunRequest, validateNotesChatActions, verifiedNotesContextNoteIds } = require("../src/lib/ai/contracts.ts");
+const { PARTNER_ROLE_IDS, parseAIASKInput, parseAIASKRunRequest, validateNotesChatActions, verifiedNotesContextNoteIds } = require("../src/lib/ai/contracts.ts");
 if (previousLoader) require.extensions[".ts"] = previousLoader;
 else delete require.extensions[".ts"];
 
@@ -27,6 +27,22 @@ function request(overrides = {}) {
 
 test("Notes chat reuses the six registered AI Partner roles", () => {
   assert.deepEqual(PARTNER_ROLE_IDS, ["guide", "planner", "knowledge_partner", "evaluator", "advisor", "action_partner"]);
+});
+
+test("Workspace context preferences are strict, opt-in and do not accept client snapshots", () => {
+  const parsed = parseAIASKInput({ partnerRole: "planner", userMessage: "Plan this", workspaceContextOptions: { tasks: true } });
+  assert.equal(parsed.success, true);
+  assert.deepEqual(parsed.data.workspaceContextOptions, { notes: false, tasks: true, calendar: false, proactive: false });
+  assert.equal(parseAIASKInput({ partnerRole: "planner", userMessage: "Plan this", workspaceContextOptions: { tasks: "yes" } }).success, false);
+  assert.equal(parseAIASKInput({ partnerRole: "planner", userMessage: "Plan this", workspaceContextOptions: { tasks: true, documents: true } }).success, false);
+  assert.equal(parseAIASKInput({ partnerRole: "planner", userMessage: "Plan this", context: { workspaceSnapshot: { records: [] } } }).success, false);
+  assert.equal(parseAIASKInput({ partnerRole: "planner", userMessage: "Plan this", context: { selectedDocumentId: "not-a-uuid" } }).success, false);
+  assert.equal(parseAIASKInput({ partnerRole: "planner", userMessage: "Plan this", context: { selectedDocumentId: "123e4567-e89b-42d3-a456-426614174000" } }).success, true);
+});
+
+test("specialized Notes and Planner chats cannot accept the six-role Workspace context toggle payload", () => {
+  assert.equal(parseAIASKRunRequest(request({ workspaceContextOptions: { notes: true } })).success, false);
+  assert.equal(parseAIASKRunRequest({ mode: "follow_up", plannerChat: true, partnerRole: "planner", userMessage: "Plan this", originalIdea: "Work", perspectiveContext: "{}", history: [{ role: "user", content: "Plan this" }], workspaceContextOptions: { tasks: true } }).success, false);
 });
 
 test("Notes chat accepts current-view and selected-note scopes but requires an explicit scope", () => {

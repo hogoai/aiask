@@ -8,6 +8,7 @@ import { isDailyQuestionKind } from "../../../../lib/workspace/daily-question";
 import { parseWeeklyCoachFacts } from "../../../../lib/workspace/weekly-coach";
 import { getAuthorizedWorkspaceIdeas, MAX_AUTHORIZED_WORKSPACE_IDEAS } from "../../../../lib/workspace/authorized-ideas";
 import { WorkspaceResolutionError } from "../../../../lib/workspace/server";
+import { AIWorkspaceContextError, buildAuthenticatedAIWorkspaceContext } from "../../../../lib/ai/workspace-context";
 import { formatPartnerResponse, titleFromIdea } from "../../../../lib/ai/conversations";
 import {
   PARTNER_ROLE_ID,
@@ -230,6 +231,46 @@ export async function POST(request: NextRequest) {
   const runRequest = parsedRequest.data;
   const followUp = runRequest.kind === "follow_up" ? runRequest : null;
   const livePartnerId: PartnerRole | null = runRequest.kind === "structured" ? runRequest.input.partnerRole : null;
+  const contextOptions = runRequest.input.workspaceContextOptions;
+  const selectedIdeaId = runRequest.input.context?.ideaId && UUID_PATTERN.test(runRequest.input.context.ideaId)
+    ? runRequest.input.context.ideaId
+    : undefined;
+  const selectedDocumentId = runRequest.input.context?.selectedDocumentId;
+  const contextRequested = Boolean(contextOptions && Object.values(contextOptions).some(Boolean));
+  let contextReceipt: Awaited<ReturnType<typeof buildAuthenticatedAIWorkspaceContext>>["receipt"] | undefined;
+
+  if (contextRequested || selectedIdeaId || selectedDocumentId) {
+    try {
+      const workspaceContext = await buildAuthenticatedAIWorkspaceContext({
+        expectedUserId: userId,
+        role: runRequest.input.partnerRole,
+        userRequest: followUp ? `${followUp.input.userMessage}\n${followUp.originalIdea}` : runRequest.input.userMessage,
+        options: contextOptions ?? { notes: false, tasks: false, calendar: false, proactive: false },
+        ...(selectedIdeaId ? { selectedIdeaId } : {}),
+        ...(selectedDocumentId ? { selectedDocumentId } : {}),
+      });
+      if (contextRequested || selectedDocumentId) {
+        runRequest.input.context = {
+          ...runRequest.input.context,
+          workspaceSnapshot: workspaceContext.snapshot,
+        };
+        contextReceipt = workspaceContext.receipt;
+      }
+    } catch (error) {
+      if (error instanceof AIWorkspaceContextError) {
+        return jsonError(error.status, error.code, error.message);
+      }
+      if (error instanceof WorkspaceResolutionError) {
+        const status = error.code === "sign_in_required" ? 401 : 503;
+        return jsonError(status, error.code, error.message);
+      }
+      const detail = error as { code?: unknown };
+      const code = typeof detail?.code === "string" && /^[a-z0-9_]{2,64}$/i.test(detail.code) ? detail.code : null;
+      console.error("ai.workspace_context.failed", { userId, code });
+      return jsonError(503, "workspace_context_unavailable", "The selected Workspace context could not be verified, so no AI request was sent.");
+    }
+  }
+
   let idea = followUp?.originalIdea ?? runRequest.input.userMessage;
   let notesContextMarker: string | null = followUp?.notesContextKey
     ? `AIASK context scope: ${followUp.notesContextKey}`
@@ -399,12 +440,12 @@ export async function POST(request: NextRequest) {
         .eq("user_id", userId)
         .in("status", ["completed", "pending"])
         .order("created_at", { ascending: false })
-        .limit(8);
+        .limit(6);
       if (historyError) throw historyError;
       const storedHistory: PartnerFollowUpMessage[] = (storedMessages ?? [])
         .filter(message => message.kind !== "idea")
         .reverse()
-        .map(message => ({ role: message.role as "user" | "assistant", content: message.content }));
+        .map(message => ({ role: message.role as "user" | "assistant", content: message.content.slice(0, 1200) }));
       const completion = await runPartnerFollowUpWithOpenAI(
         followUp.input,
         followUp.originalIdea,
@@ -444,6 +485,7 @@ export async function POST(request: NextRequest) {
           usage: completion.usage,
           ...(followUp.plannerChat && completion.plannerChange ? { plannerChange: completion.plannerChange } : {}),
           ...(followUp.notesChat ? { notesActions: notesActions ?? [] } : {}),
+          ...(contextReceipt ? { workspaceContextReceipt: contextReceipt } : {}),
         },
       );
       console.info(`ai.request.completed ${JSON.stringify({
@@ -456,7 +498,7 @@ export async function POST(request: NextRequest) {
         ...completion.usage,
         durationMs: Date.now() - startedAt,
       })}`);
-      return NextResponse.json({ ...outputCandidate, saved });
+      return NextResponse.json({ ...outputCandidate, saved, ...(contextReceipt ? { contextReceipt } : {}) }, { headers: { "Cache-Control": "no-store" } });
     }
 
     if (!livePartnerId) return jsonError(400, "invalid_partner", "Choose a supported AI Team role.");
@@ -481,7 +523,7 @@ export async function POST(request: NextRequest) {
       userMessageId,
       "structured_response",
       responseContent,
-      { model: completion.model, usage: completion.usage, structuredResponse: completion.result },
+      { model: completion.model, usage: completion.usage, structuredResponse: completion.result, ...(contextReceipt ? { workspaceContextReceipt: contextReceipt } : {}) },
     );
     console.info("ai.request.completed", {
       userId,
