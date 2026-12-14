@@ -14,7 +14,7 @@ import WorkspaceCoach from "./WorkspaceCoach";
 import DailyBriefing from "./DailyBriefing";
 import WeeklyReview from "./WeeklyReview";
 import ProactiveInsights from "./ProactiveInsights";
-import { WorkflowConnect } from "./WorkflowConnection";
+import { CalendarWorkflowStatus, WorkflowConnect } from "./WorkflowConnection";
 import { useWorkspaceAccount } from "./useWorkspaceAccount";
 import type { WorkflowCoachRequest, WorkflowConversationLink } from "../../lib/proactive/coach";
 import { emptyIdeas, emptyPlanner, IDEA_KEY, localDateKey, PLANNER_KEY, readWorkspaceRecords, toggleStoredTodo, type IdeaRecord, type IdeaStatus, type PlannerTodo, type WorkspaceRecords } from "../../lib/workspace/browser-records";
@@ -499,17 +499,14 @@ export default function WorkspacePage() {
             <div className="workspace-overview-grid">
               <section className="workspace-panel motion-panel">
                 <div className="workspace-panel-heading">
-                  <div>
-                    <span className="panel-kicker">{inProgressIdeas.length ? "CURRENT FOCUS" : "READY WHEN YOU ARE"}</span>
-                    <h2>{inProgressIdeas.length ? "In motion" : "Ideas to revisit"}</h2>
-                  </div>
+                  <h2><Lightbulb size={21} aria-hidden="true" />My Ideas</h2>
                   <button type="button" className="panel-link" onClick={() => setTab("Ideas")}>Notes &amp; Ideas <ArrowRight size={13} /></button>
                 </div>
                 {!focusIdeas.length ? (
                   <div className="workspace-empty-state">
                     <span><Lightbulb size={19} /></span>
                     <h3>{ideas.length === 0 ? "Start wherever you are." : "Nothing in motion right now."}</h3>
-                    <p>{ideas.length === 0 ? "Save a question, a small task, or a big ambition. It does not need a plan yet." : "Your completed ideas are in Progress & outcomes. Leave space open until you are ready to pick something up."}</p>
+                    <p>{ideas.length === 0 ? "Save a question, a small task, or a big ambition. It does not need a plan yet." : "Your completed ideas are in My Progress. Leave space open until you are ready to pick something up."}</p>
                     {ideas.length === 0 ? (
                       <Link href="/?capture=1">Quick Capture <ArrowRight size={13} /></Link>
                     ) : (
@@ -540,16 +537,16 @@ export default function WorkspacePage() {
                 )}
               </section>
 
-              <section className="workspace-panel next-panel"><div className="workspace-panel-heading"><div><span className="panel-kicker">YOUR NEXT STEPS</span><h2>Small, doable actions</h2></div><button type="button" className="panel-link" onClick={() => setTab("Actions")}>All actions <ArrowRight size={13} /></button></div>
+              <section className="workspace-panel next-panel"><div className="workspace-panel-heading"><h2><ListTodo size={21} aria-hidden="true" />My To-do</h2><button type="button" className="panel-link" onClick={() => setTab("Actions")}>All actions <ArrowRight size={13} /></button></div>
                 {openTasks.length === 0 ? <div className="workspace-empty-state compact"><span><Check size={18} /></span><h3>Nothing pressing.</h3><p>Leave room for thinking, or add a task when you’re ready.</p><button type="button" onClick={() => setTab("Actions")}>View actions <ArrowRight size={13} /></button></div> : <div className="workspace-task-list">{openTasks.slice(0, 5).map(todo => <TaskRow key={todo.id} todo={todo} ideas={ideas} onToggle={toggleTodo} />)}</div>}
               </section>
 
-              <section className="workspace-panel workspace-calendar-panel"><div className="workspace-panel-heading"><div><span className="panel-kicker">MAKING ROOM</span><h2>Coming up</h2></div><CalendarDays size={16} /></div>
-                {upcomingEvents.length === 0 ? <p className="workspace-panel-empty">No calendar plans ahead. Keep your schedule open until something needs a time.</p> : <div className="coming-list">{upcomingEvents.slice(0, 4).map(event => <div className="coming-event" key={event.id}><time>{formatEventDate(event.scheduledDate)}</time><div><b>{event.title}</b><small>{event.scheduledTime ?? "Any time"}{event.ideaId && ideas.find(idea => idea.id === event.ideaId) ? ` · ${ideas.find(idea => idea.id === event.ideaId)?.text}` : ""}</small>{event.sourceDocumentId && <Link className="workspace-source-link" href={`/?view=documents&documentId=${encodeURIComponent(event.sourceDocumentId)}`}>Open source document</Link>}<WorkflowConnect type="calendar" id={event.id} workspaceData={unifiedData} /></div></div>)}</div>}
+              <section className="workspace-panel workspace-calendar-panel"><div className="workspace-panel-heading"><h2><CalendarDays size={21} aria-hidden="true" />My Calendar</h2></div>
+                {upcomingEvents.length === 0 ? <p className="workspace-panel-empty">No calendar plans ahead. Keep your schedule open until something needs a time.</p> : <CalendarWorkflowStatus><div className="coming-list">{upcomingEvents.slice(0, 4).map(event => <div className="coming-event" key={event.id}><time>{formatEventDate(event.scheduledDate)}</time><div><b>{event.title}</b><small>{event.scheduledTime ?? "Any time"}{event.ideaId && ideas.find(idea => idea.id === event.ideaId) ? ` · ${ideas.find(idea => idea.id === event.ideaId)?.text}` : ""}</small>{event.sourceDocumentId && <Link className="workspace-source-link" href={`/?view=documents&documentId=${encodeURIComponent(event.sourceDocumentId)}`}>Open source document</Link>}<WorkflowConnect type="calendar" id={event.id} workspaceData={unifiedData} /></div></div>)}</div></CalendarWorkflowStatus>}
               </section>
 
-              <section className="workspace-panel outcome-panel"><div className="workspace-panel-heading"><div><span className="panel-kicker">LOOKING BACK</span><h2>Progress &amp; outcomes</h2></div><button type="button" className="panel-link" onClick={() => setTab("Outcomes")}>{tReview("title")} <ArrowRight size={13} /></button></div>
-                {outcomes.length === 0 && completedTasks.length === 0 ? <p className="workspace-panel-empty">Completed work and check-ins will gather here over time. There’s no pressure to turn every thought into a finished project.</p> : <div className="outcome-list">{outcomes.slice(0, 3).map(idea => <div className="outcome-row" key={idea.id}><span className="outcome-check"><Check size={12} /></span><div><b>{idea.text}</b><small>{ideaStatus(idea) === "Done" ? "Marked complete" : "Progress check-in"}{idea.progressUpdatedAt ? ` · ${formatDate(idea.progressUpdatedAt)}` : ""}{idea.nextStep ? ` · ${idea.nextStep}` : ""}</small></div></div>)}{completedTasks.slice(0, 2).map(todo => <div className="outcome-row" key={todo.id}><span className="outcome-check"><Check size={12} /></span><div><b>{todo.title}</b><small>Action completed{todo.dueDate ? ` · Due ${formatDate(todo.dueDate)}` : ""}</small></div></div>)}</div>}
+              <section className="workspace-panel outcome-panel"><div className="workspace-panel-heading"><h2><TrendingUp size={21} aria-hidden="true" />My Progress</h2><button type="button" className="panel-link" onClick={() => setTab("Outcomes")}>{tReview("title")} <ArrowRight size={13} /></button></div>
+                {outcomes.length === 0 && completedTasks.length === 0 ? <p className="workspace-panel-empty">Completed work and check-ins will gather here over time. There’s no pressure to turn every thought into a finished project.</p> : <div className="outcome-list">{outcomes.slice(0, 3).map(idea => <div className="outcome-row" key={idea.id}><span className="outcome-check"><Check size={12} /></span><div><b>{idea.text}</b><small>{ideaStatus(idea) === "Done" ? "Marked complete" : "Progress check-in"}{idea.progressUpdatedAt ? ` · ${formatDate(idea.progressUpdatedAt)}` : ""}{idea.nextStep ? ` · ${idea.nextStep}` : ""}</small></div></div>)}{completedTasks.slice(0, 2).map(todo => <div className="outcome-row" key={todo.id}><span className="outcome-check"><Check size={12} /></span><div><b>{todo.title}</b><small>Completed{todo.completedAt ? ` · ${formatDate(todo.completedAt)}` : todo.dueDate ? ` · Due ${formatDateOnly(todo.dueDate)}` : ""}</small></div></div>)}</div>}
               </section>
             </div>
         <WorkspaceCoach key={`${account.status}:${ownerId ?? "demo"}:${workflowRequest?.requestId ?? "workspace"}`}

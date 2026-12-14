@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useContext, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import type { AIConversation, ConversationMessage } from "../../lib/ai/conversations";
 import { PARTNER_ROLE_IDS } from "../../lib/ai/contracts";
@@ -49,6 +49,17 @@ function parseConversation(value: unknown, id: string): AIConversation | null {
   };
 }
 
+const storageError = "Cloud workflow storage is unavailable. No browser workflow was used.";
+const CalendarErrors = createContext<((update: (count: number) => number) => void) | null>(null);
+
+export function CalendarWorkflowStatus({ children }: { children: ReactNode }) {
+  const [failures, setFailures] = useState(0);
+  return <CalendarErrors.Provider value={setFailures}>
+    {failures > 0 && <p className="calendar-workflow-status" role="status">{storageError}</p>}
+    {children}
+  </CalendarErrors.Provider>;
+}
+
 export function WorkflowConnect({ type, id, workspaceData }: SourceLink & { workspaceData?: UnifiedWorkspaceData }) {
   const account = useWorkspaceAccount();
   if (account.status !== "ready" || !account.userId) {
@@ -67,13 +78,21 @@ function OwnedWorkflowConnect({ ownerId, type, id, workspaceData }: SourceLink &
   const alive = useRef(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+  const reportFailure = useContext(CalendarErrors);
+  const sharedError = type === "calendar" && message === storageError && reportFailure;
+  useEffect(() => {
+    if (!sharedError) return;
+    sharedError(count => count + 1);
+    return () => sharedError(count => count - 1);
+  }, [sharedError]);
+
   const [ownershipConfirmed, setOwnershipConfirmed] = useState(false);
 
   useEffect(() => {
     alive.current = true;
     controller.setAccount({ status: "ready", userId: ownerId });
     void controller.load().then(result => {
-      if (alive.current && result.status !== "ready") setMessage("Cloud workflow storage is unavailable. No browser workflow was used.");
+      if (alive.current && result.status !== "ready") setMessage(storageError);
     });
     return () => {
       alive.current = false;
@@ -94,7 +113,7 @@ function OwnedWorkflowConnect({ ownerId, type, id, workspaceData }: SourceLink &
       const { data, error } = await createClient().auth.getUser();
       if (!alive.current || error || data.user?.id !== ownerId) throw new Error("Account changed. Reopen this page.");
       const loaded = await controller.load();
-      if (!alive.current || loaded.status !== "ready") throw new Error("Cloud workflow storage is unavailable. No browser workflow was used.");
+      if (!alive.current || loaded.status !== "ready") throw new Error(storageError);
       const before = controller.snapshot();
       if (before.status !== "ready") throw new Error(`Follow-up storage is unavailable (${before.status}).`);
       if (type === "calendar") {
@@ -124,6 +143,6 @@ function OwnedWorkflowConnect({ ownerId, type, id, workspaceData }: SourceLink &
   return <span className="workflow-connect">
     {type === "calendar" && <label><input type="checkbox" checked={ownershipConfirmed} disabled={busy} onChange={event => setOwnershipConfirmed(event.target.checked)} /> This Calendar event belongs to me.</label>}
     <button type="button" disabled={busy || (type === "calendar" && !ownershipConfirmed)} onClick={() => void connect()}>{busy ? "Connecting…" : `Link ${type === "conversation" ? "AI Team" : type} follow-up`}</button>
-    {message && <small role="status">{message}{message.startsWith("Connected") && <> <Link href="/workspace">Open Workspace</Link></>}</small>}
+    {message && !sharedError && <small role="status">{message}{message.startsWith("Connected") && <> <Link href="/workspace">Open Workspace</Link></>}</small>}
   </span>;
 }
