@@ -1,6 +1,6 @@
 "use client";
 
-import { useLocale, useTranslations } from "next-intl";
+import { useTranslations } from "next-intl";
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Check, LoaderCircle, MessageCircle, Send, X } from "lucide-react";
 
@@ -125,7 +125,6 @@ function historicalChange(message: ChatMessage) {
 }
 
 export default function PlannerAIChat({ scope, context, userId, onConfirm }: Props) {
-  const locale = useLocale();
   const ui = useTranslations("simple");
   const [open, setOpen] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -200,7 +199,6 @@ export default function PlannerAIChat({ scope, context, userId, onConfirm }: Pro
           perspectiveContext: "The user is asking for planning help grounded in their current Calendar or To-do page.",
           history: [{ role: "user", content: userMessage }],
           context: requestContext,
-          locale,
           expectedUserId: userId ?? undefined,
         }),
       });

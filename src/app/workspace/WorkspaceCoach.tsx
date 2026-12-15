@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
-import { useLocale, useTranslations } from "next-intl";
+import { useTranslations } from "next-intl";
 import { ChevronDown, Send, Sparkles } from "lucide-react";
 import MarkdownContent from "../partners/MarkdownContent";
 import { formatPartnerResponse } from "../../lib/ai/conversations";
@@ -35,7 +35,6 @@ function shortCoachText(value: string, maxLength = 320) {
 }
 
 export default function WorkspaceCoach({ ideas, planner, onShowHistory, workflowRequest, expectedUserId, onClearWorkflow, onConversationLinked }: WorkspaceCoachProps) {
-  const locale = useLocale();
   const ui = useTranslations("simple");
   const [messages, setMessages] = useState<CoachMessage[]>([]);
   const [draft, setDraft] = useState(workflowRequest?.draft ?? "");
@@ -93,7 +92,7 @@ export default function WorkspaceCoach({ ideas, planner, onShowHistory, workflow
     const sharedContext = contextEnabled && snapshotTotal > 0 ? snapshot : undefined;
     let body: Record<string, unknown>;
     if (retryRequest) {
-      body = { ...retryRequest.body, locale };
+      body = { ...retryRequest.body };
       if (retryRequest.conversationId) body.conversationId = retryRequest.conversationId;
       if (retryRequest.retryMessageId) body.retryMessageId = retryRequest.retryMessageId;
     } else if (isFollowUp) {
@@ -105,7 +104,6 @@ export default function WorkspaceCoach({ ideas, planner, onShowHistory, workflow
       ].slice(-8);
       body = {
         mode: "follow_up",
-        locale,
         partnerRole: role,
         userMessage: question,
         originalIdea: firstQuestion,
@@ -119,7 +117,6 @@ export default function WorkspaceCoach({ ideas, planner, onShowHistory, workflow
         partnerRole: role,
         userMessage: question,
         responseMode: "normal",
-        locale,
         ...(sharedContext ? { context: sharedContext } : {}),
         ...(conversationId ? { conversationId } : {}),
       };

@@ -1,6 +1,6 @@
 "use client";
 
-import { useLocale, useTranslations } from "next-intl";
+import { useTranslations } from "next-intl";
 import { SIMPLE_MODE } from "../lib/ai/simple-mode";
 import TaskCreationBridge from "./workspace/TaskCreationBridge";
 import { TASK_CREATED_EVENT } from "../lib/proactive/creation";
@@ -397,7 +397,6 @@ export default function Home() {
 }
 
 function HomeContent() {
-  const locale = useLocale();
   const ui = useTranslations("simple");
   const workflowAccount = useWorkspaceAccount();
   const plannerSnapshot = useSyncExternalStore(subscribeToPlanner, getPlannerSnapshot, getServerPlannerSnapshot);
@@ -1114,7 +1113,7 @@ function HomeContent() {
     const response = await fetch("/api/ai/run", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ partnerRole, userMessage, locale }),
+      body: JSON.stringify({ partnerRole, userMessage }),
     });
     const payload: unknown = await response.json();
     if (!response.ok) {

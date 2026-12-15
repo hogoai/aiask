@@ -3,7 +3,7 @@
 import { SIMPLE_MODE } from "../../lib/ai/simple-mode";
 import { Fragment, useEffect, useMemo, useState, type FormEvent } from "react";
 import Link from "next/link";
-import { useLocale, useTranslations } from "next-intl";
+import { useTranslations } from "next-intl";
 import { defaultLocale } from "../../i18n/config";
 import { ArrowRight, ArrowUpRight, BookOpen, CalendarDays, Check, ChevronDown, Circle, Compass, FileText, Lightbulb, ListTodo, MessageSquare, Search, Sparkles, TrendingUp, X } from "lucide-react";
 import SiteNavigation from "../SiteNavigation";
@@ -71,7 +71,6 @@ function formatDateOnly(value: string) {
 function ideaStatus(idea: IdeaRecord): IdeaStatus { return idea.status ?? "Saved"; }
 
 export default function WorkspacePage() {
-  const locale = useLocale();
   const ui = useTranslations("simple");
   const account = useWorkspaceAccount();
   const ownerId = account.status === "ready" ? account.userId : null;
@@ -337,7 +336,6 @@ export default function WorkspacePage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           mode: "follow_up",
-          locale,
           partnerRole: conversation.partnerRole,
           conversationId: conversation.id,
           userMessage: question,

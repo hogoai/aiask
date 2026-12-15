@@ -241,12 +241,12 @@ export default function DocumentLibrary({
             { download: document.file_name ?? true },
           );
           if (requestId === previewRequestId.current) {
-            setPreview({ document, url: data?.signedUrl, renderFailed: true, failureMessage: "请另存为 .docx 或 PDF 以便在线预览" });
+            setPreview({ document, url: data?.signedUrl, renderFailed: true, failureMessage: "Save a copy as .docx or PDF to preview it online." });
           }
           if (urlError) throw urlError;
         } catch (previewError) {
           if (requestId === previewRequestId.current) {
-            setPreview({ document, renderFailed: true, failureMessage: `请另存为 .docx 或 PDF 以便在线预览。${errorMessage(previewError, "")}` });
+            setPreview({ document, renderFailed: true, failureMessage: `Save a copy as .docx or PDF to preview it online. ${errorMessage(previewError, "")}` });
           }
         }
         return;
@@ -641,7 +641,7 @@ export default function DocumentLibrary({
       />}
       {currentPreview.renderFailed && isOfficeDocumentMimeType(currentPreview.document.mime_type) && <div className="document-office-download">
         <p>{isLegacyWordDocument(currentPreview.document.mime_type, currentPreview.document.file_name)
-          ? "请另存为 .docx 或 PDF 以便在线预览"
+          ? "Save a copy as .docx or PDF to preview it online."
           : "This Office file could not be displayed in the browser. You can download the original file and open it in a compatible app."}</p>
         {currentPreview.failureMessage && !isLegacyWordDocument(currentPreview.document.mime_type, currentPreview.document.file_name) && <small>{currentPreview.failureMessage}</small>}
       </div>}

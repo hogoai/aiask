@@ -1,6 +1,6 @@
 "use client";
 
-import { useLocale, useTranslations } from "next-intl";
+import { useTranslations } from "next-intl";
 import { SIMPLE_MODE } from "../lib/ai/simple-mode";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
@@ -61,7 +61,6 @@ function noteRoleKey(userId: string) {
 }
 
 export default function NotesAIChat({ note, currentViewNotes, currentViewKey, currentViewReady, selectionIntent, userId, accountStatus, panelOpen, onTogglePanel, onConfirmAction }: Props) {
-  const locale = useLocale();
   const ui = useTranslations("simple");
   const [scope, setScope] = useState<ContextScope>(note ? "selected-note" : "current-view");
   const [partnerRole, setPartnerRole] = useState<PartnerRole>(() => {
@@ -324,7 +323,6 @@ export default function NotesAIChat({ note, currentViewNotes, currentViewKey, cu
           partnerRole,
           expectedUserId: activeUserId,
           userMessage: content,
-          locale,
           originalIdea: scope === "selected-note" && note
             ? `Selected note: ${note.text.split(/\r?\n/).find(line => line.trim())?.trim().slice(0, 300) || "Untitled note"}`
             : scope === "current-view"

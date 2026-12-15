@@ -16,7 +16,8 @@ import type { AIContextReceipt, AIContextSource, AIContextSourceStatus } from ".
 import { AI_ROLE_REGISTRY } from "../../lib/ai/roles";
 import { IDEA_KEY, PLANNER_KEY, readWorkspaceRecords, type IdeaRecord } from "../../lib/workspace/browser-records";
 import { loadCloudIdeas } from "../../lib/workspace/notes-client";
-import { useLocale, useTranslations } from "next-intl";
+import { defaultLocale } from "../../i18n/config";
+import { useTranslations } from "next-intl";
 import "./partners.css";
 
 type SavedIdea = Pick<IdeaRecord, "id" | "text" | "createdAt" | "status" | "type">;
@@ -131,7 +132,6 @@ export default function PartnersExperience(props: PartnersExperienceProps) {
 
 function PartnersExperienceContent({ initialConversationId, initialPartnerId, initialIdeaId, initialDocumentContext = false, initialDocumentContextId, workflowAccount }: PartnersExperienceProps & { workflowAccount: AccountScope }) {
   const t = useTranslations("simple");
-  const locale = useLocale();
   const partnerOwnerId = workflowAccount.status === "ready" ? workflowAccount.userId : null;
   const [savedIdeas, setSavedIdeas] = useState<SavedIdea[]>([]);
   const subscribePlanner = useCallback((onChange: () => void) => partnerOwnerId ? () => {} : subscribeToPlannerStorage(onChange), [partnerOwnerId]);
@@ -409,7 +409,6 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
         body: JSON.stringify({
           partnerRole: partnerId,
           userMessage: idea,
-          locale,
           workspaceContextOptions,
           ...(partnerOwnerId ? { expectedUserId: partnerOwnerId } : {}),
           ...(selectedIdeaId || selectedDocumentContext ? { context: {
@@ -688,7 +687,6 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
           mode: "follow_up",
           partnerRole: activePartner.id,
           userMessage: question,
-          locale,
           originalIdea: ideaText.trim(),
           perspectiveContext,
           workspaceContextOptions,
@@ -810,7 +808,7 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
           <details className="partner-context"><summary>{t("context")}{Object.values(workspaceContextOptions).some(Boolean) && <span> · {Object.values(workspaceContextOptions).filter(Boolean).length}</span>}</summary>
           <fieldset className="ai-context-controls" disabled={!partnerOwnerId || liveLoading || followUpLoading}>
             <legend className="sr-only">{t("context")}</legend>
-            <p>{locale === "zh" ? "默认不分享任何类别。仅将你勾选的个人工作区内容摘要用于本次请求，不包含完整文档或完整对话。" : "All categories are off by default. Checked categories are summarized from your signed-in Personal Workspace for this request. Full documents and full conversation transcripts are excluded."}</p>
+            <p>All categories are off by default. Checked categories are summarized from your signed-in Personal Workspace for this request. Full documents and full conversation transcripts are excluded.</p>
             <div className="ai-context-options">
               {([ ["notes", t("notes")], ["tasks", t("tasks")], ["calendar", t("calendar")], ["proactive", t("proactive")] ] as const).map(([source, label]) => <label key={source}><input type="checkbox" checked={workspaceContextOptions[source]} onChange={event => setWorkspaceContextOptions(current => ({ ...current, [source]: event.target.checked }))} />{label}</label>)}
             </div>
@@ -831,7 +829,7 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
 
           <section className="workspace-side-card past-sessions-card" hidden={SIMPLE_MODE && !selectedIdeaId}>
             <div className="workspace-card-heading"><div><span className="workspace-kicker">PAST SESSIONS</span><h2>Pick up where you left off</h2></div></div>
-            {!selectedIdeaId ? <p className="workspace-empty-small">Select a saved Note to see its linked conversations.</p> : sessionsLoading ? <p className="workspace-empty-small">Loading saved sessions…</p> : sessionsError ? <p className="workspace-empty-small" role="status">{sessionsError}</p> : pastSessions.length ? <div className="past-session-list">{pastSessions.map(session => <button type="button" key={session.id} onClick={() => openPastSession(session)}><span>{t("partner")}</span><strong>{session.title}</strong><time>{new Date(session.updatedAt).toLocaleDateString()}</time></button>)}</div> : <p className="workspace-empty-small">No saved sessions for this Note yet.</p>}
+            {!selectedIdeaId ? <p className="workspace-empty-small">Select a saved Note to see its linked conversations.</p> : sessionsLoading ? <p className="workspace-empty-small">Loading saved sessions…</p> : sessionsError ? <p className="workspace-empty-small" role="status">{sessionsError}</p> : pastSessions.length ? <div className="past-session-list">{pastSessions.map(session => <button type="button" key={session.id} onClick={() => openPastSession(session)}><span>{t("partner")}</span><strong>{session.title}</strong><time>{new Date(session.updatedAt).toLocaleDateString(defaultLocale)}</time></button>)}</div> : <p className="workspace-empty-small">No saved sessions for this Note yet.</p>}
           </section>
         </aside>
 

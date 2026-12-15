@@ -8,7 +8,7 @@ require.extensions[".ts"] = (module, path) => module._compile(ts.transpileModule
 }).outputText, path);
 const { routeRoles, partnerInstructions } = require("../src/lib/ai/role-router.ts");
 const { AI_ROLE_REGISTRY } = require("../src/lib/ai/roles.ts");
-const { runPartnerWithOpenAI } = require("../src/lib/ai/openai.ts");
+const { runPartnerWithOpenAI, runPartnerFollowUpWithOpenAI } = require("../src/lib/ai/openai.ts");
 if (loader) require.extensions[".ts"] = loader;
 else delete require.extensions[".ts"];
 
@@ -43,6 +43,7 @@ test("multiple intents are synthesized in one provider call, without changing th
     const { instructions } = JSON.parse(options.body);
     assert.match(instructions, /Internal perspective \(Planner\)/);
     assert.match(instructions, /Internal perspective \(Auditor\)/);
+    assert.match(instructions, /Respond in the same language as the user/);
     assert.match(instructions, /Synthesize one coherent answer/);
     assert.equal(instructions.match(/Internal perspective/g).length, 2);
     const result = { perspective: "Combined", nextStep: "Review", questions: [], risks: [], opportunities: [], uncertainty: [] };
@@ -53,10 +54,31 @@ test("multiple intents are synthesized in one provider call, without changing th
   assert.equal(request.mock.callCount(), 1);
 });
 
-test("Simple Mode translations cover the same keys and render plain text", () => {
+test("V0.1 loads English UI copy without browser or cookie negotiation", () => {
+  const config = readFileSync(require.resolve("../src/i18n/request.ts"), "utf8");
+  assert.match(config, /messages\/en\.json/);
+  assert.doesNotMatch(config, /next\/headers|accept-language|cookies|zh\.json/i);
   const en = require("../messages/en.json").simple;
-  const zh = require("../messages/zh.json").simple;
-  assert.deepEqual(Object.keys(en).sort(), Object.keys(zh).sort());
   assert.equal(en.forward, "AI that helps you move forward.");
-  for (const value of [...Object.values(en), ...Object.values(zh)]) assert.doesNotMatch(value, /<[^>]+>/);
+  for (const value of Object.values(en)) assert.doesNotMatch(value, /<[^>]+>/);
+});
+
+test("an English UI does not override the latest chat language", async t => {
+  const old = process.env.DEEPSEEK_API_KEY;
+  t.after(() => {
+    if (old === undefined) delete process.env.DEEPSEEK_API_KEY;
+    else process.env.DEEPSEEK_API_KEY = old;
+  });
+  process.env.DEEPSEEK_API_KEY = "test-only";
+  t.mock.method(global, "fetch", async (_, options) => {
+    const { instructions, input } = JSON.parse(options.body);
+    assert.match(instructions, /language of the latest user message/);
+    assert.doesNotMatch(instructions, /requested locale en/);
+    return Response.json({ output: [{ type: "message", content: [{ type: "output_text", text: input.at(-1).content }] }] });
+  });
+  for (const userMessage of ["请帮我安排明天的日程", "Wie geht es weiter?", "What comes next?"]) {
+    const reply = await runPartnerFollowUpWithOpenAI({ partnerRole: "guide", userMessage },
+      "Original idea", "", [{ role: "user", content: userMessage }]);
+    assert.equal(reply.answer, userMessage);
+  }
 });
