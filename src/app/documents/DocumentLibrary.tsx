@@ -541,7 +541,7 @@ export default function DocumentLibrary({
       }));
       router.push(`/partners?documentContext=1&documentId=${encodeURIComponent(document.id)}`);
     } catch {
-      setError("The explanation could not be opened in AI Team. Check this browser’s local storage and try again.");
+      setError("The explanation could not be opened in AI Partner. Check this browser’s local storage and try again.");
     }
   }
 
@@ -591,10 +591,10 @@ export default function DocumentLibrary({
               <button type="button" className="document-delete" onClick={() => void deleteDocument(document)}><Trash2 size={13}/><span>Delete</span></button>
             </div>
             {extraction && <details className="document-extracted"><summary>{extraction.method} · Show extracted text</summary><pre>{extraction.text}</pre></details>}
-            {explanation && <div className="document-explanation"><div className="document-explanation-title"><Sparkles size={14}/>AI Knowledge Partner</div><p>{explanation.perspective}</p>
+            {explanation && <div className="document-explanation"><div className="document-explanation-title"><Sparkles size={14}/>AI Partner</div><p>{explanation.perspective}</p>
               {explanation.questions.length > 0 && <div><strong>Questions to check</strong><ul>{explanation.questions.map((item, index) => <li key={`${index}-${item}`}>{item}</li>)}</ul></div>}
               {explanation.risks.length > 0 && <div><strong>Uncertainties</strong><ul>{explanation.risks.map((item, index) => <li key={`${index}-${item}`}>{item}</li>)}</ul></div>}
-              <div className="document-next-step"><strong>AI Team</strong><p>Discuss this explanation with an existing AI partner. Only this selected summary is shared; the full extracted text is not.</p><div><button type="button" onClick={() => discussWithTeam(document, explanation)}>Discuss in AI Team</button></div></div>
+              <div className="document-next-step"><strong>AI Partner</strong><p>Discuss this explanation with your AI Partner. Only this selected summary is shared; the full extracted text is not.</p><div><button type="button" onClick={() => discussWithTeam(document, explanation)}>Discuss in AI Partner</button></div></div>
               {explanation.nextStep && !dismissedSuggestions.includes(suggestionKey(document.id, explanation.nextStep)) && <div className="document-next-step"><strong>Suggested next step</strong><p>{explanation.nextStep}</p><div><button type="button" onClick={() => sendToPlanner(document, explanation.nextStep, "todos")}>Create To-do</button><button type="button" onClick={() => sendToPlanner(document, explanation.nextStep, "calendar")}><CalendarDays size={13}/>Add to Calendar</button><button type="button" onClick={() => sendToPlanner(document, explanation.nextStep, "link")}>Link existing task</button><button type="button" onClick={() => dismissSuggestion(document, explanation.nextStep)}>Dismiss suggestion</button></div><small>Review and edit the details in the planner. Nothing is created until you submit the form. Dates and reminders are left for you to choose.</small></div>}
             </div>}
           </article>;

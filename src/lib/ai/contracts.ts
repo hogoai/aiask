@@ -444,7 +444,7 @@ export function parseAIASKRunRequest(value: unknown): ValidationResult<AIASKRunR
     return { success: false, error: "notesChat must be true when provided." };
   }
   if (value.notesChat === true && (!isFollowUp || value.plannerChat === true)) {
-    return { success: false, error: "Notes chat must use the existing AI Team follow-up conversation mode." };
+    return { success: false, error: "Notes chat must use the existing AI Partner follow-up conversation mode." };
   }
   if (value.plannerChat === true && !isFollowUp) {
     return { success: false, error: "Planner chat must use the existing follow-up conversation mode." };
@@ -453,7 +453,7 @@ export function parseAIASKRunRequest(value: unknown): ValidationResult<AIASKRunR
     return { success: false, error: "workspaceNotesScope must be true when provided." };
   }
   if (value.workspaceNotesScope === true && (!isFollowUp || value.plannerChat === true || value.notesChat !== true)) {
-    return { success: false, error: "Authorized Workspace Notes require a standard AI Team follow-up conversation." };
+    return { success: false, error: "Authorized Workspace Notes require a standard AI Partner follow-up conversation." };
   }
   if (value.notesContextKey !== undefined && (!isFollowUp || value.plannerChat === true
     || value.workspaceNotesScope === true || value.notesChat !== true || !isNonEmptyString(value.notesContextKey, 120))) {
@@ -512,7 +512,7 @@ export function parseAIASKRunRequest(value: unknown): ValidationResult<AIASKRunR
     return { success: false, error: "perspectiveContext must be a string of at most 8,000 characters." };
   }
   if (value.plannerChat === true && parsedInput.data.partnerRole !== PARTNER_ROLE_ID.planner) {
-    return { success: false, error: "Planner chat requires the AI Planner role." };
+    return { success: false, error: "Reopen this chat from Calendar or To-do." };
   }
   if (value.workspaceNotesScope === true && parsedInput.data.context?.ideaId) {
     return { success: false, error: "Authorized Workspace Notes cannot include a Selected Note reference." };

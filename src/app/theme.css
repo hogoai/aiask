@@ -42,9 +42,10 @@
   --orange: var(--brand);
 
   /* ---------- 字体 ----------
-     拉丁字母：Inter（由 layout.tsx 通过 next/font 自托管，变量 --font-inter）
+     拉丁字母：Inter（由 layout.tsx 通过 Fontsource 自托管，变量 --font-inter）
      中文：用系统字体，不加载网络字体（一套中文字体有好几 MB）
      德语的 ä ö ü ß 由 Inter 的 latin-ext 子集提供 */
+  --font-inter: "Inter Variable";
   --font-latin: var(--font-inter, Inter);
   --font-cjk: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", "Source Han Sans SC";
   --sans: var(--font-latin), var(--font-cjk), ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;

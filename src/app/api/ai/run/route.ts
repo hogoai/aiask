@@ -11,7 +11,6 @@ import { WorkspaceResolutionError } from "../../../../lib/workspace/server";
 import { AIWorkspaceContextError, buildAuthenticatedAIWorkspaceContext } from "../../../../lib/ai/workspace-context";
 import { formatPartnerResponse, titleFromIdea } from "../../../../lib/ai/conversations";
 import {
-  PARTNER_ROLE_ID,
   parseAIASKRunRequest,
   partnerRoleFromStoredId,
   partnerRoleToStoredId,
@@ -160,7 +159,7 @@ export async function POST(request: NextRequest) {
   try {
     const supabase = await createClient();
     const { data, error } = await supabase.auth.getUser();
-    if (error || !data.user) return jsonError(401, "sign_in_required", "Sign in to use the AI Team.");
+    if (error || !data.user) return jsonError(401, "sign_in_required", "Sign in to use the AI Partner.");
     userId = data.user.id;
     userEmail = data.user.email;
   } catch {
@@ -333,8 +332,8 @@ export async function POST(request: NextRequest) {
         .maybeSingle();
       if (error) throw error;
       if (!conversation) return jsonError(404, "conversation_not_found", "This conversation could not be found.");
-      if (partnerRoleFromStoredId(conversation.partner_role) !== requestRole) return jsonError(409, "conversation_partner_mismatch", "This conversation belongs to a different AI Team role.");
-      if (linkedIdeaId && conversation.idea_id !== linkedIdeaId) return jsonError(409, "conversation_note_mismatch", "This conversation belongs to a different note. Start a new AI Team chat for this note.");
+      if (partnerRoleFromStoredId(conversation.partner_role) !== requestRole) return jsonError(409, "conversation_partner_mismatch", "Reopen this conversation from its original history entry.");
+      if (linkedIdeaId && conversation.idea_id !== linkedIdeaId) return jsonError(409, "conversation_note_mismatch", "This conversation belongs to a different note. Start a new AI Partner chat for this note.");
       if (notesContextMarker) {
         const { data: scopeMessage, error: scopeError } = await (await createClient()).from("ai_conversation_messages")
           .select("content")
@@ -347,7 +346,7 @@ export async function POST(request: NextRequest) {
         if (scopeError) throw scopeError;
         const legacySelectedNote = Boolean(linkedIdeaId && conversation.idea_id === linkedIdeaId && followUp?.notesContextKey?.startsWith("selected-note-"));
         if (scopeMessage?.content !== notesContextMarker && !legacySelectedNote) {
-          return jsonError(409, "conversation_context_mismatch", "This conversation was started with a different context scope. Start a new AI Team chat for Workspace Notes.");
+          return jsonError(409, "conversation_context_mismatch", "This conversation was started with a different context scope. Start a new AI Partner chat for Workspace Notes.");
         }
       }
     } else {
@@ -412,7 +411,7 @@ export async function POST(request: NextRequest) {
       if (supabase) await supabase.from("ai_conversations").delete().eq("id", conversationId).eq("user_id", userId);
     }
     if (isMissingConversationSchema(dbError)) {
-      return jsonError(503, "conversation_storage_unavailable", "Apply the AI Pilot conversation migration in Supabase before using live AI.");
+      return jsonError(503, "conversation_storage_unavailable", "Apply the AI conversation migration in Supabase before using live AI.");
     }
     console.error("ai.conversation.user_message_save.failed", { userId, role: requestRole, code: dbError.code ?? null });
     return jsonError(503, "conversation_save_failed", "Your message could not be saved, so the AI request was not sent. Retry when storage is available.");
@@ -501,7 +500,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ ...outputCandidate, saved, ...(contextReceipt ? { contextReceipt } : {}) }, { headers: { "Cache-Control": "no-store" } });
     }
 
-    if (!livePartnerId) return jsonError(400, "invalid_partner", "Choose a supported AI Team role.");
+    if (!livePartnerId) return jsonError(400, "invalid_partner", "This conversation is unavailable. Reopen AI Partner.");
     const completion = await runPartnerWithOpenAI(runRequest.input);
     const responseContent = formatPartnerResponse(completion.result);
     const outputCandidate = {
@@ -589,7 +588,7 @@ export async function POST(request: NextRequest) {
       };
       const outputError = outputErrors[error.message];
       if (outputError) return jsonError(502, "provider_output_invalid", outputError, undefined, retryDetails);
-      return jsonError(502, "ai_request_failed", "The AI Team role could not complete this request. Your question was saved and can be retried.", undefined, retryDetails);
+      return jsonError(502, "ai_request_failed", "The AI Partner could not complete this request. Your question was saved and can be retried.", undefined, retryDetails);
     }
     console.error("ai.request.failed", { userId, role: requestRole, status: "unexpected_error", durationMs: elapsed });
     return jsonError(500, "unexpected_error", "Something went wrong while preparing the AI response. Your question was saved and can be retried.", undefined, retryDetails);

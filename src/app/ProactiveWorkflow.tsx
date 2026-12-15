@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { useTranslations } from "next-intl";
 import Link from "next/link";
 import { ArrowRight, ArrowUpRight, CalendarDays, Check, CheckCheck, Clock3, FileText, ListTodo, RotateCcw, Sparkles } from "lucide-react";
 import "./workflow.css";
@@ -10,10 +11,10 @@ type Answer = "drawings" | "ready" | "custom";
 type Action = "draft" | "later" | "checklist";
 type Outcome = "received" | "waiting";
 
-const steps = ["Check requirements", "Choose a next step", "Follow up"] as const;
-const checklistItems = ["Verify the quote’s line items", "Confirm quantities and pricing", "Check the delivery date"] as const;
-
 export default function ProactiveWorkflow() {
+  const t = useTranslations("simple");
+  const steps = [t("requirements"), t("choose"), t("followAction")];
+  const checklistItems = [t("lineItems"), t("prices"), t("delivery")];
   const [step, setStep] = useState<Step>(0);
   const [answer, setAnswer] = useState<Answer | null>(null);
   const [blocker, setBlocker] = useState("");
@@ -21,14 +22,14 @@ export default function ProactiveWorkflow() {
   const [customAnswer, setCustomAnswer] = useState("");
   const [action, setAction] = useState<Action | null>(null);
   const [message, setMessage] = useState("");
-  const [checkIn, setCheckIn] = useState("Tomorrow");
+  const [checkIn, setCheckIn] = useState(t("tomorrow"));
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const [checkedItems, setCheckedItems] = useState<string[]>([]);
   const questionRef = useRef<HTMLHeadingElement>(null);
   const view = `${step}:${outcome}`;
   const previousView = useRef(view);
   const ready = answer === "ready" || outcome === "received";
-  const partner = step === 0 ? "AI Guide" : ready ? "AI Planner" : "AI Action Partner";
+  const partner = t("partner");
   const canContinue = action !== null && (action !== "draft" || Boolean(message.trim()));
   const hasPlan = answer !== null && canContinue;
 
@@ -45,7 +46,7 @@ export default function ProactiveWorkflow() {
     setCustomAnswer("");
     setAction(null);
     setMessage("");
-    setCheckIn("Tomorrow");
+    setCheckIn(t("tomorrow"));
     setOutcome(null);
     setCheckedItems([]);
   }
@@ -58,7 +59,7 @@ export default function ProactiveWorkflow() {
     setMessage("");
     setOutcome(null);
     setCheckedItems([]);
-    setCheckIn("Tomorrow");
+    setCheckIn(t("tomorrow"));
     setStep(1);
   }
 
@@ -67,8 +68,8 @@ export default function ProactiveWorkflow() {
     setOutcome(null);
     if (value === "draft" && !message) {
       setMessage(answer === "drawings"
-        ? "Hi, could you share the final drawings and confirm when they’ll be available? I’m preparing the client quotation for Friday. Thank you."
-        : `Hi, I’m preparing the client quotation for Friday. Could you help with this outstanding item: ${blocker}? Please let me know what is needed and when it may be ready. Thank you.`);
+        ? t("hi")
+        : t("greet", { blocker }));
     }
   }
 
@@ -80,19 +81,19 @@ export default function ProactiveWorkflow() {
         }} />
         <span>{item}</span>
       </label>)}
-      <p>{checkedItems.length} of {checklistItems.length} checks reviewed</p>
+      <p>{t("checked", { count: checkedItems.length, total: checklistItems.length })}</p>
     </div>;
   }
 
-  const taskStatus = answer === null ? "Needs a quick check" : ready ? "Ready for the next step" : "Waiting on information";
+  const taskStatus = answer === null ? t("quick") : ready ? t("readyNext") : t("waitInfo");
   const nextStep = outcome === "received" || action === "checklist"
-    ? "Review the quotation checklist"
-    : action === "draft" ? "Follow up on the missing information" : action === "later" ? `Check in ${checkIn.toLowerCase()}` : null;
+    ? t("reviewQuote")
+    : action === "draft" ? t("missingFollow") : action === "later" ? t("checkTime", { time: checkIn.toLowerCase() }) : null;
 
   return <div className="lp-demo lp-workflow-demo">
     <div className="lp-workflow-header">
-      <div className="lp-workflow-heading"><span className="lp-workflow-mark"><Sparkles size={19} aria-hidden="true" /></span><div><strong>See your AI team in action</strong><small>Try an example, one step at a time.</small></div></div>
-      <button type="button" className="lp-workflow-reset" onClick={restart}><RotateCcw size={14} aria-hidden="true" />Start again</button>
+      <div className="lp-workflow-heading"><span className="lp-workflow-mark"><Sparkles size={19} aria-hidden="true" /></span><div><strong>{t("see")}</strong><small>{t("example")}</small></div></div>
+      <button type="button" className="lp-workflow-reset" onClick={restart}><RotateCcw size={14} aria-hidden="true" />{t("reset")}</button>
     </div>
 
     <ol className="lp-workflow-steps" aria-label="Example workflow">
@@ -113,24 +114,24 @@ export default function ProactiveWorkflow() {
 
     <div className="lp-workflow-layout">
       <aside className="lp-workflow-context" aria-label="Example task details">
-        <span className="lp-workflow-context-label"><ListTodo size={14} aria-hidden="true" />Example task</span>
-        <h3>Submit the client quotation</h3>
+        <span className="lp-workflow-context-label"><ListTodo size={14} aria-hidden="true" />{t("sampleTask")}</span>
+        <h3>{t("submitQuote")}</h3>
         <dl className="lp-workflow-meta">
-          <div><dt><CalendarDays size={13} aria-hidden="true" />Due</dt><dd>Friday</dd></div>
-          <div><dt>Tool</dt><dd>To-do</dd></div>
+          <div><dt><CalendarDays size={13} aria-hidden="true" />{t("due")}</dt><dd>{t("friday")}</dd></div>
+          <div><dt>{t("tool")}</dt><dd>{t("todosTitle")}</dd></div>
         </dl>
         <p className={`lp-workflow-task-status${ready ? " is-ready" : ""}`}><span />{taskStatus}</p>
 
         <div className="lp-workflow-context-group">
-          <h4>What your team knows</h4>
-          <div className="lp-workflow-fact"><Check size={15} aria-hidden="true" /><div><strong>Client requirements</strong><span>Confirmed in this example</span></div></div>
+          <h4>{t("facts")}</h4>
+          <div className="lp-workflow-fact"><Check size={15} aria-hidden="true" /><div><strong>{t("client")}</strong><span>{t("confirmed")}</span></div></div>
           <div className="lp-workflow-fact">
             {ready ? <Check size={15} aria-hidden="true" /> : <Clock3 size={15} aria-hidden="true" />}
-            <div><strong>{answer === "custom" ? "Outstanding information" : "Final drawings"}</strong><span>{answer === null ? "Ready to confirm" : ready ? "Confirmed by your answer" : blocker}</span></div>
+            <div><strong>{answer === "custom" ? t("missing") : t("final")}</strong><span>{answer === null ? t("confirm") : ready ? t("yourAnswer") : blocker}</span></div>
           </div>
         </div>
         {nextStep && <div className="lp-workflow-context-group lp-workflow-recorded">
-          <h4>Your chosen next step</h4><p>{nextStep}</p>
+          <h4>{t("chosen")}</h4><p>{nextStep}</p>
         </div>}
       </aside>
 
@@ -138,87 +139,87 @@ export default function ProactiveWorkflow() {
         <div className="lp-workflow-partner"><Sparkles size={15} aria-hidden="true" />{partner}</div>
 
         {step === 0 && <>
-          <h3 id="lp-workflow-question" ref={questionRef} tabIndex={-1}>Is anything holding this task up?</h3>
-          <p className="lp-workflow-explanation">Confirm whether any information is still missing before you prepare the quotation.</p>
+          <h3 id="lp-workflow-question" ref={questionRef} tabIndex={-1}>{t("blocked")}</h3>
+          <p className="lp-workflow-explanation">{t("before")}</p>
           <div className="lp-workflow-choices">
-            <button type="button" onClick={() => recordAnswer("drawings", "Waiting for the final drawings")}>
-              <span><strong>I’m waiting for the drawings</strong><small>There is a missing detail to follow up on.</small></span><ArrowRight size={16} aria-hidden="true" />
+            <button type="button" onClick={() => recordAnswer("drawings", t("waiting"))}>
+              <span><strong>{t("wait")}</strong><small>{t("detail")}</small></span><ArrowRight size={16} aria-hidden="true" />
             </button>
             <button type="button" onClick={() => recordAnswer("ready")}>
-              <span><strong>I have everything I need</strong><small>Help me check the quote and move forward.</small></span><ArrowRight size={16} aria-hidden="true" />
+              <span><strong>{t("all")}</strong><small>{t("help")}</small></span><ArrowRight size={16} aria-hidden="true" />
             </button>
             <button type="button" onClick={() => setCustomOpen(open => !open)} aria-expanded={customOpen} aria-controls="lp-workflow-custom">
-              <span><strong>Something else is in the way</strong><small>Describe what you are waiting on.</small></span><ArrowRight size={16} aria-hidden="true" />
+              <span><strong>{t("other")}</strong><small>{t("describe")}</small></span><ArrowRight size={16} aria-hidden="true" />
             </button>
           </div>
           {customOpen && <form className="lp-workflow-custom" id="lp-workflow-custom" onSubmit={event => {
             event.preventDefault();
             if (customAnswer.trim()) recordAnswer("custom", customAnswer.trim());
           }}>
-            <label htmlFor="lp-workflow-answer">What is getting in the way?</label>
-            <textarea id="lp-workflow-answer" maxLength={240} rows={2} value={customAnswer} onChange={event => setCustomAnswer(event.target.value)} placeholder="For example, I’m waiting for the client to confirm quantities." />
-            <button type="submit" className="lp-workflow-primary" disabled={!customAnswer.trim()}>Choose a next step <ArrowRight size={15} /></button>
+            <label htmlFor="lp-workflow-answer">{t("what")}</label>
+            <textarea id="lp-workflow-answer" maxLength={240} rows={2} value={customAnswer} onChange={event => setCustomAnswer(event.target.value)} placeholder={t("quantities")} />
+            <button type="submit" className="lp-workflow-primary" disabled={!customAnswer.trim()}>{t("choose")} <ArrowRight size={15} /></button>
           </form>}
         </>}
 
         {step === 1 && <>
-          <h3 id="lp-workflow-question" ref={questionRef} tabIndex={-1}>{ready ? "Let’s prepare a quote you can review." : "How would you like to move this forward?"}</h3>
-          <p className="lp-workflow-explanation">{ready ? "Start with a short checklist before the quotation goes to your client." : `You recorded “${blocker}”. Choose the kind of support you want.`}</p>
+          <h3 id="lp-workflow-question" ref={questionRef} tabIndex={-1}>{ready ? t("prepare") : t("how")}</h3>
+          <p className="lp-workflow-explanation">{ready ? t("short") : t("recorded", { blocker })}</p>
           <div className="lp-workflow-action-options" role="group" aria-label="Choose support">
-            {ready ? <button type="button" aria-pressed={action === "checklist"} onClick={() => chooseAction("checklist")}><CheckCheck size={16} />Review a checklist</button> : <>
-              <button type="button" aria-pressed={action === "draft"} onClick={() => chooseAction("draft")}><FileText size={16} />Prepare a follow-up</button>
-              <button type="button" aria-pressed={action === "later"} onClick={() => chooseAction("later")}><Clock3 size={16} />Check in later</button>
+            {ready ? <button type="button" aria-pressed={action === "checklist"} onClick={() => chooseAction("checklist")}><CheckCheck size={16} />{t("checklist")}</button> : <>
+              <button type="button" aria-pressed={action === "draft"} onClick={() => chooseAction("draft")}><FileText size={16} />{t("draft")}</button>
+              <button type="button" aria-pressed={action === "later"} onClick={() => chooseAction("later")}><Clock3 size={16} />{t("later")}</button>
             </>}
           </div>
           {action === "draft" && <div className="lp-workflow-action-result">
-            <label htmlFor="lp-workflow-message">Your follow-up draft</label>
+            <label htmlFor="lp-workflow-message">{t("yourDraft")}</label>
             <textarea id="lp-workflow-message" maxLength={1200} rows={4} value={message} onChange={event => setMessage(event.target.value)} />
-            <p>Edit the wording to make it your own.</p>
+            <p>{t("edit")}</p>
           </div>}
           {action === "later" && <div className="lp-workflow-action-result">
-            <h4>When would you like to check in?</h4>
+            <h4>{t("when")}</h4>
             <div className="lp-workflow-timing" role="group" aria-label="Example check-in timing">
-              {["Tomorrow", "Next week"].map(time => <button type="button" key={time} aria-pressed={checkIn === time} onClick={() => setCheckIn(time)}>{time}</button>)}
+              {[t("tomorrow"), t("nextWeek")].map(time => <button type="button" key={time} aria-pressed={checkIn === time} onClick={() => setCheckIn(time)}>{time}</button>)}
             </div>
-            <p>The next example check-in is set for {checkIn.toLowerCase()}.</p>
+            <p>{t("nextTime", { time: checkIn.toLowerCase() })}</p>
           </div>}
           {action === "checklist" && checklist()}
           <div className="lp-workflow-navigation">
-            <button type="button" className="lp-workflow-back" onClick={() => setStep(0)}>Change my answer</button>
+            <button type="button" className="lp-workflow-back" onClick={() => setStep(0)}>{t("change")}</button>
             <button type="button" className="lp-workflow-primary" disabled={!canContinue} onClick={() => { setOutcome(null); setStep(2); }}>
-              {ready ? "Review progress" : "Try the next check-in"}<ArrowRight size={15} />
+              {ready ? t("review") : t("tryNext")}<ArrowRight size={15} />
             </button>
           </div>
         </>}
 
         {step === 2 && <>
           {ready ? <>
-            <h3 id="lp-workflow-question" ref={questionRef} tabIndex={-1}>Your next move is clear.</h3>
-            <p className="lp-workflow-explanation">The information is ready. Review the remaining checks, then decide when to prepare the quotation.</p>
+            <h3 id="lp-workflow-question" ref={questionRef} tabIndex={-1}>{t("clear")}</h3>
+            <p className="lp-workflow-explanation">{t("remaining")}</p>
             {checklist()}
-            <div className="lp-workflow-result-note"><Check size={16} aria-hidden="true" /><span>{checkedItems.length === checklistItems.length ? "Your example checklist is reviewed." : `${checklistItems.length - checkedItems.length} checks left to review.`}</span></div>
+            <div className="lp-workflow-result-note"><Check size={16} aria-hidden="true" /><span>{checkedItems.length === checklistItems.length ? t("done") : t("left", { count: checklistItems.length - checkedItems.length })}</span></div>
           </> : outcome === "waiting" ? <>
-            <h3 id="lp-workflow-question" ref={questionRef} tabIndex={-1}>Still waiting? Adjust the next step.</h3>
-            <p className="lp-workflow-explanation">The missing information stays in view. You can revise the follow-up or choose a later check-in.</p>
+            <h3 id="lp-workflow-question" ref={questionRef} tabIndex={-1}>{t("still")}</h3>
+            <p className="lp-workflow-explanation">{t("revise")}</p>
             <div className="lp-workflow-result-note is-waiting"><Clock3 size={16} aria-hidden="true" /><span>{blocker}</span></div>
-            <button type="button" className="lp-workflow-primary" onClick={() => setStep(1)}>Revise my next step <ArrowRight size={15} /></button>
+            <button type="button" className="lp-workflow-primary" onClick={() => setStep(1)}>{t("reviseNext")} <ArrowRight size={15} /></button>
           </> : <>
-            <h3 id="lp-workflow-question" ref={questionRef} tabIndex={-1}>Has the missing information arrived?</h3>
-            <p className="lp-workflow-explanation">At your next check-in, your AI team returns to the detail you recorded.</p>
+            <h3 id="lp-workflow-question" ref={questionRef} tabIndex={-1}>{t("arrived")}</h3>
+            <p className="lp-workflow-explanation">{t("return")}</p>
             <blockquote className="lp-workflow-recall">{blocker}</blockquote>
             <div className="lp-workflow-choices">
-              <button type="button" onClick={() => setOutcome("received")}><span><strong>Yes, I have it now</strong><small>Move on to the quotation checklist.</small></span><ArrowRight size={16} aria-hidden="true" /></button>
-              <button type="button" onClick={() => setOutcome("waiting")}><span><strong>I’m still waiting</strong><small>Keep the blocker in view and adjust the plan.</small></span><ArrowRight size={16} aria-hidden="true" /></button>
+              <button type="button" onClick={() => setOutcome("received")}><span><strong>{t("yes")}</strong><small>{t("move")}</small></span><ArrowRight size={16} aria-hidden="true" /></button>
+              <button type="button" onClick={() => setOutcome("waiting")}><span><strong>{t("no")}</strong><small>{t("adjust")}</small></span><ArrowRight size={16} aria-hidden="true" /></button>
             </div>
           </>}
           {(ready || outcome === "waiting") && <div className="lp-workflow-navigation">
-            <button type="button" className="lp-workflow-back" onClick={restart}>Try another path</button>
-            <Link className="lp-workflow-open" href="/workspace">Use My Workspace <ArrowUpRight size={15} /></Link>
+            <button type="button" className="lp-workflow-back" onClick={restart}>{t("another")}</button>
+            <Link className="lp-workflow-open" href="/workspace">{t("use")} <ArrowUpRight size={15} /></Link>
           </div>}
         </>}
       </section>
     </div>
 
-    <div className="lp-workflow-footer"><span>Interactive example · Changes stay on this page.</span><Link href="/workspace">Try it with your own tasks <ArrowUpRight size={14} /></Link></div>
+    <div className="lp-workflow-footer"><span>{t("local")}</span><Link href="/workspace">{t("tryOwn")} <ArrowUpRight size={14} /></Link></div>
   </div>;
 }

@@ -3,8 +3,8 @@ import PartnersExperience from "./PartnersExperience";
 import { normalizePartnerRole } from "../../lib/ai/contracts";
 
 export const metadata: Metadata = {
-  title: "AI Team — AIASK",
-  description: "Explore six complementary AI Team roles around the ideas that matter to you.",
+  title: "AI Partner — AIASK",
+  description: "Ask AI Partner a question, explore an idea or plan your next step.",
 };
 
 export default async function PartnersPage({ searchParams }: { searchParams: Promise<{ conversationId?: string; partner?: string; ideaId?: string; documentContext?: string; documentId?: string }> }) {

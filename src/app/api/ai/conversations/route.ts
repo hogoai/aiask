@@ -31,7 +31,7 @@ export async function GET(request: NextRequest) {
   const query = (params.get("q") ?? "").trim().slice(0, 120);
   const rawRole = params.get("partnerRole");
   const role = rawRole ? normalizePartnerRole(rawRole) : null;
-  if (rawRole && !role) return jsonError(400, "invalid_partner", "Choose a supported AI Team role.");
+  if (rawRole && !role) return jsonError(400, "invalid_partner", "This conversation is unavailable. Reopen AI Partner.");
   const ideaId = params.get("ideaId");
   if (ideaId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(ideaId)) {
     return jsonError(400, "invalid_note_reference", "Choose a valid saved note.");
@@ -107,7 +107,7 @@ export async function GET(request: NextRequest) {
   } catch (error) {
     const dbError = error as { code?: string; message?: string };
     if (isMissingConversationSchema(dbError)) {
-      return jsonError(503, "conversation_storage_unavailable", "Apply the AI Pilot conversation migration in Supabase, then reload this page.");
+      return jsonError(503, "conversation_storage_unavailable", "Apply the AI conversation migration in Supabase, then reload this page.");
     }
     console.error("ai.conversations.list.failed", { userId, code: dbError.code ?? null });
     return jsonError(500, "conversation_list_failed", "AI conversation history could not be loaded.");

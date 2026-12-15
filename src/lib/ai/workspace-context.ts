@@ -101,7 +101,7 @@ export async function buildAuthenticatedAIWorkspaceContext(input: {
     throw new AIWorkspaceContextError("workspace_unavailable", 503, "The personal Workspace could not be verified.");
   }
   if (context.userId !== input.expectedUserId) {
-    throw new AIWorkspaceContextError("account_changed", 409, "The signed-in account changed. Reload the AI Team before continuing.");
+    throw new AIWorkspaceContextError("account_changed", 409, "The signed-in account changed. Reload the AI Partner before continuing.");
   }
 
   const sources: Record<AIContextSource, AIContextSourceData> = {

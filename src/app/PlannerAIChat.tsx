@@ -1,8 +1,9 @@
 "use client";
 
+import { useLocale, useTranslations } from "next-intl";
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Check, LoaderCircle, MessageCircle, Send, X } from "lucide-react";
-import { defaultLocale } from "../i18n/config";
+
 import { PARTNER_ROLE_ID, validateAIASKOutput, validatePlannerChange, type AIASKContext, type PlannerChange } from "../lib/ai/contracts";
 
 type Props = {
@@ -124,6 +125,8 @@ function historicalChange(message: ChatMessage) {
 }
 
 export default function PlannerAIChat({ scope, context, userId, onConfirm }: Props) {
+  const locale = useLocale();
+  const ui = useTranslations("simple");
   const [open, setOpen] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [draft, setDraft] = useState("");
@@ -159,11 +162,11 @@ export default function PlannerAIChat({ scope, context, userId, onConfirm }: Pro
           const payload: unknown = await response.json();
           if (!response.ok) {
             const message = isRecord(payload) && isRecord(payload.error) && typeof payload.error.message === "string"
-              ? payload.error.message : "The AI Planner conversation could not be loaded.";
+              ? payload.error.message : "The AI Partner conversation could not be loaded.";
             throw new Error(message);
           }
           const history = readHistory(payload, conversationId);
-          if (!history) throw new Error("The AI Planner returned an invalid conversation history.");
+          if (!history) throw new Error("The AI Partner returned an invalid conversation history.");
           return history;
         });
       request = { identity: historyIdentity, promise };
@@ -171,7 +174,7 @@ export default function PlannerAIChat({ scope, context, userId, onConfirm }: Pro
     }
     void request.promise
       .then(history => { if (active) setMessages(history); })
-      .catch(cause => { if (active) setError(cause instanceof Error ? cause.message : "The AI Planner conversation could not be loaded."); })
+      .catch(cause => { if (active) setError(cause instanceof Error ? cause.message : "The AI Partner conversation could not be loaded."); })
       .finally(() => {
         if (!active) return;
         if (historyRequest.current === request) historyRequest.current = null;
@@ -193,11 +196,11 @@ export default function PlannerAIChat({ scope, context, userId, onConfirm }: Pro
           conversationId: retryAction?.kind === "request" ? retryAction.conversationId : conversationId || undefined,
           retryMessageId: retryAction?.kind === "request" ? retryAction.userMessageId : undefined,
           userMessage,
-          originalIdea: `AI Planner conversation for ${scope === "calendar" ? "Calendar" : "To-do"}`,
+          originalIdea: `AI Partner conversation for ${scope === "calendar" ? "Calendar" : "To-do"}`,
           perspectiveContext: "The user is asking for planning help grounded in their current Calendar or To-do page.",
           history: [{ role: "user", content: userMessage }],
           context: requestContext,
-          locale: defaultLocale,
+          locale,
           expectedUserId: userId ?? undefined,
         }),
       });
@@ -210,13 +213,13 @@ export default function PlannerAIChat({ scope, context, userId, onConfirm }: Pro
           }
         }
         const message = isRecord(payload) && isRecord(payload.error) && typeof payload.error.message === "string"
-          ? payload.error.message : "The AI Planner could not respond. Please try again.";
+          ? payload.error.message : "The AI Partner could not respond. Please try again.";
         throw new Error(message);
       }
 
       const output = validateAIASKOutput(payload);
       if (!output || output.partnerRole !== PARTNER_ROLE_ID.planner || !output.answer || !output.conversationId) {
-        throw new Error("The AI Planner returned an incomplete response. Please try again.");
+        throw new Error("The AI Partner returned an incomplete response. Please try again.");
       }
       saveConversationId(output.conversationId);
       const replyRetry: RetryAction | undefined = output.saved === false && output.userMessageId
@@ -237,7 +240,7 @@ export default function PlannerAIChat({ scope, context, userId, onConfirm }: Pro
       if (output.saved === false) setError("The reply is shown, but it could not be saved to conversation history.");
     } catch (cause) {
       setMessages(current => current.map(message => message.id === messageId ? { ...message, status: "failed", retry: nextRetry } : message));
-      setError(cause instanceof Error ? cause.message : "The AI Planner could not respond. Please try again.");
+      setError(cause instanceof Error ? cause.message : "The AI Partner could not respond. Please try again.");
     }
   }
 
@@ -297,7 +300,7 @@ export default function PlannerAIChat({ scope, context, userId, onConfirm }: Pro
         throw new Error(messageText);
       }
       setMessages(current => current.map(item => item.id === message.id ? { ...item, status: "completed", retry: undefined } : item));
-      setNotice("The reply was saved to your AI Planner history.");
+      setNotice("The reply was saved to your AI Partner history.");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "The AI reply could not be saved.");
     } finally {
@@ -340,22 +343,22 @@ export default function PlannerAIChat({ scope, context, userId, onConfirm }: Pro
     }
   }
 
-  return <section className="planner-ai" aria-label="AI Planner">
+  return <section className="planner-ai" aria-label="AI Partner">
     <button className="planner-ai-trigger" type="button" aria-expanded={open} onClick={() => { const nextOpen = !open; setOpen(nextOpen); if (nextOpen) setHistoryCycle(cycle => cycle + 1); setError(""); }}>
-      <MessageCircle size={16}/>{open ? "Close AI Planner" : "Ask AI Planner"}
+      <MessageCircle size={16}/>{open ? ui("close") : ui("ask")}
     </button>
     {open && <div className="planner-ai-panel">
       <header className="planner-ai-heading">
-        <div><span className="section-kicker">AI PLANNER</span><h2>Plan with your current {scope === "calendar" ? "calendar" : "tasks"}</h2><p>Questions use only relevant records from this page. Suggested changes need your confirmation.</p></div>
-        <button type="button" className="planner-ai-close" aria-label="Close AI Planner" onClick={() => setOpen(false)}><X size={17}/></button>
+        <div><span className="section-kicker">{ui("partner")}</span><h2>Plan with your current {scope === "calendar" ? "calendar" : "tasks"}</h2><p>Questions use only relevant records from this page. Suggested changes need your confirmation.</p></div>
+        <button type="button" className="planner-ai-close" aria-label="Close AI Partner" onClick={() => setOpen(false)}><X size={17}/></button>
       </header>
       <div className="planner-ai-messages" aria-live="polite">
         {loadingHistory && <p className="planner-ai-state" role="status"><LoaderCircle size={15} className="planner-ai-spin"/> Loading conversation history…</p>}
-        {!userId && <p className="planner-ai-state" role="status">Verify your sign-in before starting an AI Planner conversation.</p>}
+        {!userId && <p className="planner-ai-state" role="status">Verify your sign-in before starting an AI Partner conversation.</p>}
         {!loadingHistory && messages.length === 0 && <p className="planner-ai-empty">Ask about free time, overdue tasks, priorities, schedule conflicts, or a next step.</p>}
         {messages.map(message => <article className={`planner-ai-message ${message.role}`} key={message.id}>
           <div className="planner-ai-message-label">
-            {message.role === "user" ? "You" : "AI Planner"}
+            {message.role === "user" ? "You" : ui("partner")}
             {message.role === "user" && message.status === "failed" && " · response failed"}
             {message.role === "user" && message.status === "save_failed" && " · answer not saved"}
             {message.role === "assistant" && message.status === "save_failed" && " · history not saved"}
@@ -369,7 +372,7 @@ export default function PlannerAIChat({ scope, context, userId, onConfirm }: Pro
             {savingMessageId === message.id ? "Saving reply…" : "Retry saving reply"}
           </button>}
         </article>)}
-        {loading && <p className="planner-ai-state" role="status"><LoaderCircle size={15} className="planner-ai-spin"/> AI Planner is thinking…</p>}
+        {loading && <p className="planner-ai-state" role="status"><LoaderCircle size={15} className="planner-ai-spin"/> AI Partner is thinking…</p>}
       </div>
       {pendingChange && <div className="planner-ai-preview" role="group" aria-label="Proposed change preview">
         <b>Review before saving</b><p>{preview}</p>
@@ -379,7 +382,7 @@ export default function PlannerAIChat({ scope, context, userId, onConfirm }: Pro
       {!storageReady && <p className="planner-ai-error" role="alert">This browser could not access session storage. Conversation history may not be resumed after navigation.</p>}
       {error && <p className="planner-ai-error" role="alert">{error}</p>}
       <form className="planner-ai-form" onSubmit={sendMessage}>
-        <label className="sr-only" htmlFor={`planner-ai-input-${scope}`}>Ask AI Planner</label>
+        <label className="sr-only" htmlFor={`planner-ai-input-${scope}`}>Ask AI Partner</label>
         <textarea id={`planner-ai-input-${scope}`} value={draft} onChange={event => setDraft(event.target.value)} placeholder="Ask about your schedule or tasks…" rows={2} disabled={loading || Boolean(pendingChange) || loadingHistory}/>
         <button type="submit" className="button button-dark" disabled={!draft.trim() || loading || Boolean(pendingChange) || loadingHistory || !storageReady || !userId} aria-label="Send message"><Send size={15}/><span>Ask</span></button>
       </form>

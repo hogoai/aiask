@@ -29,7 +29,7 @@ export type AIConversation = ConversationListItem & { messages: ConversationMess
 
 export function titleFromIdea(idea: string) {
   const title = idea.replace(/\s+/g, " ").trim();
-  return title.length > 120 ? `${title.slice(0, 117).trimEnd()}…` : title || "AI Team conversation";
+  return title.length > 120 ? `${title.slice(0, 117).trimEnd()}…` : title || "AI Partner conversation";
 }
 
 export function formatPartnerResponse(response: PartnerResponse) {
