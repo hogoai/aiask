@@ -1,4 +1,6 @@
-import { cloudCalendarQuery, isCalendarQuery, localParts } from "../../../../lib/calendar/query";
+import { lookupKind, plannerSnapshot } from "../../../../lib/planner/lookup";
+import { listPersonalTasks } from "../../../../lib/tasks/server-service";
+import { cloudCalendarQuery, localCalendarRecords, localParts } from "../../../../lib/calendar/query";
 import { listPersonalCalendarEvents } from "../../../../lib/calendar/server-service";
 import { NextResponse, type NextRequest } from "next/server";
 import { createClient } from "../../../../lib/supabase/server";
@@ -232,21 +234,12 @@ export async function POST(request: NextRequest) {
   const runRequest = parsedRequest.data;
   const followUp = runRequest.kind === "follow_up" ? runRequest : null;
   const calendarZone = followUp?.plannerChat && followUp.input.context?.calendarTimeZone;
-  let calendarAnswer: string | null = null;
-  if (calendarZone && followUp) {
-    const now = new Date();
-    const today = localParts(now.toISOString(), calendarZone).date;
-    if (!isCalendarQuery(followUp.input.userMessage, today) || !isObject(body) || body.expectedUserId !== userId) {
-      return jsonError(400, "invalid_calendar_query", "Reload Calendar and try again.");
-    }
-    try {
-      const events = await listPersonalCalendarEvents(userId);
-      const result = cloudCalendarQuery(followUp.input.userMessage, events, calendarZone, now);
-      followUp.input.context = result.context;
-      calendarAnswer = result.answer;
-    } catch {
-      return jsonError(503, "calendar_unavailable", "Calendar could not be verified. Please try again.");
-    }
+  const now = new Date();
+  const preferences = followUp?.input.context?.userPreferences;
+  const lookup = calendarZone && followUp ? lookupKind(followUp.input.userMessage,
+    localParts(now.toISOString(), calendarZone).date, preferences?.scope === "both" ? "both" : preferences?.scope === "todos" ? "todos" : "calendar") : null;
+  if (calendarZone && (!lookup || !isObject(body) || body.expectedUserId !== userId)) {
+    return jsonError(400, "invalid_calendar_query", "Reload the planner and try again.");
   }
   const livePartnerId: PartnerRole | null = runRequest.kind === "structured" ? runRequest.input.partnerRole : null;
   const contextOptions = runRequest.input.workspaceContextOptions;
@@ -271,6 +264,7 @@ export async function POST(request: NextRequest) {
         runRequest.input.context = {
           ...runRequest.input.context,
           workspaceSnapshot: workspaceContext.snapshot,
+          verifiedProactiveEnabled: workspaceContext.proactiveEnabled,
         };
         contextReceipt = workspaceContext.receipt;
       }
@@ -384,13 +378,13 @@ export async function POST(request: NextRequest) {
     const supabase = await createClient();
     if (retryMessageId) {
       const { data: message, error } = await supabase.from("ai_conversation_messages")
-        .select("id,role,status")
+        .select("id,role,status,content")
         .eq("id", retryMessageId)
         .eq("conversation_id", conversationId)
         .eq("user_id", userId)
         .maybeSingle();
       if (error) throw error;
-      if (!message || message.role !== "user" || (message.status !== "failed" && message.status !== "save_failed")) {
+      if (!message || message.role !== "user" || (followUp?.plannerChat && message.content !== userMessageContent) || (message.status !== "failed" && message.status !== "save_failed")) {
         return jsonError(409, "message_not_retryable", "This AI request is not available for retry.");
       }
       const { error: updateError } = await setUserMessageStatus(supabase, userId, message.id, "pending");
@@ -452,7 +446,7 @@ export async function POST(request: NextRequest) {
   const startedAt = Date.now();
   try {
     if (followUp) {
-      const { data: storedMessages, error: historyError } = calendarZone ? { data: [], error: null } : await supabase.from("ai_conversation_messages")
+      const { data: storedMessages, error: historyError } = lookup && lookup !== "reminder" ? { data: [], error: null } : await supabase.from("ai_conversation_messages")
         .select("role,content,status,kind")
         .eq("conversation_id", conversationId)
         .eq("user_id", userId)
@@ -464,6 +458,29 @@ export async function POST(request: NextRequest) {
         .filter(message => message.kind !== "idea")
         .reverse()
         .map(message => ({ role: message.role as "user" | "assistant", content: message.content.slice(0, 1200) }));
+      let calendarAnswer: string | null = null;
+      if (calendarZone && lookup) {
+        try {
+          const message = followUp.input.userMessage;
+          if (lookup === "calendar") {
+            const result = cloudCalendarQuery(message, await listPersonalCalendarEvents(userId), calendarZone, now);
+            followUp.input.context = result.context;
+            calendarAnswer = result.answer;
+          } else {
+            const [tasks, events] = await Promise.all([
+              listPersonalTasks(userId), lookup === "tasks" ? [] : listPersonalCalendarEvents(userId),
+            ]);
+            const previous = storedHistory.filter(item => item.role === "assistant").at(-1)?.content;
+            followUp.input.context = plannerSnapshot(message, calendarZone, now, localCalendarRecords(events, calendarZone), tasks, previous);
+          }
+          followUp.input.context.verifiedPlannerSources = lookup === "tasks" ? ["tasks"] : lookup === "calendar" ? ["calendar"] : ["tasks", "calendar"];
+          if (lookup === "reminder") followUp.input.context.userPreferences = { notificationPermission: preferences?.notificationPermission };
+        } catch {
+          await setUserMessageStatus(supabase, userId, userMessageId, "failed");
+          return jsonError(503, lookup === "calendar" ? "calendar_unavailable" : "planner_unavailable",
+            "The requested planner records could not be verified. Please retry.", undefined, { conversationId, userMessageId, historySaved: true });
+        }
+      }
       const completion = calendarAnswer ? {
         answer: calendarAnswer, model: "calendar", plannerChange: undefined, notesActions: undefined,
         usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },

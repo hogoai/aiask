@@ -20,10 +20,13 @@ export const viewport: Viewport = {
 };
 
 export default async function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
+  const sha = process.env.VERCEL_GIT_COMMIT_SHA;
+  const preview = process.env.VERCEL_ENV === "preview" && sha && /^[a-f0-9]{7,64}$/i.test(sha);
   return (
     <html lang={await getLocale()} data-scroll-behavior="smooth">
       <body>
         <NextIntlClientProvider>{children}</NextIntlClientProvider>
+        {preview && <footer className="preview-build">AIASK V0.1 · DEV Preview · {sha.slice(0, 8)}</footer>}
       </body>
     </html>
   );

@@ -2289,7 +2289,7 @@ function HomeContent() {
 
       <button className="planner-back" onClick={() => setView("home")}><ArrowLeft size={14}/> Back to AIASK</button><div className="planner-page-heading"><div><div className="section-kicker">SMALL STEPS, KEPT VISIBLE</div><h1>Your <em>To-do list.</em></h1><p>Set a due date to add the task to Calendar automatically. Add a reminder and AIASK will bring the next step back at the time you choose.</p></div><div className="planner-total"><Check size={17}/><span>{openTodos.length} open</span></div></div>
       {cloudTaskMode && workflowOwnerId && <TaskMigration key={`task-migration-${workflowOwnerId}`} userId={workflowOwnerId} onImported={taskCloud.reload} />}
-      <PlannerAIChat key={`todo-ai-chat-${workflowOwnerId ?? "local"}`} scope="todos" context={todosAIContext} userId={workflowOwnerId} onConfirm={(change, conversationId) => confirmAIPlannerChange(change, conversationId)} />
+      <PlannerAIChat key={`todo-ai-chat-${workflowOwnerId ?? "local"}`} scope="todos" context={todosAIContext} taskStatus={taskCloud.mutating ? "loading" : unifiedData.collections.tasks.status} userId={workflowOwnerId} onConfirm={(change, conversationId) => confirmAIPlannerChange(change, conversationId)} />
       {cloudTaskMode && <div className="planner-sync-hint" role="status">Cloud To-dos are saved to your signed-in account. Existing browser To-dos remain here and are not imported automatically.</div>}
       {cloudTaskMode && taskCloud.error && <div className="reminder-error" role="alert">{taskCloud.error} <button type="button" onClick={() => void taskCloud.reload()} disabled={taskCloud.loading}>Retry</button></div>}
       {cloudTaskMode && taskCloud.loading && visibleTodos.length === 0 && <p role="status">Loading your cloud To-dos…</p>}

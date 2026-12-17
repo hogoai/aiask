@@ -52,12 +52,6 @@ export function calendarRange(message: string, today: string) {
   return null;
 }
 
-export function isCalendarQuery(message: string, today: string) {
-  const command = /^(?:please )?(?:schedule|plan|book|set up)\b|帮我安排|新增|新建|预约|改为|挪到|加一个/i;
-  return !command.test(message.trim()) && calendarRange(message, today) !== null &&
-    !/\b(add|move|create|edit|delete|remove|cancel|update|reschedule|tasks?|to-?dos?)\b|添加|创建|新增|删除|取消|修改|改到|推迟|待办|任务/i.test(message);
-}
-
 // Keep direct inventories deterministic. Leave analysis and named-event questions to the planner.
 function inventoryLanguage(message: string) {
   const text = message.toLowerCase().replace(/[?？!！。.,，\s]+$/g, "").trim();
@@ -112,10 +106,14 @@ export function queryCalendar(message: string, events: readonly Event[], zone: s
   return { context, answer: lines.join("\n") || (zh ? "这个时间范围内没有日历日程。" : de ? "Keine Termine in diesem Zeitraum." : "No calendar events in this period.") };
 }
 
-export function cloudCalendarQuery(message: string, events: CalendarEventRecord[], zone: string, now: Date) {
-  return queryCalendar(message, events.map(event => {
+export function localCalendarRecords(events: CalendarEventRecord[], zone: string) {
+  return events.map(event => {
     if (event.sourceLocalDate || !event.startsAt) return event;
     const local = localParts(event.startsAt, event.timezoneName || zone);
     return { ...event, scheduledDate: local.date, scheduledTime: local.time };
-  }), zone, now);
+  });
+}
+
+export function cloudCalendarQuery(message: string, events: CalendarEventRecord[], zone: string, now: Date) {
+  return queryCalendar(message, localCalendarRecords(events, zone), zone, now);
 }

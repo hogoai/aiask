@@ -1,5 +1,6 @@
 "use client";
 
+import { browserReminderPreferences, reminderIntent } from "../../lib/ai/capabilities";
 import { routeRoles } from "../../lib/ai/role-router";
 import { SIMPLE_MODE } from "../../lib/ai/simple-mode";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
@@ -411,7 +412,8 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
           userMessage: idea,
           workspaceContextOptions,
           ...(partnerOwnerId ? { expectedUserId: partnerOwnerId } : {}),
-          ...(selectedIdeaId || selectedDocumentContext ? { context: {
+          ...(selectedIdeaId || selectedDocumentContext || reminderIntent.test(idea) ? { context: {
+            ...(reminderIntent.test(idea) ? { userPreferences: browserReminderPreferences(idea) } : {}),
             ...(selectedIdeaId ? { ideaId: selectedIdeaId } : {}),
             ...(selectedDocumentContext ? { selectedDocumentId: selectedDocumentContext.id } : {}),
           } } : {}),
@@ -694,7 +696,8 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
           // Full conversation context is loaded from saved messages by the server.
           history: nextHistory.map(message => ({ ...message, content: message.content.slice(0, 1200) })),
           ...(conversationId ? { conversationId } : {}),
-        ...(selectedIdeaId || selectedDocumentContext ? { context: {
+        ...(selectedIdeaId || selectedDocumentContext || reminderIntent.test(question) ? { context: {
+          ...(reminderIntent.test(question) ? { userPreferences: browserReminderPreferences(question) } : {}),
           ...(selectedIdeaId ? { ideaId: selectedIdeaId } : {}),
           ...(selectedDocumentContext ? { selectedDocumentId: selectedDocumentContext.id } : {}),
         } } : {}),

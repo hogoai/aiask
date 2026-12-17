@@ -36,7 +36,7 @@ function sourceData(records: AIContextCandidate[], truncated: boolean): AIContex
   return { status: truncated ? "incomplete" : records.length ? "ready" : "empty", records };
 }
 
-function activeWorkflowRecords(value: unknown, ownerId: string, role: PartnerRole): { records: AIContextCandidate[]; incomplete: boolean } {
+function activeWorkflowRecords(value: unknown, ownerId: string, role: PartnerRole): { records: AIContextCandidate[]; incomplete: boolean; proactiveEnabled: boolean } {
   if (!isCloudWorkflowState(value, ownerId)) throw new Error("workflow_state_invalid");
   const state = value as WorkflowState;
   const activeCases = state.cases
@@ -81,7 +81,7 @@ function activeWorkflowRecords(value: unknown, ownerId: string, role: PartnerRol
       relevanceText: answer.text,
     });
   }
-  return { records, incomplete: activeCases.length > MAX_PROACTIVE_CASES };
+  return { records, proactiveEnabled: state.settings.enabled, incomplete: activeCases.length > MAX_PROACTIVE_CASES };
 }
 
 /** Reads only user-selected categories from the server-verified personal Workspace. */
@@ -234,6 +234,7 @@ export async function buildAuthenticatedAIWorkspaceContext(input: {
     sources.calendar = sourceData(records, rows.length > MAX_SOURCE_ROWS);
   }
 
+  let proactiveEnabled: boolean | undefined;
   if (requestedByRole.proactive) {
     const result = await context.supabase.from("proactive_workspace_state")
       .select("state").eq("workspace_id", context.workspace.id).maybeSingle();
@@ -245,6 +246,7 @@ export async function buildAuthenticatedAIWorkspaceContext(input: {
     else {
       try {
         const extracted = activeWorkflowRecords(result.data.state, context.userId, input.role);
+        proactiveEnabled = extracted.proactiveEnabled;
         sources.proactive = sourceData(extracted.records, extracted.incomplete);
       } catch {
         reportFailure("proactive", { code: "invalid_state" });
@@ -260,5 +262,5 @@ export async function buildAuthenticatedAIWorkspaceContext(input: {
     sources,
     ...(input.selectedIdeaId ? { excludeRecordIds: [input.selectedIdeaId] } : {}),
   });
-  return built;
+  return { ...built, proactiveEnabled };
 }

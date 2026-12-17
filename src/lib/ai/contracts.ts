@@ -42,6 +42,8 @@ export type AIASKContext = {
   userPreferences?: Record<string, unknown>;
   /** Server-created only. Client payloads containing this field are rejected. */
   workspaceSnapshot?: AIWorkspaceContextSnapshot;
+  verifiedProactiveEnabled?: boolean;
+  verifiedPlannerSources?: ("calendar" | "tasks")[];
 };
 
 export type AIASKInput = {
@@ -297,7 +299,7 @@ function validateStringList(value: unknown, field: string, maximumItems = 50): V
 function validateContext(value: unknown): ValidationResult<AIASKContext | undefined> {
   if (value === undefined) return { success: true, data: undefined };
   if (!isRecord(value)) return { success: false, error: "context must be an object when provided." };
-  if (value.workspaceSnapshot !== undefined) {
+  if (value.workspaceSnapshot !== undefined || value.verifiedProactiveEnabled !== undefined || value.verifiedPlannerSources !== undefined) {
     return { success: false, error: "Workspace snapshots are created by the server and cannot be supplied by the client." };
   }
 
@@ -577,6 +579,7 @@ function validateProposedAction(value: unknown): value is AIASKProposedAction {
 
 export function validatePlannerChange(value: unknown): PlannerChange | null {
   if (!isRecord(value)
+    || typeof value.action !== "string"
     || !["none", "create_task", "update_task", "delete_task", "create_calendar_event", "update_calendar_event", "delete_calendar_event"].includes(String(value.action))) return null;
   const nullableText = (item: unknown, maximumLength: number) => item === null || isNonEmptyString(item, maximumLength);
   const nullableDate = (item: unknown) => item === null || (
@@ -587,7 +590,7 @@ export function validatePlannerChange(value: unknown): PlannerChange | null {
   const nullableTime = (item: unknown) => item === null || (typeof item === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(item));
   if (!nullableText(value.targetId, 200)
     || !Array.isArray(value.fields)
-    || value.fields.some(field => !["title", "dueDate", "scheduledDate", "scheduledTime", "status", "priority", "ideaId"].includes(String(field)))
+    || value.fields.some(field => typeof field !== "string" || !["title", "dueDate", "scheduledDate", "scheduledTime", "status", "priority", "ideaId"].includes(String(field)))
     || new Set(value.fields).size !== value.fields.length
     || !nullableText(value.title, 300)
     || !nullableDate(value.dueDate)

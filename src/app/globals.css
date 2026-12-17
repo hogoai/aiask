@@ -425,3 +425,10 @@
   .calendar-day-number{font-size:10px}
   .calendar-due-task .priority-control{display:none}
 }
+
+footer.preview-build {
+  padding: 12px 16px calc(12px + env(safe-area-inset-bottom));
+  font: 12px/1.5 system-ui, sans-serif;
+  text-align: center;
+  opacity: .75;
+}

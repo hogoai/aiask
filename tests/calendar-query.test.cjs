@@ -12,13 +12,20 @@ const id = "123e4567-e89b-42d3-a456-426614174003";
 let rows = [];
 let owner = id;
 let historyReads = 0;
+let taskRows = [];
+let retried = "";
+let inserts = 0;
 const client = {
   auth: { getUser: async () => ({ data: { user: { id } } }) },
   from(table) {
     return {
-      insert() { return this; }, select() { return this; }, order() { return this; },
+      insert() { inserts++; return this; },
+      maybeSingle() { return { data: table === "ai_conversations" ? { id, partner_role: "planner" }
+        : { id, role: "user", status: "failed", content: retried } }; },
+      then(resolve) { resolve({ data: table === "tasks" ? taskRows : [] }); },
+      in() { return this; }, select() { return this; }, order() { return this; },
       eq(key, value) {
-        if (table === "calendar_events") assert.deepEqual([key, value], ["workspace_id", id]);
+        if (table === "calendar_events" || table === "tasks") assert.deepEqual([key, value], ["workspace_id", id]);
         return this;
       },
       range() { return { data: rows }; },
@@ -82,10 +89,10 @@ test("Civil days, Monday weeks, year rollover, DST and timestamp-only events", (
 
 test("Authenticated run route re-reads Calendar, rejects stale owners and distinguishes failure from empty", async t => {
   t.mock.timers.enable({ apis: ["Date"], now: now.getTime() });
-  async function send(userMessage) {
+  async function send(userMessage, retry = false) {
     const response = await POST(new Request("https://example.invalid/api/ai/run", {
       method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ expectedUserId: id, partnerRole: "planner", mode: "follow_up", plannerChat: true,
+      body: JSON.stringify({ ...(retry ? { conversationId: id, retryMessageId: id } : {}), expectedUserId: id, partnerRole: "planner", mode: "follow_up", plannerChat: true,
         originalIdea: "Calendar", perspectiveContext: "Calendar", userMessage, history: [{ role: "user", content: userMessage }],
         context: { calendarTimeZone: "Asia/Shanghai", currentDate: "2001-01-01", relevantCalendarItems: ["untrusted stale data"] } }),
     }));
@@ -122,4 +129,25 @@ test("Authenticated run route re-reads Calendar, rejects stale owners and distin
   assert.equal(analysis.answer, "Analysis");
   assert.equal(analysis.plannerChange, undefined);
   assert.equal(historyReads, 0);
+  taskRows = null;
+  retried = "今天的任务";
+  const failed = await send(retried);
+  assert.equal(failed.error.code, "planner_unavailable");
+  assert.equal(failed.historySaved, true);
+  const beforeRetry = inserts;
+  taskRows = [{ id, workspace_id: id, title: "Current task", description: "", due_at: null, due_date: "2026-12-17",
+    status: "open", priority: "attention", remind_at: "2026-12-17T09:00:00Z", reminded_at: null, reminder_pending: false,
+    completed_at: null, idea_id: null, source_document_id: null, origin_conversation_id: null, version: 1,
+    created_at: "2026-12-16T09:00:00Z", updated_at: "2026-12-17T09:00:00Z" }];
+  assert.equal((await send(retried, true)).answer, "Analysis");
+  assert.equal(inserts, beforeRetry);
+  assert.match(JSON.stringify(body.input), /Current task/);
+  const reminder = await send("Can you remind me about Shenzhen Tour?");
+  assert.equal(reminder.answer, "Analysis", JSON.stringify(reminder.error));
+  assert.equal(reminder.plannerChange, undefined);
+  assert.match(body.instructions, /closed-app/);
+  assert.match(JSON.stringify(body.input), /17:00/);
+  assert.doesNotMatch(JSON.stringify(body.input), /stale history/);
+  assert.equal((await send("明天的任务")).answer, "Analysis");
+  assert.doesNotMatch(JSON.stringify(body.input), /Current task/);
 });
