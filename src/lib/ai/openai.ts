@@ -1,3 +1,4 @@
+import { withOutputBudget } from "./output-budget";
 import { capabilityInstructions, requestsChange } from "./capabilities";
 import { partnerInstructions, routeRoles } from "./role-router";
 import { AI_ROLE_REGISTRY } from "./roles";
@@ -20,7 +21,6 @@ type AIProviderDiagnostics = {
   incompleteReasonType: string;
   usage: ModelUsage;
   outputItems: Array<{ type: string | null; status: string | null; textCharacters: number }>;
-  providerHttpError?: { code: string | null; type: string | null; param: string | null; message: string | null };
 };
 
 export class AIProviderError extends Error {
@@ -328,52 +328,59 @@ export async function runPartnerWithOpenAI(input: AIASKInput, purpose?: "documen
   const timeout = setTimeout(() => controller.abort(), MODEL_REQUEST_TIMEOUT_MS);
 
   try {
-    const response = await fetch(`${baseUrl}/responses`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
-      signal: controller.signal,
-      body: JSON.stringify({
-        model,
-        store: false,
-        instructions,
-        reasoning: { effort: "none" },
-        input: [{ role: "user", content: [{ type: "input_text", text: JSON.stringify({ idea: input.userMessage, ...(providerContext ? providerContext : {}) }) }] }],
-        max_output_tokens: partnerId === PARTNER_ROLE_ID.knowledgePartner ? 2600 : 2000,
-        text: {
-          format: {
-            type: "json_schema",
-            name: `aiask_${partnerId}_response`,
-            schema: partnerResponseSchema,
-          },
+    const task = purpose === "document" ? "document" : roles.includes(PARTNER_ROLE_ID.planner) ? "planner" : "chat";
+    const { value, usage } = await withOutputBudget(task, model, controller.signal, async attempt => {
+      const prompt = attempt.retry ? instructions + " Give a shorter complete answer. Preserve the requested format and omit repetition." : instructions;
+      const response = await fetch(`${baseUrl}/responses`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
         },
-      }),
+        signal: controller.signal,
+        body: JSON.stringify({
+          model,
+          store: false,
+          instructions: prompt,
+          reasoning: { effort: "none" },
+          input: [{ role: "user", content: [{ type: "input_text", text: JSON.stringify({ idea: input.userMessage, ...(providerContext ? providerContext : {}) }) }] }],
+          max_output_tokens: attempt.limit,
+          text: {
+            format: {
+              type: "json_schema",
+              name: `aiask_${partnerId}_response`,
+              schema: partnerResponseSchema,
+            },
+          },
+        }),
+      });
+
+      attempt.received(response);
+      if (!response.ok) {
+        throw new AIProviderError("The model provider rejected or could not complete the request.", response.status);
+      }
+
+      const payload: unknown = await response.json();
+      const incompleteError = getIncompleteResponseError(payload);
+      attempt.decoded(payload, incompleteError?.providerReason ?? (isRecord(payload) ? payload.status : null));
+      if (incompleteError) throw incompleteError;
+      const outputText = getOutputText(payload);
+      if (!outputText) throw new AIProviderError("The model provider returned no structured text.");
+
+      let decoded: unknown;
+      try {
+        decoded = JSON.parse(outputText);
+      } catch {
+        throw new AIProviderError("The model provider returned invalid JSON.");
+      }
+
+      const normalized = normalizeProviderPartnerResponse(decoded);
+      const result = validatePartnerResponse(normalized);
+      if (!result) throw new AIProviderError("The model provider response did not match the expected structure.", undefined, describePartnerResponseShape(normalized));
+
+      return { result, model };
     });
-
-    if (!response.ok) {
-      throw new AIProviderError("The model provider rejected or could not complete the request.", response.status);
-    }
-
-    const payload: unknown = await response.json();
-    const incompleteError = getIncompleteResponseError(payload);
-    if (incompleteError) throw incompleteError;
-    const outputText = getOutputText(payload);
-    if (!outputText) throw new AIProviderError("The model provider returned no structured text.");
-
-    let decoded: unknown;
-    try {
-      decoded = JSON.parse(outputText);
-    } catch {
-      throw new AIProviderError("The model provider returned invalid JSON.");
-    }
-
-    const normalized = normalizeProviderPartnerResponse(decoded);
-    const result = validatePartnerResponse(normalized);
-    if (!result) throw new AIProviderError("The model provider response did not match the expected structure.", undefined, describePartnerResponseShape(normalized));
-
-    return { result, model, usage: getUsage(payload) };
+    return { ...value, usage };
   } catch (error) {
     if (error instanceof AIConfigurationError || error instanceof AIProviderError) throw error;
     if (controller.signal.aborted) throw new AIProviderError("The model request timed out.", 504);
@@ -512,70 +519,55 @@ export async function runPartnerFollowUpWithOpenAI(
   const timeout = setTimeout(() => controller.abort(), MODEL_REQUEST_TIMEOUT_MS);
 
   try {
-    const response = await fetch(`${baseUrl}/responses`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
-      signal: controller.signal,
-      body: JSON.stringify({
-        model, store: false, instructions, reasoning: { effort: "none" }, input: messages,
-        text: allowChange || notesChat
-          ? { format: { type: "json_object" } }
-          : { format: { type: "text" } },
-        max_output_tokens: 4096,
-      }),
-    });
-
-    if (!response.ok) {
-      let errorPayload: unknown = null;
-      try { errorPayload = await response.json(); } catch {}
-      const providerError = isRecord(errorPayload)
-        ? (isRecord(errorPayload.error) ? errorPayload.error : errorPayload)
-        : null;
-      const safeString = (value: unknown) => typeof value === "string" ? value.replace(/[\r\n]+/g, " ").slice(0, 300) : null;
-      const diagnostics: AIProviderDiagnostics = {
-        responseStatus: null,
-        responseModel: null,
-        responseFields: isRecord(errorPayload) ? Object.keys(errorPayload).sort() : [],
-        incompleteDetailsType: "not_applicable",
-        incompleteDetailsFields: [],
-        incompleteReasonType: "not_applicable",
-        usage: { inputTokens: null, outputTokens: null, totalTokens: null },
-        outputItems: [],
-        providerHttpError: {
-          code: safeString(providerError?.code),
-          type: safeString(providerError?.type),
-          param: safeString(providerError?.param),
-          message: safeString(providerError?.message),
+    const task = plannerChat || roles.includes(PARTNER_ROLE_ID.planner) ? "planner" : "chat";
+    const { value, usage } = await withOutputBudget(task, model, controller.signal, async attempt => {
+      const prompt = attempt.retry ? instructions + " Give a shorter complete answer. Preserve the requested format and omit repetition." : instructions;
+      const response = await fetch(`${baseUrl}/responses`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
         },
-      };
-      throw new AIProviderError("The model provider rejected or could not complete the follow-up.", response.status, undefined, diagnostics);
-    }
+        signal: controller.signal,
+        body: JSON.stringify({
+          model, store: false, instructions: prompt, reasoning: { effort: "none" }, input: messages,
+          text: allowChange || notesChat
+            ? { format: { type: "json_object" } }
+            : { format: { type: "text" } },
+          max_output_tokens: attempt.limit,
+        }),
+      });
 
-    const payload: unknown = await response.json();
-    const incompleteError = getIncompleteResponseError(payload);
-    if (incompleteError) throw incompleteError;
-    const outputText = getOutputText(payload);
-    if (plannerChat) {
-      return { ...parsePlannerAnswer(outputText, allowChange), model, usage: getUsage(payload) };
-    }
-    if (notesChat) {
-      if (!outputText?.trim()) throw new AIProviderError("The model provider returned no Notes chat response.");
-      let output: unknown;
-      try { output = JSON.parse(outputText); } catch { throw new AIProviderError("The model provider returned invalid Notes chat JSON."); }
-      if (!isRecord(output) || Object.keys(output).some(key => key !== "answer" && key !== "actions")) {
-        throw new AIProviderError("The model provider returned an invalid Notes chat response.");
+      attempt.received(response);
+      if (!response.ok) {
+        throw new AIProviderError("The model provider rejected or could not complete the follow-up.", response.status);
       }
-      const answer = cleanString(output.answer, 10000);
-      const notesActions: NotesChatAction[] | null = validateNotesChatActions(output.actions);
-      if (!answer || !notesActions) throw new AIProviderError("The model provider returned an invalid Notes chat response.");
-      return { answer, notesActions, plannerChange: undefined, model, usage: getUsage(payload) };
-    }
-    const answer = cleanString(outputText, 20000);
-    if (!answer) throw new AIProviderError("The model provider returned no follow-up text.");
-    return { answer, plannerChange: undefined, model, usage: getUsage(payload) };
+
+      const payload: unknown = await response.json();
+      const incompleteError = getIncompleteResponseError(payload);
+      attempt.decoded(payload, incompleteError?.providerReason ?? (isRecord(payload) ? payload.status : null));
+      if (incompleteError) throw incompleteError;
+      const outputText = getOutputText(payload);
+      if (plannerChat) {
+        return { ...parsePlannerAnswer(outputText, allowChange), model };
+      }
+      if (notesChat) {
+        if (!outputText?.trim()) throw new AIProviderError("The model provider returned no Notes chat response.");
+        let output: unknown;
+        try { output = JSON.parse(outputText); } catch { throw new AIProviderError("The model provider returned invalid Notes chat JSON."); }
+        if (!isRecord(output) || Object.keys(output).some(key => key !== "answer" && key !== "actions")) {
+          throw new AIProviderError("The model provider returned an invalid Notes chat response.");
+        }
+        const answer = cleanString(output.answer, 10000);
+        const notesActions: NotesChatAction[] | null = validateNotesChatActions(output.actions);
+        if (!answer || !notesActions) throw new AIProviderError("The model provider returned an invalid Notes chat response.");
+        return { answer, notesActions, plannerChange: undefined, model };
+      }
+      const answer = cleanString(outputText, 20000);
+      if (!answer) throw new AIProviderError("The model provider returned no follow-up text.");
+      return { answer, plannerChange: undefined, model };
+    });
+    return { ...value, usage };
   } catch (error) {
     if (error instanceof AIConfigurationError || error instanceof AIProviderError) throw error;
     if (controller.signal.aborted) throw new AIProviderError("The model request timed out.", 504);

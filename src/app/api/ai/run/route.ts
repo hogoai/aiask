@@ -290,7 +290,7 @@ export async function POST(request: NextRequest) {
       }
       const detail = error as { code?: unknown };
       const code = typeof detail?.code === "string" && /^[a-z0-9_]{2,64}$/i.test(detail.code) ? detail.code : null;
-      console.error("ai.workspace_context.failed", { userId, code });
+      console.error("ai.workspace_context.failed", { code });
       return jsonError(503, "workspace_context_unavailable", "The selected Workspace context could not be verified, so no AI request was sent.");
     }
   }
@@ -327,7 +327,7 @@ export async function POST(request: NextRequest) {
         return jsonError(status, error.code, error.message);
       }
       const dbError = error as { code?: string };
-      console.error("ai.workspace_notes.context.failed", { userId, code: dbError.code ?? null });
+      console.error("ai.workspace_notes.context.failed", { code: dbError.code ?? null });
       return jsonError(503, "workspace_context_unavailable", "Authorized Workspace Notes could not be verified, so no note context was sent to the model.");
     }
   }
@@ -473,7 +473,7 @@ export async function POST(request: NextRequest) {
     if (isMissingConversationSchema(dbError)) {
       return jsonError(503, "conversation_storage_unavailable", "Apply the AI conversation migration in Supabase before using live AI.");
     }
-    console.error("ai.conversation.user_message_save.failed", { userId, role: requestRole, code: dbError.code ?? null });
+    console.error("ai.conversation.user_message_save.failed", { role: requestRole, code: dbError.code ?? null });
     return jsonError(503, "conversation_save_failed", "Your message could not be saved, so the AI request was not sent. Retry when storage is available.");
   }
 
@@ -579,7 +579,6 @@ export async function POST(request: NextRequest) {
         },
       );
       console.info(`ai.request.completed ${JSON.stringify({
-        userId,
         role: requestRole,
         mode: "follow_up",
         answerCharacters: completion.answer.length,
@@ -618,7 +617,6 @@ export async function POST(request: NextRequest) {
       { ...(original ? { sourceDocumentId: original } : {}), model: completion.model, usage: completion.usage, structuredResponse: completion.result, ...(contextReceipt ? { workspaceContextReceipt: contextReceipt } : {}) },
     );
     console.info("ai.request.completed", {
-      userId,
       role: livePartnerId,
       model: completion.model,
       status: saved ? "completed" : "history_save_failed",
@@ -633,16 +631,14 @@ export async function POST(request: NextRequest) {
     const retryDetails = { conversationId, userMessageId, historySaved: true };
     if (error instanceof DocumentError) return jsonError(error.status, "document_analysis_failed", error.message, undefined, retryDetails);
     if (error instanceof AIConfigurationError) {
-      console.warn("ai.request.unavailable", { userId, role: requestRole, status: "configuration_missing", durationMs: elapsed });
+      console.warn("ai.request.unavailable", { role: requestRole, status: "configuration_missing", durationMs: elapsed });
       return jsonError(503, "ai_not_configured", "The server DeepSeek API key is missing. Add it to .env.aiask-dev.local and restart the DEV server.", undefined, retryDetails);
     }
     if (error instanceof AIProviderError) {
       console.warn(`ai.request.failed ${JSON.stringify({
         role: requestRole,
         providerStatus: error.status ?? null,
-        providerReason: error.providerReason ?? null,
-        providerDiagnostics: error.providerDiagnostics ?? null,
-        providerFailure: error.message.slice(0, 180),
+        category: error.providerReason === "max_output_tokens" ? "output_limit" : "provider_error",
         durationMs: elapsed,
       })}`);
       if (error.status === 504) return jsonError(504, "ai_timeout", "The AI request took too long. Your question was saved and can be retried.", undefined, retryDetails);
@@ -664,9 +660,7 @@ export async function POST(request: NextRequest) {
         return jsonError(502, "provider_response_incomplete", `DeepSeek returned an incomplete response${reason}. Your question was saved and can be retried.`, undefined, retryDetails);
       }
       if (error.status === 422) {
-        const code = error.providerDiagnostics?.providerHttpError?.code;
-        const codeSuffix = code && /^[a-z0-9_-]{1,64}$/i.test(code) ? ` (${code})` : "";
-        return jsonError(502, "provider_request_invalid", `DeepSeek rejected this request${codeSuffix}. The request format was recorded for diagnosis; your question was saved.`, undefined, retryDetails);
+        return jsonError(502, "provider_request_invalid", "DeepSeek rejected this request. Your question was saved.", undefined, retryDetails);
       }
       if (error.status === 500 || error.status === 503) return jsonError(503, "provider_unavailable", "DeepSeek is temporarily unavailable. Your question was saved and can be retried shortly.", undefined, retryDetails);
       if (error.status === 403) return jsonError(502, "provider_access_denied", "DeepSeek denied this request. Check the API key and account access, then retry.", undefined, retryDetails);
@@ -684,7 +678,7 @@ export async function POST(request: NextRequest) {
       if (outputError) return jsonError(502, "provider_output_invalid", outputError, undefined, retryDetails);
       return jsonError(502, "ai_request_failed", "The AI Partner could not complete this request. Your question was saved and can be retried.", undefined, retryDetails);
     }
-    console.error("ai.request.failed", { userId, role: requestRole, status: "unexpected_error", durationMs: elapsed });
+    console.error("ai.request.failed", { role: requestRole, status: "unexpected_error", durationMs: elapsed });
     return jsonError(500, "unexpected_error", "Something went wrong while preparing the AI response. Your question was saved and can be retried.", undefined, retryDetails);
   }
 }

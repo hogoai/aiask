@@ -88,7 +88,7 @@ test("mock selected note sends fresh text and pixels only with authorization, re
   const calls = [];
   t.mock.method(global, "fetch", async (_url, init) => {
     calls.push(JSON.parse(init.body));
-    return calls.length === 1 ? reply("") : reply("写真中的想法可以这样实现。");
+    return calls.length === 1 ? reply("") : calls.length === 2 ? reply("partial", "length") : reply("写真中的想法可以这样实现。");
   });
   const send = async (overrides = {}) => {
     const message = "How does this relate?";
@@ -116,8 +116,10 @@ test("mock selected note sends fresh text and pixels only with authorization, re
   assert.equal(result.saved, true, JSON.stringify(result.error));
   assert.equal(stored.status, "completed");
   assert.equal((await send()).answer, result.answer);
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 3);
   assert.equal(calls[1].response_format, undefined);
+  assert.deepEqual(calls[1].messages[1], calls[2].messages[1]);
+  assert.equal(db.ai_conversation_messages.filter(row => row.reply_to_message_id === requestId).length, 1);
   const content = calls[1].messages.at(-1).content;
   assert.ok(content.some(item => item.type === "image_url"));
   assert.match(JSON.stringify(content), /Latest text/);
@@ -125,7 +127,7 @@ test("mock selected note sends fresh text and pixels only with authorization, re
   assert.equal(db.ai_conversation_messages.filter(row => row.id === requestId).length, 1);
   userId = note;
   assert.ok((await send({ requestId: crypto.randomUUID() })).error);
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 3);
 });
 
 test("medical period, filtered fields, photo descriptions and distinct completion failures", async t => {

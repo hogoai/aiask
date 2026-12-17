@@ -15,7 +15,8 @@ Module._load = function (request, ...args) {
   return original.call(this, request, ...args);
 };
 const { visualSource } = require("../src/lib/documents/visual-source.ts");
-const { analyzeDocument } = require("../src/lib/documents/vision.ts");
+const { analyzeDocument, analyzeParts } = require("../src/lib/documents/vision.ts");
+const { runPartnerFollowUpWithOpenAI } = require("../src/lib/ai/openai.ts");
 const { parseAIASKInput, PARTNER_ROLE_ID } = require("../src/lib/ai/contracts.ts");
 Module._load = original;
 require.extensions[".ts"] = loader;
@@ -124,4 +125,102 @@ test("mock RLS, storage and DeepSeek: original re-read, field validation, no pri
   reject = true;
   await assert.rejects(analyzeDocument(client, "owner", id, "Explain"), { status: 422 });
   assert.equal(mock.mock.callCount(), 3);
+});
+
+function mockDeepSeek(t, replies) {
+  process.env.DEEPSEEK_API_KEY = "TEST_SECRET_NOT_FOR_LOGS";
+  process.env.DEEPSEEK_BASE_URL = "https://api.deepseek.com";
+  process.env.DEEPSEEK_MODEL = "deepseek-flash";
+  const logs = [];
+  const requests = [];
+  t.mock.method(console, "info", (...args) => logs.push(args));
+  t.mock.method(global, "fetch", async (_, init) => {
+    requests.push(JSON.parse(init.body));
+    const reply = replies.shift();
+    assert.ok(reply, "unexpected model call");
+    return reply instanceof Response ? reply : Response.json(reply);
+  });
+  return { logs, requests };
+}
+
+function choice(content, finish_reason = "stop", generated = 50, reasoning = 0) {
+  return {
+    choices: [{ finish_reason, message: { content, reasoning_content: "NEVER_LOG_REASONING" } }],
+    usage: { prompt_tokens: 100, completion_tokens: generated, total_tokens: generated + 100,
+      completion_tokens_details: { reasoning_tokens: reasoning } },
+  };
+}
+
+test("small JPEG with multiple subjects retries length once, counts both calls and logs only diagnostics", async t => {
+  const canvas = card("Synthetic test");
+  const ctx = canvas.getContext("2d");
+  ctx.fillRect(20, 100, 50, 90);
+  ctx.beginPath(); ctx.arc(230, 240, 40, 0, Math.PI * 2); ctx.fill();
+  const jpeg = canvas.toBuffer("image/jpeg", 90);
+  assert.ok(jpeg.length < 208 * 1024);
+  const parts = await visualSource(jpeg, "image/jpeg", "");
+  const { requests, logs } = mockDeepSeek(t, [
+    choice('{"kind":"photo","summary":"NEVER_LOG_PARTIAL', "length", 8192, 8180),
+    choice(JSON.stringify({ kind: "photo", summary: "Two shapes", fields: { amount: "12" } })),
+  ]);
+  const result = await analyzeParts(parts, "NEVER_LOG_QUESTION");
+  assert.deepEqual(result.result.fields, {});
+  assert.match(result.answer, /Two shapes/);
+  assert.deepEqual(requests.map(r => r.max_tokens), [8192, 16384]);
+  assert.ok(requests.every(r => r.thinking.type === "disabled" && r.response_format.type === "json_object"));
+  assert.deepEqual(requests[0].messages[1], requests[1].messages[1]);
+  assert.ok(!JSON.stringify(requests[1]).includes("NEVER_LOG_PARTIAL"));
+  assert.equal(result.usage.totalTokens, 8442);
+  assert.equal(logs[0][1].requestId, logs[1][1].requestId);
+  assert.deepEqual(logs.map(([, r]) => [r.finishReason, r.retryCount, r.reasoningTokens, r.category]),
+    [["length", 0, 8180, "output_limit"], ["stop", 1, 0, "ok"]]);
+  assert.doesNotMatch(JSON.stringify(logs), /NEVER_LOG|TEST_SECRET|base64|Two shapes|image_url/);
+});
+
+test("long receipt and complex layout stay capped, repeated incomplete JSON never becomes fields", async t => {
+  const parts = await visualSource(receipt.toBuffer("image/png"), "image/png", "");
+  const broken = choice('{"kind":"document","summary":"partial","fields":{"total":"12"', "length");
+  const { requests } = mockDeepSeek(t, [broken, broken, choice('{"summary":')]);
+  await assert.rejects(analyzeParts(parts, "Explain"), /output limit/);
+  assert.deepEqual(requests.map(r => r.max_tokens), [16384, 16384]);
+  assert.notEqual(requests[0].messages[0].content, requests[1].messages[0].content);
+  await assert.rejects(analyzeParts(parts, "Explain"), /incomplete or invalid/);
+  assert.equal(requests.length, 3);
+});
+
+test("document coverage survives a complete but limited letter result, no partial action is offered", async t => {
+  const parts = await visualSource(card("An example letter").toBuffer("image/jpeg", 90), "image/jpeg", "");
+  const complete = JSON.stringify({ kind: "document", summary: "A notice", fields: {
+    documentType: "Letter", issuer: "Example", payment: "Extraneous",
+  }, nextStep: "Respond" });
+  mockDeepSeek(t, [choice(complete, "length"), choice("{", "length")]);
+  const { result } = await analyzeParts(parts, "Explain");
+  assert.equal(result.fields.issuer, "Example");
+  assert.equal(result.fields.payment, undefined);
+  assert.equal(result.hasSuggestion, false);
+  assert.match(result.risks[0], /limit/);
+});
+
+test("visual follow-ups stay prose-only, one recovery preserves history and HTTP failures do not retry", async t => {
+  const parts = await visualSource(card("Example").toBuffer("image/png"), "image/png", "");
+  const { requests, logs } = mockDeepSeek(t, [choice("", "length"), choice("完整回答"), new Response("private", { status: 429 })]);
+  const ask = () => analyzeParts(parts, "追问", undefined, [{ role: "assistant", content: "previous" }], true);
+  assert.equal((await ask()).answer, "完整回答");
+  assert.deepEqual(requests.map(r => r.max_tokens), [4096, 8192]);
+  assert.ok(requests.every(r => !r.response_format && JSON.stringify(r.messages).includes("previous")));
+  await assert.rejects(ask(), { status: 429 });
+  assert.equal(requests.length, 3);
+  assert.equal(logs[2][1].category, "http_error");
+});
+
+test("Responses API uses bounded chat and planner budgets, only max_output_tokens triggers recovery", async t => {
+  const stop = { status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: "Done" }] }] };
+  const { requests } = mockDeepSeek(t, [{ status: "incomplete", incomplete_details: { reason: "max_output_tokens" } },
+    stop, stop, { status: "incomplete", incomplete_details: { reason: "content_filter" } }]);
+  const ask = planner => runPartnerFollowUpWithOpenAI({ partnerRole: "guide", userMessage: "Hello" }, "Hello", "",
+    [{ role: "user", content: "Hello" }], planner);
+  assert.equal((await ask(false)).answer, "Done");
+  assert.equal((await ask(true)).answer, "Done");
+  await assert.rejects(ask(false), /content filter/);
+  assert.deepEqual(requests.map(r => r.max_output_tokens), [2048, 4096, 4096, 2048]);
 });
