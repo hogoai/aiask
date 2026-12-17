@@ -1,3 +1,5 @@
+import { cloudCalendarQuery, isCalendarQuery, localParts } from "../../../../lib/calendar/query";
+import { listPersonalCalendarEvents } from "../../../../lib/calendar/server-service";
 import { NextResponse, type NextRequest } from "next/server";
 import { createClient } from "../../../../lib/supabase/server";
 import { isSupabaseConfigured } from "../../../../lib/supabase/config";
@@ -229,6 +231,23 @@ export async function POST(request: NextRequest) {
 
   const runRequest = parsedRequest.data;
   const followUp = runRequest.kind === "follow_up" ? runRequest : null;
+  const calendarZone = followUp?.plannerChat && followUp.input.context?.calendarTimeZone;
+  let calendarAnswer: string | null = null;
+  if (calendarZone && followUp) {
+    const now = new Date();
+    const today = localParts(now.toISOString(), calendarZone).date;
+    if (!isCalendarQuery(followUp.input.userMessage, today) || !isObject(body) || body.expectedUserId !== userId) {
+      return jsonError(400, "invalid_calendar_query", "Reload Calendar and try again.");
+    }
+    try {
+      const events = await listPersonalCalendarEvents(userId);
+      const result = cloudCalendarQuery(followUp.input.userMessage, events, calendarZone, now);
+      followUp.input.context = result.context;
+      calendarAnswer = result.answer;
+    } catch {
+      return jsonError(503, "calendar_unavailable", "Calendar could not be verified. Please try again.");
+    }
+  }
   const livePartnerId: PartnerRole | null = runRequest.kind === "structured" ? runRequest.input.partnerRole : null;
   const contextOptions = runRequest.input.workspaceContextOptions;
   const selectedIdeaId = runRequest.input.context?.ideaId && UUID_PATTERN.test(runRequest.input.context.ideaId)
@@ -433,7 +452,7 @@ export async function POST(request: NextRequest) {
   const startedAt = Date.now();
   try {
     if (followUp) {
-      const { data: storedMessages, error: historyError } = await supabase.from("ai_conversation_messages")
+      const { data: storedMessages, error: historyError } = calendarZone ? { data: [], error: null } : await supabase.from("ai_conversation_messages")
         .select("role,content,status,kind")
         .eq("conversation_id", conversationId)
         .eq("user_id", userId)
@@ -445,11 +464,14 @@ export async function POST(request: NextRequest) {
         .filter(message => message.kind !== "idea")
         .reverse()
         .map(message => ({ role: message.role as "user" | "assistant", content: message.content.slice(0, 1200) }));
-      const completion = await runPartnerFollowUpWithOpenAI(
+      const completion = calendarAnswer ? {
+        answer: calendarAnswer, model: "calendar", plannerChange: undefined, notesActions: undefined,
+        usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+      } : await runPartnerFollowUpWithOpenAI(
         followUp.input,
         followUp.originalIdea,
         followUp.perspectiveContext,
-        storedHistory,
+        calendarZone ? [{ role: "user", content: followUp.input.userMessage }] : storedHistory,
         followUp.plannerChat === true,
         followUp.notesChat === true,
       );
@@ -463,7 +485,7 @@ export async function POST(request: NextRequest) {
         role: requestRole,
         response: { summary: completion.answer.slice(0, 5000), content: completion.answer },
         answer: completion.answer,
-        ...(followUp.plannerChat && completion.plannerChange ? { plannerChange: completion.plannerChange } : {}),
+        ...(followUp.plannerChat && !calendarZone && completion.plannerChange ? { plannerChange: completion.plannerChange } : {}),
         ...(followUp.notesChat ? { suggestions: notesActions ?? [] } : {}),
         usage: completion.usage,
         model: completion.model,
@@ -482,7 +504,7 @@ export async function POST(request: NextRequest) {
         {
           model: completion.model,
           usage: completion.usage,
-          ...(followUp.plannerChat && completion.plannerChange ? { plannerChange: completion.plannerChange } : {}),
+          ...(followUp.plannerChat && !calendarZone && completion.plannerChange ? { plannerChange: completion.plannerChange } : {}),
           ...(followUp.notesChat ? { notesActions: notesActions ?? [] } : {}),
           ...(contextReceipt ? { workspaceContextReceipt: contextReceipt } : {}),
         },

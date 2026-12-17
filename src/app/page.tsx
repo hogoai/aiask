@@ -2280,7 +2280,9 @@ function HomeContent() {
             <div className="document-link-actions"><button className="button button-dark" type="submit">{editingCalendarEvent?.scopeKey === plannerScopeKey ? "Save event changes" : <><Plus size={14}/> {eventCreateLinkedTask ? "Add event & linked To-do" : "Add event"}</>}</button><button className="button button-outline-light" type="button" onClick={resetCalendarEventForm}>Cancel</button></div>
           </form>}
         </aside>
-        <section className="calendar-ai-planner" aria-labelledby="calendar-ai-planner-title"><div className="calendar-ai-planner-heading"><Sparkles size={16}/><div><div className="section-kicker">{ui("partner")}</div><h2 id="calendar-ai-planner-title">{ui("plan")}</h2></div></div><PlannerAIChat key={`calendar-ai-chat-${workflowOwnerId ?? "local"}`} scope="calendar" context={calendarAIContext} userId={workflowOwnerId} onConfirm={(change, conversationId) => confirmAIPlannerChange(change, conversationId)}/></section>
+        <section className="calendar-ai-planner" aria-labelledby="calendar-ai-planner-title"><div className="calendar-ai-planner-heading"><Sparkles size={16}/><div><div className="section-kicker">{ui("partner")}</div><h2 id="calendar-ai-planner-title">{ui("plan")}</h2></div></div><PlannerAIChat key={`calendar-ai-chat-${workflowOwnerId ?? "local"}`} scope="calendar" context={calendarAIContext}
+          calendarStatus={calendarCloud.mutating || workflowAccount.status === "loading" ? "loading" : unifiedData.collections.calendarEvents.status}
+          demoEvents={!cloudTaskMode ? actualCalendarEvents.filter(event => !event.ownerId) : undefined} userId={workflowOwnerId} onConfirm={(change, conversationId) => confirmAIPlannerChange(change, conversationId)}/></section>
       </div>
     </section> : view === "todos" ? <section className="planner-page wrap">
 

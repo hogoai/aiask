@@ -34,6 +34,7 @@ export type AIASKContext = {
   projectId?: string;
   goal?: string;
   currentDate?: string;
+  calendarTimeZone?: string;
   relevantNotes?: string[];
   relevantDecisions?: string[];
   relevantTasks?: string[];
@@ -317,6 +318,14 @@ function validateContext(value: unknown): ValidationResult<AIASKContext | undefi
     context.selectedDocumentId = value.selectedDocumentId;
   }
 
+  if (value.calendarTimeZone !== undefined) {
+    if (!isNonEmptyString(value.calendarTimeZone, 100)) return { success: false, error: "Invalid calendar time zone." };
+    try {
+      context.calendarTimeZone = new Intl.DateTimeFormat("en", { timeZone: value.calendarTimeZone }).resolvedOptions().timeZone;
+    } catch {
+      return { success: false, error: "Invalid calendar time zone." };
+    }
+  }
   if (value.currentDate !== undefined) {
     if (typeof value.currentDate !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value.currentDate)) {
       return { success: false, error: "context.currentDate must use the YYYY-MM-DD format." };

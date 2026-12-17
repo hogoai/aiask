@@ -6,7 +6,12 @@ import { Check, LoaderCircle, MessageCircle, Send, X } from "lucide-react";
 
 import { PARTNER_ROLE_ID, validateAIASKOutput, validatePlannerChange, type AIASKContext, type PlannerChange } from "../lib/ai/contracts";
 
+import { isCalendarQuery, queryCalendar } from "../lib/calendar/query";
+import type { PlannerEvent } from "../lib/workspace/browser-records";
+
 type Props = {
+  calendarStatus?: string;
+  demoEvents?: PlannerEvent[];
   scope: "calendar" | "todos";
   context: AIASKContext;
   userId: string | null;
@@ -124,7 +129,8 @@ function historicalChange(message: ChatMessage) {
   return message.metadata ? validatePlannerChange(message.metadata.plannerChange) : null;
 }
 
-export default function PlannerAIChat({ scope, context, userId, onConfirm }: Props) {
+export default function PlannerAIChat({ scope, context, userId, onConfirm, calendarStatus, demoEvents }: Props) {
+  const blocked = scope === "calendar" && calendarStatus !== "ready";
   const ui = useTranslations("simple");
   const [open, setOpen] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -183,8 +189,20 @@ export default function PlannerAIChat({ scope, context, userId, onConfirm }: Pro
   }, [shouldLoadHistory, historySettledKey, historyRequestKey, historyIdentity, conversationId]);
   async function runMessageRequest(userMessage: string, messageId: string, retryAction?: RetryAction) {
     let nextRetry: RetryAction | undefined;
-    const requestContext: AIASKContext = { ...context, currentDate: localDateKey(new Date()) };
+    const now = new Date();
+    const currentDate = localDateKey(now);
+    const lookup = scope === "calendar" && isCalendarQuery(userMessage, currentDate);
+    const calendarTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+    const requestContext: AIASKContext = lookup ? { currentDate, calendarTimeZone } : { ...context, currentDate };
     try {
+      if (demoEvents) {
+        const answer = lookup ? queryCalendar(userMessage, demoEvents, calendarTimeZone, now).answer : null;
+        setMessages(current => [
+          ...current.map(message => message.id === messageId ? { ...message, status: "completed" } : message),
+          { id: crypto.randomUUID(), role: "assistant", content: answer ?? "Sign in for AI analysis. In demo mode, try “What are my upcoming events?”" },
+        ]);
+        return;
+      }
       const response = await fetch("/api/ai/run", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -245,7 +263,7 @@ export default function PlannerAIChat({ scope, context, userId, onConfirm }: Pro
   async function sendMessage(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const userMessage = draft.trim();
-    if (!userMessage || requestInFlight.current || loading || pendingChange || !storageReady || !userId) return;
+    if (!userMessage || requestInFlight.current || loading || pendingChange || blocked || (!demoEvents && (!storageReady || !userId))) return;
     requestInFlight.current = true;
     setLoading(true);
     setError("");
@@ -308,7 +326,7 @@ export default function PlannerAIChat({ scope, context, userId, onConfirm }: Pro
 
   async function retryFailedRequest(message: ChatMessage) {
     const retry = message.retry;
-    if (!retry || retry.kind !== "request" || requestInFlight.current || loading || !userId) return;
+    if (!retry || retry.kind !== "request" || requestInFlight.current || loading || blocked || !userId) return;
     requestInFlight.current = true;
     setLoading(true);
     setError("");
@@ -352,7 +370,8 @@ export default function PlannerAIChat({ scope, context, userId, onConfirm }: Pro
       </header>
       <div className="planner-ai-messages" aria-live="polite">
         {loadingHistory && <p className="planner-ai-state" role="status"><LoaderCircle size={15} className="planner-ai-spin"/> Loading conversation history…</p>}
-        {!userId && <p className="planner-ai-state" role="status">Verify your sign-in before starting an AI Partner conversation.</p>}
+        {blocked && <p className="planner-ai-state" role="status">{calendarStatus === "loading" ? "Loading Calendar…" : "Calendar is unavailable. Reload the page before asking about your schedule."}</p>}
+        {!userId && !demoEvents && <p className="planner-ai-state" role="status">Verify your sign-in before starting an AI Partner conversation.</p>}
         {!loadingHistory && messages.length === 0 && <p className="planner-ai-empty">Ask about free time, overdue tasks, priorities, schedule conflicts, or a next step.</p>}
         {messages.map(message => <article className={`planner-ai-message ${message.role}`} key={message.id}>
           <div className="planner-ai-message-label">
@@ -363,10 +382,10 @@ export default function PlannerAIChat({ scope, context, userId, onConfirm }: Pro
           </div>
           <p>{message.content}</p>
           {historicalChange(message) && <small className="planner-ai-history-preview">Past suggestion (not applied): {describeChange(historicalChange(message)!, context)}</small>}
-          {message.retry?.kind === "request" && <button type="button" className="planner-ai-retry" onClick={() => void retryFailedRequest(message)} disabled={loading || savingMessageId !== null}>
+          {message.retry?.kind === "request" && <button type="button" className="planner-ai-retry" onClick={() => void retryFailedRequest(message)} disabled={blocked || loading || savingMessageId !== null}>
             {loading && message.status === "pending" ? "Retrying answer…" : "Retry answer"}
           </button>}
-          {message.retry?.kind === "save_reply" && <button type="button" className="planner-ai-retry" onClick={() => void retrySavingReply(message)} disabled={loading || savingMessageId !== null}>
+          {message.retry?.kind === "save_reply" && <button type="button" className="planner-ai-retry" onClick={() => void retrySavingReply(message)} disabled={blocked || loading || savingMessageId !== null}>
             {savingMessageId === message.id ? "Saving reply…" : "Retry saving reply"}
           </button>}
         </article>)}
@@ -382,7 +401,7 @@ export default function PlannerAIChat({ scope, context, userId, onConfirm }: Pro
       <form className="planner-ai-form" onSubmit={sendMessage}>
         <label className="sr-only" htmlFor={`planner-ai-input-${scope}`}>Ask AI Partner</label>
         <textarea id={`planner-ai-input-${scope}`} value={draft} onChange={event => setDraft(event.target.value)} placeholder="Ask about your schedule or tasks…" rows={2} disabled={loading || Boolean(pendingChange) || loadingHistory}/>
-        <button type="submit" className="button button-dark" disabled={!draft.trim() || loading || Boolean(pendingChange) || loadingHistory || !storageReady || !userId} aria-label="Send message"><Send size={15}/><span>Ask</span></button>
+        <button type="submit" className="button button-dark" disabled={!draft.trim() || loading || Boolean(pendingChange) || loadingHistory || blocked || (!demoEvents && (!storageReady || !userId))} aria-label="Send message"><Send size={15}/><span>Ask</span></button>
       </form>
     </div>}
   </section>;
