@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - 'dev/**'
+      - 'feature/conversational-home'
   pull_request:
     branches:
       - main

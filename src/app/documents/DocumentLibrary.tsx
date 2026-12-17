@@ -7,41 +7,23 @@ import { ArrowLeft, ArrowRight, CalendarDays, Camera, Check, Download, FileText,
 import { createClient } from "../../lib/supabase/client";
 import { isSupabaseConfigured } from "../../lib/supabase/config";
 import { hasValidSignature } from "../../lib/documents/signature";
+import { documentMimeType, safeFileName, savePrivateCapture } from "../../lib/documents/capture";
 import { listPrivateDocuments } from "../../lib/documents/client";
 import { extractDocumentText } from "../../lib/documents/extract";
 import OfficeDocumentPreview from "./OfficeDocumentPreview";
 import {
   DOCUMENT_BUCKET,
   DOCUMENT_CLASSIFICATIONS,
-  DOCUMENT_MIME_TYPES,
   MAX_DOCUMENT_BYTES,
   isLegacyWordDocument,
   isOfficeDocumentMimeType,
   supportsDocumentTextExtraction,
   type DocumentClassification,
-  type DocumentMimeType,
   type DocumentRecord,
 } from "../../lib/documents/types";
 import type { PartnerResponse } from "../../lib/ai/contracts";
 import "./documents.css";
 
-const allowedTypes = new Set<string>(DOCUMENT_MIME_TYPES);
-const officeMimeTypesByExtension: Record<string, DocumentMimeType> = {
-  doc: "application/msword",
-  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-  xls: "application/vnd.ms-excel",
-  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-};
-const fileExtensionsByMimeType: Record<DocumentMimeType, string> = {
-  "application/pdf": "pdf",
-  "image/jpeg": "jpg",
-  "image/png": "png",
-  "image/webp": "webp",
-  "application/msword": "doc",
-  "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
-  "application/vnd.ms-excel": "xls",
-  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
-};
 const subscribeToClientMount = () => () => {};
 const getClientMountSnapshot = () => true;
 const getServerMountSnapshot = () => false;
@@ -49,25 +31,6 @@ const getServerMountSnapshot = () => false;
 function readableSize(bytes: number | null) {
   if (!bytes) return "Text note";
   return bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function fileExtension(type: DocumentMimeType) {
-  return fileExtensionsByMimeType[type];
-}
-
-function documentMimeType(file: File): DocumentMimeType | null {
-  const extension = file.name.toLowerCase().split(".").pop() ?? "";
-  const officeMimeType = officeMimeTypesByExtension[extension];
-  if (officeMimeType) {
-    const zipOfficeFile = extension === "docx" || extension === "xlsx";
-    const acceptedBrowserTypes = ["", officeMimeType, "application/octet-stream", ...(zipOfficeFile ? ["application/zip"] : [])];
-    return acceptedBrowserTypes.includes(file.type) ? officeMimeType : null;
-  }
-  return allowedTypes.has(file.type) ? file.type as DocumentMimeType : null;
-}
-
-function safeFileName(name: string) {
-  return name.split(/[\\/]/).pop()?.replace(/[\u0000-\u001f]/g, "").trim().slice(0, 240) || "document";
 }
 
 function errorMessage(error: unknown, fallback: string) {
@@ -292,53 +255,10 @@ export default function DocumentLibrary({
       setError("Choose a PDF, JPEG, PNG, WebP, Excel (.xls or .xlsx), or Word (.doc or .docx) file up to 10 MB.");
       return;
     }
-    if (file && mimeType) {
-      try {
-        if (!(await hasValidSignature(file, mimeType))) {
-          setError("The selected file does not match its file type. Choose a valid PDF, image, Excel, or Word file.");
-          return;
-        }
-      } catch {
-        setError("The selected file could not be read. Choose it again and try once more.");
-        return;
-      }
-    }
-
     setSaving(true);
     setBusyMessage(file ? "Saving to your private library…" : "Saving your note…");
-    const client = createClient();
-    const id = crypto.randomUUID();
-    const originalName = file ? safeFileName(file.name) : null;
-    const displayTitle = (title.trim() || (originalName ? originalName.replace(/\.[^.]+$/, "") : noteText.trim().split(/\r?\n/).find(line => line.trim())) || "Untitled Note")
-      .replace(/[\u0000-\u001f]/g, " ").trim().slice(0, 180);
-    const storagePath = file && mimeType ? `${userId}/${id}.${fileExtension(mimeType)}` : null;
-    let uploaded = false;
     try {
-      if (file && mimeType && storagePath) {
-        const { error: uploadError } = await client.storage.from(DOCUMENT_BUCKET).upload(storagePath, file, {
-          contentType: mimeType,
-          cacheControl: "3600",
-          upsert: false,
-        });
-        if (uploadError) throw uploadError;
-        uploaded = true;
-      }
-      const record = {
-        id,
-        user_id: userId,
-        title: displayTitle,
-        classification,
-        note_text: noteText.trim() || null,
-        file_name: originalName,
-        mime_type: mimeType,
-        byte_size: file?.size ?? null,
-        storage_path: storagePath,
-      };
-      const { data, error: insertError } = await client.from("documents")
-        .insert(record)
-        .select("id,user_id,title,classification,note_text,file_name,mime_type,byte_size,storage_path,created_at")
-        .single();
-      if (insertError) throw insertError;
+      const data = await savePrivateCapture(userId, file, classification, title, noteText);
       setDocuments(previous => [data as DocumentRecord, ...previous]);
       setTitle("");
       setNoteText("");
@@ -349,7 +269,6 @@ export default function DocumentLibrary({
       setCaptureOpen(false);
       setNotice("Saved to your private Letters & Documents library.");
     } catch (saveError) {
-      if (uploaded && storagePath) await client.storage.from(DOCUMENT_BUCKET).remove([storagePath]).catch(() => undefined);
       setError(errorMessage(saveError, "This capture could not be saved."));
     } finally {
       setSaving(false);

@@ -8,6 +8,7 @@ require.extensions[".ts"] = (module, path) => module._compile(ts.transpileModule
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
 }).outputText, path);
 const { AI_CONTEXT_CHARACTER_LIMIT, buildAIWorkspaceContext } = require("../src/lib/ai/context-engine.ts");
+const { readAIContextReceipt, describeAIContextReceipt } = require("../src/lib/ai/context-receipt.ts");
 if (previousLoader) require.extensions[".ts"] = previousLoader;
 else delete require.extensions[".ts"];
 
@@ -113,4 +114,16 @@ test("AI Team exposes explicit off-by-default context consent and sends an accou
   assert.match(source, /expectedUserId: partnerOwnerId/);
   assert.match(source, /Checked categories are summarized from your signed-in Personal Workspace/);
   assert.match(source, /Full documents and full conversation transcripts are excluded/);
+});
+
+test("conversation receipt shows the authorized count without echoing private text", () => {
+  const sources = emptySources();
+  sources.tasks = { status: "ready", records: [record("tasks", "Private task")] };
+  const { receipt } = buildAIWorkspaceContext({
+    role: "planner", userRequest: "Plan", sources,
+    options: { tasks: true, calendar: false, notes: false, proactive: false },
+  });
+  const parsed = readAIContextReceipt(receipt);
+  assert.deepEqual(describeAIContextReceipt(parsed), ["To-do: 1"]);
+  assert.equal(readAIContextReceipt({ ...receipt, sources: {} }), null);
 });
