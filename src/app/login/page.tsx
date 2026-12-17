@@ -15,7 +15,7 @@ export default async function LoginPage({ searchParams }: Props) {
   const error = Array.isArray(params.error) ? params.error[0] : params.error;
   return <main className="auth-shell">
     <header className="auth-top"><Link href="/" className="auth-brand">✳ aiask<span>.</span></Link><Link href="/">Back to home</Link></header>
-    <section className="auth-card"><div className="auth-kicker">YOUR PERSONAL AI TEAM</div><h1>Make room for<br/><em>what matters.</em></h1><p>Sign in or create an account to continue to your private workspace.</p>
+    <section className="auth-card"><div className="auth-kicker">YOUR PERSONAL AI PARTNER</div><h1>Make room for<br/><em>what matters.</em></h1><p>Sign in or create an account to continue to your private workspace.</p>
       <LoginForm configured={isSupabaseConfigured()} nextPath={safeNext(params.next)} errorCode={error} />
       <small className="auth-privacy">Existing browser demo data is not uploaded or migrated when you sign in.</small>
     </section>

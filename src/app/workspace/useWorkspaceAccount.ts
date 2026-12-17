@@ -42,7 +42,8 @@ export function useWorkspaceAccount() {
         data.subscription.unsubscribe();
       };
     } catch {
-      setScope({ status: "unavailable" });
+      const failure = window.setTimeout(() => setScope({ status: "unavailable" }), 0);
+      return () => window.clearTimeout(failure);
     }
   }, []);
   return scope;

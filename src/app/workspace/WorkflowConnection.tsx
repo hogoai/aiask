@@ -124,7 +124,7 @@ function OwnedWorkflowConnect({ ownerId, type, id, workspaceData }: SourceLink &
         const response = await fetch(`/api/ai/conversations/${encodeURIComponent(id)}`);
         const payload: unknown = await response.json();
         const conversation = parseConversation(payload, id);
-        if (!response.ok || !conversation) throw new Error("This AI Team conversation could not be connected.");
+        if (!response.ok || !conversation) throw new Error("This AI Partner conversation could not be connected.");
         const { data: verified, error: verifyError } = await createClient().auth.getUser();
         if (!alive.current || verifyError || verified.user?.id !== ownerId) throw new Error("Account changed. Reopen this page.");
         const result = await controller.connectConversation(before.token, conversation);
@@ -142,7 +142,7 @@ function OwnedWorkflowConnect({ ownerId, type, id, workspaceData }: SourceLink &
 
   return <span className="workflow-connect">
     {type === "calendar" && <label><input type="checkbox" checked={ownershipConfirmed} disabled={busy} onChange={event => setOwnershipConfirmed(event.target.checked)} /> This Calendar event belongs to me.</label>}
-    <button type="button" disabled={busy || (type === "calendar" && !ownershipConfirmed)} onClick={() => void connect()}>{busy ? "Connecting…" : `Link ${type === "conversation" ? "AI Team" : type} follow-up`}</button>
+    <button type="button" disabled={busy || (type === "calendar" && !ownershipConfirmed)} onClick={() => void connect()}>{busy ? "Connecting…" : `Link ${type === "conversation" ? "AI Partner" : type} follow-up`}</button>
     {message && !sharedError && <small role="status">{message}{message.startsWith("Connected") && <> <Link href="/workspace">Open Workspace</Link></>}</small>}
   </span>;
 }

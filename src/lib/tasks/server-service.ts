@@ -100,7 +100,8 @@ export async function listPersonalTasks(expectedUserId?: string): Promise<TaskCl
     .order("due_date", { ascending: true, nullsFirst: false })
     .order("created_at", { ascending: false });
   if (error) throw databaseFailure("list", error);
-  const rows = Array.isArray(data) ? data : [];
+  if (!Array.isArray(data)) throw new TaskServiceError("task_backend_unavailable", 503, "Invalid task response.");
+  const rows = data;
   return rows.map(row => {
     const mapped = mapTaskFromDatabase(row);
     if (!mapped.ok) throw new TaskServiceError("task_backend_unavailable", 503, "A task record did not match the supported contract.");

@@ -139,9 +139,11 @@ export async function listPersonalCalendarEvents(expectedUserId?: string) {
       .eq("workspace_id", context.workspace.id)
       .order("source_local_date", { ascending: true, nullsFirst: false })
       .order("starts_at", { ascending: true, nullsFirst: false })
+      .order("id", { ascending: true })
       .range(offset, offset + PAGE_SIZE - 1);
     if (error) throw databaseFailure("list", error);
-    const rows = Array.isArray(data) ? data as unknown as CalendarEventRow[] : [];
+    if (!Array.isArray(data)) throw new CalendarServiceError("calendar_backend_unavailable", 503, "Invalid Calendar response.");
+    const rows = data as unknown as CalendarEventRow[];
     allRows.push(...rows);
     if (rows.length < PAGE_SIZE) return allRows.map(mapRow);
   }

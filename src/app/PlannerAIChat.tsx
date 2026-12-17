@@ -1,11 +1,21 @@
 "use client";
 
+import { useTranslations } from "next-intl";
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Check, LoaderCircle, MessageCircle, Send, X } from "lucide-react";
-import { defaultLocale } from "../i18n/config";
+
 import { PARTNER_ROLE_ID, validateAIASKOutput, validatePlannerChange, type AIASKContext, type PlannerChange } from "../lib/ai/contracts";
 
+import { browserReminderPreferences } from "../lib/ai/capabilities";
+import MarkdownContent from "./partners/MarkdownContent";
+import { followUpScope, lookupKind } from "../lib/planner/lookup";
+import { queryCalendar } from "../lib/calendar/query";
+import type { PlannerEvent } from "../lib/workspace/browser-records";
+
 type Props = {
+  calendarStatus?: string;
+  taskStatus?: string;
+  demoEvents?: PlannerEvent[];
   scope: "calendar" | "todos";
   context: AIASKContext;
   userId: string | null;
@@ -20,6 +30,7 @@ type ChatMessage = {
   content: string;
   status?: string;
   metadata?: Record<string, unknown>;
+  historical?: boolean;
   retry?: RetryAction;
 };
 type HistoryRequest = { identity: string; promise: Promise<ChatMessage[]> };
@@ -70,6 +81,7 @@ function readHistory(value: unknown, conversationId: string): ChatMessage[] | nu
       role: item.role,
       content: item.content,
       status,
+      historical: true,
       metadata: isRecord(item.metadata) ? item.metadata : undefined,
       retry: item.role === "user" && (status === "failed" || status === "save_failed") && typeof item.id === "string"
         ? { kind: "request", conversationId, userMessageId: item.id }
@@ -120,10 +132,15 @@ function describeChange(change: PlannerChange, context: AIASKContext) {
 }
 
 function historicalChange(message: ChatMessage) {
-  return message.metadata ? validatePlannerChange(message.metadata.plannerChange) : null;
+  if (!message.historical || message.role !== "assistant") return null;
+  const change = validatePlannerChange(message.metadata?.plannerChange);
+  return change?.action === "none" ? null : change;
 }
 
-export default function PlannerAIChat({ scope, context, userId, onConfirm }: Props) {
+export default function PlannerAIChat({ scope, context, userId, onConfirm, calendarStatus, taskStatus, demoEvents }: Props) {
+  const status = scope === "calendar" ? calendarStatus : taskStatus;
+  const blocked = status !== "ready";
+  const ui = useTranslations("simple");
   const [open, setOpen] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [draft, setDraft] = useState("");
@@ -159,11 +176,11 @@ export default function PlannerAIChat({ scope, context, userId, onConfirm }: Pro
           const payload: unknown = await response.json();
           if (!response.ok) {
             const message = isRecord(payload) && isRecord(payload.error) && typeof payload.error.message === "string"
-              ? payload.error.message : "The AI Planner conversation could not be loaded.";
+              ? payload.error.message : "The AI Partner conversation could not be loaded.";
             throw new Error(message);
           }
           const history = readHistory(payload, conversationId);
-          if (!history) throw new Error("The AI Planner returned an invalid conversation history.");
+          if (!history) throw new Error("The AI Partner returned an invalid conversation history.");
           return history;
         });
       request = { identity: historyIdentity, promise };
@@ -171,7 +188,7 @@ export default function PlannerAIChat({ scope, context, userId, onConfirm }: Pro
     }
     void request.promise
       .then(history => { if (active) setMessages(history); })
-      .catch(cause => { if (active) setError(cause instanceof Error ? cause.message : "The AI Planner conversation could not be loaded."); })
+      .catch(cause => { if (active) setError(cause instanceof Error ? cause.message : "The AI Partner conversation could not be loaded."); })
       .finally(() => {
         if (!active) return;
         if (historyRequest.current === request) historyRequest.current = null;
@@ -180,9 +197,30 @@ export default function PlannerAIChat({ scope, context, userId, onConfirm }: Pro
     return () => { active = false; };
   }, [shouldLoadHistory, historySettledKey, historyRequestKey, historyIdentity, conversationId]);
   async function runMessageRequest(userMessage: string, messageId: string, retryAction?: RetryAction) {
-    let nextRetry: RetryAction | undefined;
-    const requestContext: AIASKContext = { ...context, currentDate: localDateKey(new Date()) };
+    let nextRetry: RetryAction | undefined = retryAction;
+    const now = new Date();
+    const currentDate = localDateKey(now);
+    const index = messages.findIndex(message => message.id === messageId);
+    const prior = index < 0 ? messages : messages.slice(0, index);
+    const previous = prior.filter(message => message.role === "user").at(-1)?.content;
+    const source = followUpScope(userMessage, previous, scope);
+    const lookup = lookupKind(userMessage, currentDate, source);
+    const calendarTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+    const requestContext: AIASKContext = lookup ? {
+      currentDate, calendarTimeZone,
+      userPreferences: { scope: source, ...browserReminderPreferences(userMessage) },
+    } : { ...context, currentDate };
     try {
+      if (demoEvents) {
+        const answer = lookup === "calendar" ? queryCalendar(userMessage, demoEvents, calendarTimeZone, now).answer
+          : lookup === "reminder" ? "To set an in-app reminder, open To-do, edit an open task, choose a future Reminder time and save. Keep the planner open. AIASK cannot send push reminders when the page is closed. No reminder was set."
+          : null;
+        setMessages(current => [
+          ...current.map(message => message.id === messageId ? { ...message, status: "completed" } : message),
+          { id: crypto.randomUUID(), role: "assistant", content: answer ?? "Sign in for AI analysis. In demo mode, try “What are my upcoming events?”" },
+        ]);
+        return;
+      }
       const response = await fetch("/api/ai/run", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -193,11 +231,10 @@ export default function PlannerAIChat({ scope, context, userId, onConfirm }: Pro
           conversationId: retryAction?.kind === "request" ? retryAction.conversationId : conversationId || undefined,
           retryMessageId: retryAction?.kind === "request" ? retryAction.userMessageId : undefined,
           userMessage,
-          originalIdea: `AI Planner conversation for ${scope === "calendar" ? "Calendar" : "To-do"}`,
+          originalIdea: `AI Partner conversation for ${scope === "calendar" ? "Calendar" : "To-do"}`,
           perspectiveContext: "The user is asking for planning help grounded in their current Calendar or To-do page.",
           history: [{ role: "user", content: userMessage }],
           context: requestContext,
-          locale: defaultLocale,
           expectedUserId: userId ?? undefined,
         }),
       });
@@ -210,13 +247,13 @@ export default function PlannerAIChat({ scope, context, userId, onConfirm }: Pro
           }
         }
         const message = isRecord(payload) && isRecord(payload.error) && typeof payload.error.message === "string"
-          ? payload.error.message : "The AI Planner could not respond. Please try again.";
+          ? payload.error.message : "The AI Partner could not respond. Please try again.";
         throw new Error(message);
       }
 
       const output = validateAIASKOutput(payload);
       if (!output || output.partnerRole !== PARTNER_ROLE_ID.planner || !output.answer || !output.conversationId) {
-        throw new Error("The AI Planner returned an incomplete response. Please try again.");
+        throw new Error("The AI Partner returned an incomplete response. Please try again.");
       }
       saveConversationId(output.conversationId);
       const replyRetry: RetryAction | undefined = output.saved === false && output.userMessageId
@@ -237,14 +274,14 @@ export default function PlannerAIChat({ scope, context, userId, onConfirm }: Pro
       if (output.saved === false) setError("The reply is shown, but it could not be saved to conversation history.");
     } catch (cause) {
       setMessages(current => current.map(message => message.id === messageId ? { ...message, status: "failed", retry: nextRetry } : message));
-      setError(cause instanceof Error ? cause.message : "The AI Planner could not respond. Please try again.");
+      setError(cause instanceof Error ? cause.message : "The AI Partner could not respond. Please try again.");
     }
   }
 
   async function sendMessage(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const userMessage = draft.trim();
-    if (!userMessage || requestInFlight.current || loading || pendingChange || !storageReady || !userId) return;
+    if (!userMessage || requestInFlight.current || loading || pendingChange || blocked || (!demoEvents && (!storageReady || !userId))) return;
     requestInFlight.current = true;
     setLoading(true);
     setError("");
@@ -297,7 +334,7 @@ export default function PlannerAIChat({ scope, context, userId, onConfirm }: Pro
         throw new Error(messageText);
       }
       setMessages(current => current.map(item => item.id === message.id ? { ...item, status: "completed", retry: undefined } : item));
-      setNotice("The reply was saved to your AI Planner history.");
+      setNotice("The reply was saved to your AI Partner history.");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "The AI reply could not be saved.");
     } finally {
@@ -307,7 +344,7 @@ export default function PlannerAIChat({ scope, context, userId, onConfirm }: Pro
 
   async function retryFailedRequest(message: ChatMessage) {
     const retry = message.retry;
-    if (!retry || retry.kind !== "request" || requestInFlight.current || loading || !userId) return;
+    if (!retry || retry.kind !== "request" || requestInFlight.current || loading || pendingChange || blocked || !userId) return;
     requestInFlight.current = true;
     setLoading(true);
     setError("");
@@ -340,36 +377,37 @@ export default function PlannerAIChat({ scope, context, userId, onConfirm }: Pro
     }
   }
 
-  return <section className="planner-ai" aria-label="AI Planner">
+  return <section className="planner-ai" aria-label="AI Partner">
     <button className="planner-ai-trigger" type="button" aria-expanded={open} onClick={() => { const nextOpen = !open; setOpen(nextOpen); if (nextOpen) setHistoryCycle(cycle => cycle + 1); setError(""); }}>
-      <MessageCircle size={16}/>{open ? "Close AI Planner" : "Ask AI Planner"}
+      <MessageCircle size={16}/>{open ? ui("close") : ui("ask")}
     </button>
     {open && <div className="planner-ai-panel">
       <header className="planner-ai-heading">
-        <div><span className="section-kicker">AI PLANNER</span><h2>Plan with your current {scope === "calendar" ? "calendar" : "tasks"}</h2><p>Questions use only relevant records from this page. Suggested changes need your confirmation.</p></div>
-        <button type="button" className="planner-ai-close" aria-label="Close AI Planner" onClick={() => setOpen(false)}><X size={17}/></button>
+        <div><span className="section-kicker">{ui("partner")}</span><h2>Plan with your current {scope === "calendar" ? "calendar" : "tasks"}</h2><p>Questions use only relevant records from this page. Suggested changes need your confirmation.</p></div>
+        <button type="button" className="planner-ai-close" aria-label="Close AI Partner" onClick={() => setOpen(false)}><X size={17}/></button>
       </header>
       <div className="planner-ai-messages" aria-live="polite">
         {loadingHistory && <p className="planner-ai-state" role="status"><LoaderCircle size={15} className="planner-ai-spin"/> Loading conversation history…</p>}
-        {!userId && <p className="planner-ai-state" role="status">Verify your sign-in before starting an AI Planner conversation.</p>}
+        {blocked && <p className="planner-ai-state" role="status">{status === "loading" ? "Loading planner records…" : "Planner records are unavailable. Reload the page before asking about your schedule."}</p>}
+        {!userId && !demoEvents && <p className="planner-ai-state" role="status">Verify your sign-in before starting an AI Partner conversation.</p>}
         {!loadingHistory && messages.length === 0 && <p className="planner-ai-empty">Ask about free time, overdue tasks, priorities, schedule conflicts, or a next step.</p>}
         {messages.map(message => <article className={`planner-ai-message ${message.role}`} key={message.id}>
           <div className="planner-ai-message-label">
-            {message.role === "user" ? "You" : "AI Planner"}
+            {message.role === "user" ? "You" : ui("partner")}
             {message.role === "user" && message.status === "failed" && " · response failed"}
             {message.role === "user" && message.status === "save_failed" && " · answer not saved"}
             {message.role === "assistant" && message.status === "save_failed" && " · history not saved"}
           </div>
-          <p>{message.content}</p>
-          {historicalChange(message) && <small className="planner-ai-history-preview">Past suggestion (not applied): {describeChange(historicalChange(message)!, context)}</small>}
-          {message.retry?.kind === "request" && <button type="button" className="planner-ai-retry" onClick={() => void retryFailedRequest(message)} disabled={loading || savingMessageId !== null}>
+          {message.role === "assistant" ? <MarkdownContent content={message.content}/> : <p>{message.content}</p>}
+          {historicalChange(message) && <small className="planner-ai-history-preview">Past suggestion: {describeChange(historicalChange(message)!, context)}</small>}
+          {message.retry?.kind === "request" && <button type="button" className="planner-ai-retry" onClick={() => void retryFailedRequest(message)} disabled={Boolean(pendingChange) || blocked || loading || savingMessageId !== null}>
             {loading && message.status === "pending" ? "Retrying answer…" : "Retry answer"}
           </button>}
-          {message.retry?.kind === "save_reply" && <button type="button" className="planner-ai-retry" onClick={() => void retrySavingReply(message)} disabled={loading || savingMessageId !== null}>
+          {message.retry?.kind === "save_reply" && <button type="button" className="planner-ai-retry" onClick={() => void retrySavingReply(message)} disabled={blocked || loading || savingMessageId !== null}>
             {savingMessageId === message.id ? "Saving reply…" : "Retry saving reply"}
           </button>}
         </article>)}
-        {loading && <p className="planner-ai-state" role="status"><LoaderCircle size={15} className="planner-ai-spin"/> AI Planner is thinking…</p>}
+        {loading && <p className="planner-ai-state" role="status"><LoaderCircle size={15} className="planner-ai-spin"/> AI Partner is thinking…</p>}
       </div>
       {pendingChange && <div className="planner-ai-preview" role="group" aria-label="Proposed change preview">
         <b>Review before saving</b><p>{preview}</p>
@@ -379,9 +417,9 @@ export default function PlannerAIChat({ scope, context, userId, onConfirm }: Pro
       {!storageReady && <p className="planner-ai-error" role="alert">This browser could not access session storage. Conversation history may not be resumed after navigation.</p>}
       {error && <p className="planner-ai-error" role="alert">{error}</p>}
       <form className="planner-ai-form" onSubmit={sendMessage}>
-        <label className="sr-only" htmlFor={`planner-ai-input-${scope}`}>Ask AI Planner</label>
+        <label className="sr-only" htmlFor={`planner-ai-input-${scope}`}>Ask AI Partner</label>
         <textarea id={`planner-ai-input-${scope}`} value={draft} onChange={event => setDraft(event.target.value)} placeholder="Ask about your schedule or tasks…" rows={2} disabled={loading || Boolean(pendingChange) || loadingHistory}/>
-        <button type="submit" className="button button-dark" disabled={!draft.trim() || loading || Boolean(pendingChange) || loadingHistory || !storageReady || !userId} aria-label="Send message"><Send size={15}/><span>Ask</span></button>
+        <button type="submit" className="button button-dark" disabled={!draft.trim() || loading || Boolean(pendingChange) || loadingHistory || blocked || (!demoEvents && (!storageReady || !userId))} aria-label="Send message"><Send size={15}/><span>Ask</span></button>
       </form>
     </div>}
   </section>;

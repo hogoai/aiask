@@ -31,9 +31,13 @@ export type AIASKWorkspaceContextOptions = {
 export type AIASKContext = {
   ideaId?: string;
   selectedDocumentId?: string;
+  readOriginal?: true;
+  includeNotePhoto?: true;
+  officeText?: string;
   projectId?: string;
   goal?: string;
   currentDate?: string;
+  calendarTimeZone?: string;
   relevantNotes?: string[];
   relevantDecisions?: string[];
   relevantTasks?: string[];
@@ -41,6 +45,8 @@ export type AIASKContext = {
   userPreferences?: Record<string, unknown>;
   /** Server-created only. Client payloads containing this field are rejected. */
   workspaceSnapshot?: AIWorkspaceContextSnapshot;
+  verifiedProactiveEnabled?: boolean;
+  verifiedPlannerSources?: ("calendar" | "tasks")[];
 };
 
 export type AIASKInput = {
@@ -296,7 +302,7 @@ function validateStringList(value: unknown, field: string, maximumItems = 50): V
 function validateContext(value: unknown): ValidationResult<AIASKContext | undefined> {
   if (value === undefined) return { success: true, data: undefined };
   if (!isRecord(value)) return { success: false, error: "context must be an object when provided." };
-  if (value.workspaceSnapshot !== undefined) {
+  if (value.workspaceSnapshot !== undefined || value.verifiedProactiveEnabled !== undefined || value.verifiedPlannerSources !== undefined) {
     return { success: false, error: "Workspace snapshots are created by the server and cannot be supplied by the client." };
   }
 
@@ -316,7 +322,29 @@ function validateContext(value: unknown): ValidationResult<AIASKContext | undefi
     }
     context.selectedDocumentId = value.selectedDocumentId;
   }
+  if (value.includeNotePhoto !== undefined) {
+    if (value.includeNotePhoto !== true || !context.ideaId || !UUID_PATTERN.test(context.ideaId) || context.selectedDocumentId)
+      return { success: false, error: "Select one photo note." };
+    context.includeNotePhoto = true;
+  }
+  if (value.readOriginal !== undefined || value.officeText !== undefined) {
+    if (value.readOriginal !== true || !context.selectedDocumentId || value.ideaId !== undefined)
+      return { success: false, error: "Select one private file to analyze." };
+    context.readOriginal = true;
+    if (value.officeText !== undefined) {
+      if (!isNonEmptyString(value.officeText, 24000)) return { success: false, error: "Invalid Office excerpt." };
+      context.officeText = value.officeText;
+    }
+  }
 
+  if (value.calendarTimeZone !== undefined) {
+    if (!isNonEmptyString(value.calendarTimeZone, 100)) return { success: false, error: "Invalid calendar time zone." };
+    try {
+      context.calendarTimeZone = new Intl.DateTimeFormat("en", { timeZone: value.calendarTimeZone }).resolvedOptions().timeZone;
+    } catch {
+      return { success: false, error: "Invalid calendar time zone." };
+    }
+  }
   if (value.currentDate !== undefined) {
     if (typeof value.currentDate !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value.currentDate)) {
       return { success: false, error: "context.currentDate must use the YYYY-MM-DD format." };
@@ -444,7 +472,7 @@ export function parseAIASKRunRequest(value: unknown): ValidationResult<AIASKRunR
     return { success: false, error: "notesChat must be true when provided." };
   }
   if (value.notesChat === true && (!isFollowUp || value.plannerChat === true)) {
-    return { success: false, error: "Notes chat must use the existing AI Team follow-up conversation mode." };
+    return { success: false, error: "Notes chat must use the existing AI Partner follow-up conversation mode." };
   }
   if (value.plannerChat === true && !isFollowUp) {
     return { success: false, error: "Planner chat must use the existing follow-up conversation mode." };
@@ -453,7 +481,7 @@ export function parseAIASKRunRequest(value: unknown): ValidationResult<AIASKRunR
     return { success: false, error: "workspaceNotesScope must be true when provided." };
   }
   if (value.workspaceNotesScope === true && (!isFollowUp || value.plannerChat === true || value.notesChat !== true)) {
-    return { success: false, error: "Authorized Workspace Notes require a standard AI Team follow-up conversation." };
+    return { success: false, error: "Authorized Workspace Notes require a standard AI Partner follow-up conversation." };
   }
   if (value.notesContextKey !== undefined && (!isFollowUp || value.plannerChat === true
     || value.workspaceNotesScope === true || value.notesChat !== true || !isNonEmptyString(value.notesContextKey, 120))) {
@@ -488,6 +516,10 @@ export function parseAIASKRunRequest(value: unknown): ValidationResult<AIASKRunR
     locale: value.locale,
   });
   if (!parsedInput.success) return parsedInput;
+  if (parsedInput.data.context?.includeNotePhoto && (value.notesChat !== true ||
+    value.notesContextKey !== "selected-note-" + parsedInput.data.context.ideaId || value.workspaceNotesScope === true)) {
+    return { success: false, error: "Photos require explicit Selected Note scope." };
+  }
 
   let retryMessageId: string | undefined;
   if (value.retryMessageId !== undefined) {
@@ -512,7 +544,7 @@ export function parseAIASKRunRequest(value: unknown): ValidationResult<AIASKRunR
     return { success: false, error: "perspectiveContext must be a string of at most 8,000 characters." };
   }
   if (value.plannerChat === true && parsedInput.data.partnerRole !== PARTNER_ROLE_ID.planner) {
-    return { success: false, error: "Planner chat requires the AI Planner role." };
+    return { success: false, error: "Reopen this chat from Calendar or To-do." };
   }
   if (value.workspaceNotesScope === true && parsedInput.data.context?.ideaId) {
     return { success: false, error: "Authorized Workspace Notes cannot include a Selected Note reference." };
@@ -568,6 +600,7 @@ function validateProposedAction(value: unknown): value is AIASKProposedAction {
 
 export function validatePlannerChange(value: unknown): PlannerChange | null {
   if (!isRecord(value)
+    || typeof value.action !== "string"
     || !["none", "create_task", "update_task", "delete_task", "create_calendar_event", "update_calendar_event", "delete_calendar_event"].includes(String(value.action))) return null;
   const nullableText = (item: unknown, maximumLength: number) => item === null || isNonEmptyString(item, maximumLength);
   const nullableDate = (item: unknown) => item === null || (
@@ -578,7 +611,7 @@ export function validatePlannerChange(value: unknown): PlannerChange | null {
   const nullableTime = (item: unknown) => item === null || (typeof item === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(item));
   if (!nullableText(value.targetId, 200)
     || !Array.isArray(value.fields)
-    || value.fields.some(field => !["title", "dueDate", "scheduledDate", "scheduledTime", "status", "priority", "ideaId"].includes(String(field)))
+    || value.fields.some(field => typeof field !== "string" || !["title", "dueDate", "scheduledDate", "scheduledTime", "status", "priority", "ideaId"].includes(String(field)))
     || new Set(value.fields).size !== value.fields.length
     || !nullableText(value.title, 300)
     || !nullableDate(value.dueDate)

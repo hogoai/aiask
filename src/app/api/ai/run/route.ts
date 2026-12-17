@@ -1,3 +1,12 @@
+import { discussNotePhoto } from "../../../../lib/workspace/note-vision";
+import { analyzeDocument } from "../../../../lib/documents/vision";
+import { DocumentError } from "../../../../lib/documents/visual-source";
+
+export const maxDuration = 90;
+import { lookupKind, plannerSnapshot } from "../../../../lib/planner/lookup";
+import { listPersonalTasks } from "../../../../lib/tasks/server-service";
+import { cloudCalendarQuery, localCalendarRecords, localParts } from "../../../../lib/calendar/query";
+import { listPersonalCalendarEvents } from "../../../../lib/calendar/server-service";
 import { NextResponse, type NextRequest } from "next/server";
 import { createClient } from "../../../../lib/supabase/server";
 import { isSupabaseConfigured } from "../../../../lib/supabase/config";
@@ -11,7 +20,6 @@ import { WorkspaceResolutionError } from "../../../../lib/workspace/server";
 import { AIWorkspaceContextError, buildAuthenticatedAIWorkspaceContext } from "../../../../lib/ai/workspace-context";
 import { formatPartnerResponse, titleFromIdea } from "../../../../lib/ai/conversations";
 import {
-  PARTNER_ROLE_ID,
   parseAIASKRunRequest,
   partnerRoleFromStoredId,
   partnerRoleToStoredId,
@@ -160,7 +168,7 @@ export async function POST(request: NextRequest) {
   try {
     const supabase = await createClient();
     const { data, error } = await supabase.auth.getUser();
-    if (error || !data.user) return jsonError(401, "sign_in_required", "Sign in to use the AI Team.");
+    if (error || !data.user) return jsonError(401, "sign_in_required", "Sign in to use the AI Partner.");
     userId = data.user.id;
     userEmail = data.user.email;
   } catch {
@@ -230,12 +238,27 @@ export async function POST(request: NextRequest) {
 
   const runRequest = parsedRequest.data;
   const followUp = runRequest.kind === "follow_up" ? runRequest : null;
+  const calendarZone = followUp?.plannerChat && followUp.input.context?.calendarTimeZone;
+  const now = new Date();
+  const preferences = followUp?.input.context?.userPreferences;
+  const lookup = calendarZone && followUp ? lookupKind(followUp.input.userMessage,
+    localParts(now.toISOString(), calendarZone).date, preferences?.scope === "both" ? "both" : preferences?.scope === "todos" ? "todos" : "calendar") : null;
+  if (calendarZone && (!lookup || !isObject(body) || body.expectedUserId !== userId)) {
+    return jsonError(400, "invalid_calendar_query", "Reload the planner and try again.");
+  }
   const livePartnerId: PartnerRole | null = runRequest.kind === "structured" ? runRequest.input.partnerRole : null;
   const contextOptions = runRequest.input.workspaceContextOptions;
   const selectedIdeaId = runRequest.input.context?.ideaId && UUID_PATTERN.test(runRequest.input.context.ideaId)
     ? runRequest.input.context.ideaId
     : undefined;
   const selectedDocumentId = runRequest.input.context?.selectedDocumentId;
+  const photoNote = runRequest.input.context?.includeNotePhoto && selectedIdeaId;
+  if (photoNote && (!isObject(body) || body.expectedUserId !== userId))
+    return jsonError(409, "account_changed", "Select the note again.");
+  const original = runRequest.input.context?.readOriginal && selectedDocumentId;
+  if (original && (!isObject(body) || body.expectedUserId !== userId || followUp?.notesChat || followUp?.plannerChat || followUp?.workspaceNotesScope)) {
+    return jsonError(400, "invalid_document_context", "Select the file in Letters & Documents.");
+  }
   const contextRequested = Boolean(contextOptions && Object.values(contextOptions).some(Boolean));
   let contextReceipt: Awaited<ReturnType<typeof buildAuthenticatedAIWorkspaceContext>>["receipt"] | undefined;
 
@@ -253,6 +276,7 @@ export async function POST(request: NextRequest) {
         runRequest.input.context = {
           ...runRequest.input.context,
           workspaceSnapshot: workspaceContext.snapshot,
+          verifiedProactiveEnabled: workspaceContext.proactiveEnabled,
         };
         contextReceipt = workspaceContext.receipt;
       }
@@ -266,7 +290,7 @@ export async function POST(request: NextRequest) {
       }
       const detail = error as { code?: unknown };
       const code = typeof detail?.code === "string" && /^[a-z0-9_]{2,64}$/i.test(detail.code) ? detail.code : null;
-      console.error("ai.workspace_context.failed", { userId, code });
+      console.error("ai.workspace_context.failed", { code });
       return jsonError(503, "workspace_context_unavailable", "The selected Workspace context could not be verified, so no AI request was sent.");
     }
   }
@@ -303,7 +327,7 @@ export async function POST(request: NextRequest) {
         return jsonError(status, error.code, error.message);
       }
       const dbError = error as { code?: string };
-      console.error("ai.workspace_notes.context.failed", { userId, code: dbError.code ?? null });
+      console.error("ai.workspace_notes.context.failed", { code: dbError.code ?? null });
       return jsonError(503, "workspace_context_unavailable", "Authorized Workspace Notes could not be verified, so no note context was sent to the model.");
     }
   }
@@ -318,13 +342,31 @@ export async function POST(request: NextRequest) {
   const requestedConversationId = runRequest.input.conversationId ?? null;
   const requestedIdeaId = runRequest.input.context?.ideaId ?? null;
   const linkedIdeaId = requestedIdeaId && UUID_PATTERN.test(requestedIdeaId) ? requestedIdeaId : null;
-  const retryMessageId = runRequest.retryMessageId ?? null;
+  let retryMessageId = runRequest.retryMessageId ?? null;
+  const requestId = isObject(body) ? body.requestId : undefined;
+  if (requestId !== undefined && (typeof requestId !== "string" || !UUID_PATTERN.test(requestId) ||
+      (retryMessageId && retryMessageId !== requestId))) {
+    return jsonError(400, "invalid_request_id", "Invalid message reference.");
+  }
 
   let conversationId = requestedConversationId;
   let userMessageId: string | null = null;
   let createdConversation = false;
   const userMessageContent = followUp ? followUp.input.userMessage : runRequest.input.userMessage;
   try {
+    // A client UUID is also the message primary key. Recover an acknowledgement lost in transit.
+    if (requestId && !retryMessageId) {
+      const client = await createClient();
+      const { data: prior, error } = await client.from("ai_conversation_messages")
+        .select("id,conversation_id,content,status").eq("user_id", userId).eq("role", "user").eq("id", requestId).maybeSingle();
+      if (error) throw error;
+      if (prior) {
+        if (prior.content !== userMessageContent || (conversationId && conversationId !== prior.conversation_id))
+          return jsonError(409, "message_mismatch", "Start a new message for a different question.");
+        conversationId = prior.conversation_id;
+        retryMessageId = requestId;
+      }
+    }
     if (conversationId) {
       const { data: conversation, error } = await (await createClient()).from("ai_conversations")
         .select("id,partner_role,idea_id")
@@ -333,8 +375,8 @@ export async function POST(request: NextRequest) {
         .maybeSingle();
       if (error) throw error;
       if (!conversation) return jsonError(404, "conversation_not_found", "This conversation could not be found.");
-      if (partnerRoleFromStoredId(conversation.partner_role) !== requestRole) return jsonError(409, "conversation_partner_mismatch", "This conversation belongs to a different AI Team role.");
-      if (linkedIdeaId && conversation.idea_id !== linkedIdeaId) return jsonError(409, "conversation_note_mismatch", "This conversation belongs to a different note. Start a new AI Team chat for this note.");
+      if (partnerRoleFromStoredId(conversation.partner_role) !== requestRole) return jsonError(409, "conversation_partner_mismatch", "Reopen this conversation from its original history entry.");
+      if (linkedIdeaId && conversation.idea_id !== linkedIdeaId) return jsonError(409, "conversation_note_mismatch", "This conversation belongs to a different note. Start a new AI Partner chat for this note.");
       if (notesContextMarker) {
         const { data: scopeMessage, error: scopeError } = await (await createClient()).from("ai_conversation_messages")
           .select("content")
@@ -347,7 +389,7 @@ export async function POST(request: NextRequest) {
         if (scopeError) throw scopeError;
         const legacySelectedNote = Boolean(linkedIdeaId && conversation.idea_id === linkedIdeaId && followUp?.notesContextKey?.startsWith("selected-note-"));
         if (scopeMessage?.content !== notesContextMarker && !legacySelectedNote) {
-          return jsonError(409, "conversation_context_mismatch", "This conversation was started with a different context scope. Start a new AI Team chat for Workspace Notes.");
+          return jsonError(409, "conversation_context_mismatch", "This conversation was started with a different context scope. Start a new AI Partner chat for Workspace Notes.");
         }
       }
     } else {
@@ -366,17 +408,33 @@ export async function POST(request: NextRequest) {
     const supabase = await createClient();
     if (retryMessageId) {
       const { data: message, error } = await supabase.from("ai_conversation_messages")
-        .select("id,role,status")
+        .select("id,role,status,content")
         .eq("id", retryMessageId)
         .eq("conversation_id", conversationId)
         .eq("user_id", userId)
         .maybeSingle();
       if (error) throw error;
-      if (!message || message.role !== "user" || (message.status !== "failed" && message.status !== "save_failed")) {
+      if (!message || message.role !== "user" || message.content !== userMessageContent)
         return jsonError(409, "message_not_retryable", "This AI request is not available for retry.");
+      if (requestId && (message.status === "completed" || message.status === "save_failed")) {
+        const { data: reply, error: readError } = await supabase.from("ai_conversation_messages")
+          .select("content,metadata,kind").eq("user_id", userId).eq("conversation_id", conversationId)
+          .eq("reply_to_message_id", message.id).eq("role", "assistant").maybeSingle();
+        if (readError) throw readError;
+        if (reply && reply.kind === (followUp ? "follow_up" : "structured_response")) {
+          return NextResponse.json({ partnerRole: requestRole, role: requestRole, conversationId, userMessageId: message.id,
+            response: { summary: reply.content.slice(0, 5000), content: reply.content }, saved: true,
+            ...(followUp ? { answer: reply.content } : { result: reply.metadata?.structuredResponse }),
+          }, { headers: { "Cache-Control": "no-store" } });
+        }
       }
-      const { error: updateError } = await setUserMessageStatus(supabase, userId, message.id, "pending");
+      if (message.status !== "failed" && message.status !== "save_failed")
+        return jsonError(409, "message_not_retryable", "This message is already processing or completed. Reopen the conversation.");
+      const { data: claimed, error: updateError } = await supabase.from("ai_conversation_messages")
+        .update({ status: "pending" }).eq("id", message.id).eq("user_id", userId)
+        .eq("conversation_id", conversationId).eq("status", message.status).select("id").maybeSingle();
       if (updateError) throw updateError;
+      if (!claimed) return jsonError(409, "retry_in_progress", "This message is already being retried.");
       userMessageId = message.id;
     } else {
       if (createdConversation && followUp && !followUp.plannerChat) {
@@ -398,6 +456,7 @@ export async function POST(request: NextRequest) {
         conversation_id: conversationId,
         user_id: userId,
         role: "user",
+        ...(requestId ? { id: requestId } : {}),
         content: userMessageContent,
         kind: followUp || !createdConversation ? "follow_up" : "idea",
         status: "pending",
@@ -412,9 +471,9 @@ export async function POST(request: NextRequest) {
       if (supabase) await supabase.from("ai_conversations").delete().eq("id", conversationId).eq("user_id", userId);
     }
     if (isMissingConversationSchema(dbError)) {
-      return jsonError(503, "conversation_storage_unavailable", "Apply the AI Pilot conversation migration in Supabase before using live AI.");
+      return jsonError(503, "conversation_storage_unavailable", "Apply the AI conversation migration in Supabase before using live AI.");
     }
-    console.error("ai.conversation.user_message_save.failed", { userId, role: requestRole, code: dbError.code ?? null });
+    console.error("ai.conversation.user_message_save.failed", { role: requestRole, code: dbError.code ?? null });
     return jsonError(503, "conversation_save_failed", "Your message could not be saved, so the AI request was not sent. Retry when storage is available.");
   }
 
@@ -434,7 +493,7 @@ export async function POST(request: NextRequest) {
   const startedAt = Date.now();
   try {
     if (followUp) {
-      const { data: storedMessages, error: historyError } = await supabase.from("ai_conversation_messages")
+      const { data: storedMessages, error: historyError } = lookup && lookup !== "reminder" ? { data: [], error: null } : await supabase.from("ai_conversation_messages")
         .select("role,content,status,kind")
         .eq("conversation_id", conversationId)
         .eq("user_id", userId)
@@ -443,14 +502,44 @@ export async function POST(request: NextRequest) {
         .limit(6);
       if (historyError) throw historyError;
       const storedHistory: PartnerFollowUpMessage[] = (storedMessages ?? [])
-        .filter(message => message.kind !== "idea")
+        .filter(message => message.kind !== "idea" && (!(original || photoNote) || message.status === "completed"))
         .reverse()
         .map(message => ({ role: message.role as "user" | "assistant", content: message.content.slice(0, 1200) }));
-      const completion = await runPartnerFollowUpWithOpenAI(
+      let calendarAnswer: string | null = null;
+      if (calendarZone && lookup) {
+        try {
+          const message = followUp.input.userMessage;
+          if (lookup === "calendar") {
+            const result = cloudCalendarQuery(message, await listPersonalCalendarEvents(userId), calendarZone, now);
+            followUp.input.context = result.context;
+            calendarAnswer = result.answer;
+          } else {
+            const [tasks, events] = await Promise.all([
+              listPersonalTasks(userId), lookup === "tasks" ? [] : listPersonalCalendarEvents(userId),
+            ]);
+            const previous = storedHistory.filter(item => item.role === "assistant").at(-1)?.content;
+            followUp.input.context = plannerSnapshot(message, calendarZone, now, localCalendarRecords(events, calendarZone), tasks, previous);
+          }
+          followUp.input.context.verifiedPlannerSources = lookup === "tasks" ? ["tasks"] : lookup === "calendar" ? ["calendar"] : ["tasks", "calendar"];
+          if (lookup === "reminder") followUp.input.context.userPreferences = { notificationPermission: preferences?.notificationPermission };
+        } catch {
+          await setUserMessageStatus(supabase, userId, userMessageId, "failed");
+          return jsonError(503, lookup === "calendar" ? "calendar_unavailable" : "planner_unavailable",
+            "The requested planner records could not be verified. Please retry.", undefined, { conversationId, userMessageId, historySaved: true });
+        }
+      }
+      const completion = photoNote
+        ? await discussNotePhoto(userId, photoNote, followUp.input.userMessage, storedHistory)
+        : original
+        ? await analyzeDocument(supabase, userId, original, followUp.input.userMessage, followUp.input.context, storedHistory, true)
+        : calendarAnswer ? {
+        answer: calendarAnswer, model: "calendar", plannerChange: undefined, notesActions: undefined,
+        usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+      } : await runPartnerFollowUpWithOpenAI(
         followUp.input,
         followUp.originalIdea,
         followUp.perspectiveContext,
-        storedHistory,
+        calendarZone ? [{ role: "user", content: followUp.input.userMessage }] : storedHistory,
         followUp.plannerChat === true,
         followUp.notesChat === true,
       );
@@ -464,7 +553,7 @@ export async function POST(request: NextRequest) {
         role: requestRole,
         response: { summary: completion.answer.slice(0, 5000), content: completion.answer },
         answer: completion.answer,
-        ...(followUp.plannerChat && completion.plannerChange ? { plannerChange: completion.plannerChange } : {}),
+        ...(followUp.plannerChat && !calendarZone && completion.plannerChange ? { plannerChange: completion.plannerChange } : {}),
         ...(followUp.notesChat ? { suggestions: notesActions ?? [] } : {}),
         usage: completion.usage,
         model: completion.model,
@@ -481,15 +570,15 @@ export async function POST(request: NextRequest) {
         "follow_up",
         completion.answer,
         {
+          ...(original ? { sourceDocumentId: original } : {}),
           model: completion.model,
           usage: completion.usage,
-          ...(followUp.plannerChat && completion.plannerChange ? { plannerChange: completion.plannerChange } : {}),
+          ...(followUp.plannerChat && !calendarZone && completion.plannerChange ? { plannerChange: completion.plannerChange } : {}),
           ...(followUp.notesChat ? { notesActions: notesActions ?? [] } : {}),
           ...(contextReceipt ? { workspaceContextReceipt: contextReceipt } : {}),
         },
       );
       console.info(`ai.request.completed ${JSON.stringify({
-        userId,
         role: requestRole,
         mode: "follow_up",
         answerCharacters: completion.answer.length,
@@ -501,8 +590,10 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ ...outputCandidate, saved, ...(contextReceipt ? { contextReceipt } : {}) }, { headers: { "Cache-Control": "no-store" } });
     }
 
-    if (!livePartnerId) return jsonError(400, "invalid_partner", "Choose a supported AI Team role.");
-    const completion = await runPartnerWithOpenAI(runRequest.input);
+    if (!livePartnerId) return jsonError(400, "invalid_partner", "This conversation is unavailable. Reopen AI Partner.");
+    const completion = original
+      ? await analyzeDocument(supabase, userId, original, runRequest.input.userMessage, runRequest.input.context, [], true)
+      : await runPartnerWithOpenAI(runRequest.input);
     const responseContent = formatPartnerResponse(completion.result);
     const outputCandidate = {
       partnerRole: livePartnerId,
@@ -523,10 +614,9 @@ export async function POST(request: NextRequest) {
       userMessageId,
       "structured_response",
       responseContent,
-      { model: completion.model, usage: completion.usage, structuredResponse: completion.result, ...(contextReceipt ? { workspaceContextReceipt: contextReceipt } : {}) },
+      { ...(original ? { sourceDocumentId: original } : {}), model: completion.model, usage: completion.usage, structuredResponse: completion.result, ...(contextReceipt ? { workspaceContextReceipt: contextReceipt } : {}) },
     );
     console.info("ai.request.completed", {
-      userId,
       role: livePartnerId,
       model: completion.model,
       status: saved ? "completed" : "history_save_failed",
@@ -539,17 +629,16 @@ export async function POST(request: NextRequest) {
     await setUserMessageStatus(supabase, userId, userMessageId, "failed");
     await supabase.from("ai_conversations").update({ updated_at: new Date().toISOString() }).eq("id", conversationId).eq("user_id", userId);
     const retryDetails = { conversationId, userMessageId, historySaved: true };
+    if (error instanceof DocumentError) return jsonError(error.status, "document_analysis_failed", error.message, undefined, retryDetails);
     if (error instanceof AIConfigurationError) {
-      console.warn("ai.request.unavailable", { userId, role: requestRole, status: "configuration_missing", durationMs: elapsed });
+      console.warn("ai.request.unavailable", { role: requestRole, status: "configuration_missing", durationMs: elapsed });
       return jsonError(503, "ai_not_configured", "The server DeepSeek API key is missing. Add it to .env.aiask-dev.local and restart the DEV server.", undefined, retryDetails);
     }
     if (error instanceof AIProviderError) {
       console.warn(`ai.request.failed ${JSON.stringify({
         role: requestRole,
         providerStatus: error.status ?? null,
-        providerReason: error.providerReason ?? null,
-        providerDiagnostics: error.providerDiagnostics ?? null,
-        providerFailure: error.message.slice(0, 180),
+        category: error.providerReason === "max_output_tokens" ? "output_limit" : "provider_error",
         durationMs: elapsed,
       })}`);
       if (error.status === 504) return jsonError(504, "ai_timeout", "The AI request took too long. Your question was saved and can be retried.", undefined, retryDetails);
@@ -571,9 +660,7 @@ export async function POST(request: NextRequest) {
         return jsonError(502, "provider_response_incomplete", `DeepSeek returned an incomplete response${reason}. Your question was saved and can be retried.`, undefined, retryDetails);
       }
       if (error.status === 422) {
-        const code = error.providerDiagnostics?.providerHttpError?.code;
-        const codeSuffix = code && /^[a-z0-9_-]{1,64}$/i.test(code) ? ` (${code})` : "";
-        return jsonError(502, "provider_request_invalid", `DeepSeek rejected this request${codeSuffix}. The request format was recorded for diagnosis; your question was saved.`, undefined, retryDetails);
+        return jsonError(502, "provider_request_invalid", "DeepSeek rejected this request. Your question was saved.", undefined, retryDetails);
       }
       if (error.status === 500 || error.status === 503) return jsonError(503, "provider_unavailable", "DeepSeek is temporarily unavailable. Your question was saved and can be retried shortly.", undefined, retryDetails);
       if (error.status === 403) return jsonError(502, "provider_access_denied", "DeepSeek denied this request. Check the API key and account access, then retry.", undefined, retryDetails);
@@ -589,9 +676,9 @@ export async function POST(request: NextRequest) {
       };
       const outputError = outputErrors[error.message];
       if (outputError) return jsonError(502, "provider_output_invalid", outputError, undefined, retryDetails);
-      return jsonError(502, "ai_request_failed", "The AI Team role could not complete this request. Your question was saved and can be retried.", undefined, retryDetails);
+      return jsonError(502, "ai_request_failed", "The AI Partner could not complete this request. Your question was saved and can be retried.", undefined, retryDetails);
     }
-    console.error("ai.request.failed", { userId, role: requestRole, status: "unexpected_error", durationMs: elapsed });
+    console.error("ai.request.failed", { role: requestRole, status: "unexpected_error", durationMs: elapsed });
     return jsonError(500, "unexpected_error", "Something went wrong while preparing the AI response. Your question was saved and can be retried.", undefined, retryDetails);
   }
 }

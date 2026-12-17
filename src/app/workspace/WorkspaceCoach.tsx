@@ -2,13 +2,13 @@
 
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
-import { useLocale } from "next-intl";
+import { useTranslations } from "next-intl";
 import { ChevronDown, Send, Sparkles } from "lucide-react";
 import MarkdownContent from "../partners/MarkdownContent";
 import { formatPartnerResponse } from "../../lib/ai/conversations";
 import { PARTNER_ROLE_ID, type PartnerResponse } from "../../lib/ai/contracts";
 import type { AIConversation } from "../../lib/ai/conversations";
-import { workflowCoachContext, workflowRoleNames, type WorkflowCoachRequest } from "../../lib/proactive/coach";
+import { workflowCoachContext, type WorkflowCoachRequest } from "../../lib/proactive/coach";
 import type { IdeaRecord, PlannerData } from "../../lib/workspace/browser-records";
 import { buildUnifiedWorkspaceAIContext } from "../../lib/workspace/unified-data";
 
@@ -35,7 +35,7 @@ function shortCoachText(value: string, maxLength = 320) {
 }
 
 export default function WorkspaceCoach({ ideas, planner, onShowHistory, workflowRequest, expectedUserId, onClearWorkflow, onConversationLinked }: WorkspaceCoachProps) {
-  const locale = useLocale();
+  const ui = useTranslations("simple");
   const [messages, setMessages] = useState<CoachMessage[]>([]);
   const [draft, setDraft] = useState(workflowRequest?.draft ?? "");
   const [contextEnabled, setContextEnabled] = useState(true);
@@ -92,7 +92,7 @@ export default function WorkspaceCoach({ ideas, planner, onShowHistory, workflow
     const sharedContext = contextEnabled && snapshotTotal > 0 ? snapshot : undefined;
     let body: Record<string, unknown>;
     if (retryRequest) {
-      body = { ...retryRequest.body, locale };
+      body = { ...retryRequest.body };
       if (retryRequest.conversationId) body.conversationId = retryRequest.conversationId;
       if (retryRequest.retryMessageId) body.retryMessageId = retryRequest.retryMessageId;
     } else if (isFollowUp) {
@@ -104,7 +104,6 @@ export default function WorkspaceCoach({ ideas, planner, onShowHistory, workflow
       ].slice(-8);
       body = {
         mode: "follow_up",
-        locale,
         partnerRole: role,
         userMessage: question,
         originalIdea: firstQuestion,
@@ -118,7 +117,6 @@ export default function WorkspaceCoach({ ideas, planner, onShowHistory, workflow
         partnerRole: role,
         userMessage: question,
         responseMode: "normal",
-        locale,
         ...(sharedContext ? { context: sharedContext } : {}),
         ...(conversationId ? { conversationId } : {}),
       };
@@ -154,7 +152,7 @@ export default function WorkspaceCoach({ ideas, planner, onShowHistory, workflow
         const retryable = !needsSignIn && code !== "auth_not_configured" && code !== "conversation_storage_unavailable";
         setMessages(current => current.map(message => message.id === localMessageId ? { ...message, status: "failed" } : message));
         setError({
-          message: needsSignIn ? "Sign in to use Workspace AI Coach." : retryable ? (data.error?.message || "The Coach could not complete this request.") : "AI Team conversation storage is not ready for the Coach yet.",
+          message: needsSignIn ? "Sign in to use AI Partner." : retryable ? (data.error?.message || "AI Partner could not complete this request.") : "AI Partner conversation storage is not ready for AI Partner yet.",
           needsSignIn,
           retryable,
         });
@@ -173,7 +171,7 @@ export default function WorkspaceCoach({ ideas, planner, onShowHistory, workflow
 
       const result = data.result && typeof data.result === "object" ? data.result : undefined;
       const answer = typeof data.answer === "string" ? data.answer : result?.perspective;
-      if (!answer) throw new Error("The Coach returned an empty response. Please try again.");
+      if (!answer) throw new Error("AI Partner returned an empty response. Please try again.");
       setMessages(current => [
         ...current.map(message => message.id === localMessageId ? { ...message, status: "completed" as const } : message),
         { id: "coach-ai-" + Date.now(), role: "assistant", content: answer, ...(result ? { result } : {}) },
@@ -182,7 +180,7 @@ export default function WorkspaceCoach({ ideas, planner, onShowHistory, workflow
       if (workflowRequest && data.conversationId) onConversationLinked?.(workflowRequest.handoff.caseId, data.conversationId);
     } catch (requestError) {
       if (signal.aborted) return;
-      const message = requestError instanceof Error ? requestError.message : "The Coach could not complete this request.";
+      const message = requestError instanceof Error ? requestError.message : "AI Partner could not complete this request.";
       setMessages(current => current.map(item => item.id === localMessageId ? { ...item, status: "failed" } : item));
       setError({ message, needsSignIn: false, retryable: true });
       setSaveStatus("idle");
@@ -222,15 +220,15 @@ export default function WorkspaceCoach({ ideas, planner, onShowHistory, workflow
     <div className="workspace-coach-heading">
       <div className="workspace-coach-identity">
         <span className="workspace-coach-icon"><Sparkles size={17} /></span>
-        <div><span className="panel-kicker">WORKSPACE AI COACH</span><h2 id="workspace-coach-title">Find a clear, doable next move.</h2><p>Ask about your ideas, actions, upcoming plans, or progress.</p></div>
+        <div><span className="panel-kicker">{ui("partner")}</span><h2 id="workspace-coach-title">{ui("partnerNext")}</h2><p>Ask about your ideas, actions, upcoming plans, or progress.</p></div>
       </div>
       <div className="workspace-coach-actions">
-        {messages.length > 0 && <button type="button" onClick={startNewConversation} disabled={loading}>New chat</button>}
-        <button type="button" onClick={onShowHistory}>History</button>
+        {messages.length > 0 && <button type="button" onClick={startNewConversation} disabled={loading}>{ui("newChat")}</button>}
+        <button type="button" onClick={onShowHistory}>{ui("chatHistory")}</button>
       </div>
     </div>
     <p className="workspace-coach-boundary">Advice only. Nothing will be added to Actions or Calendar.</p>
-    {workflowRequest && <div className="proactive-coach-context"><strong>{workflowRoleNames[role]} · Connected workflow</strong><p>{workflowRequest.handoff.context.source.snapshot.title}</p>
+    {workflowRequest && <div className="proactive-coach-context"><strong>AI Partner · Connected workflow</strong><p>{workflowRequest.handoff.context.source.snapshot.title}</p>
       <p>Only this workflow&apos;s reviewed task, confirmed facts and clearly labelled proposals are included. Review the draft and send when ready.</p>
       <button type="button" onClick={onClearWorkflow} disabled={loading}>Return to Workspace context</button></div>}
     <div className="workspace-coach-context-controls">
@@ -240,15 +238,15 @@ export default function WorkspaceCoach({ ideas, planner, onShowHistory, workflow
       {contextEnabled && snapshotTotal === 0 && <span className="workspace-coach-context-count">No Workspace records to include yet</span>}
     </div>
     {contextDetailsOpen && <p className="workspace-coach-privacy">{workflowRequest
-      ? "Only this reviewed task, up to 5 confirmed facts, 3 labelled unconfirmed proposals and 3 original replies are shared. Your question and Coach replies are saved in AI Team Conversations. No broader Workspace snapshot is added."
-      : "When enabled, up to 5 recent Notes & Ideas records, 8 actions, 5 plans in the next 14 days, and 3 progress records are sent with each question. Your question and Coach replies are saved in AI Team Conversations; your Workspace records remain in this browser."}</p>}
+      ? "Only this reviewed task, up to 5 confirmed facts, 3 labelled unconfirmed proposals and 3 original replies are shared. Your question and AI Partner replies are saved in AI Conversations. No broader Workspace snapshot is added."
+      : "When enabled, up to 5 recent Notes & Ideas records, 8 actions, 5 plans in the next 14 days, and 3 progress records are sent with each question. Your question and AI Partner replies are saved in AI Conversations; your Workspace records remain in this browser."}</p>}
     <div className="workspace-coach-prompts" role="group" aria-label="Suggested questions">
       {(workflowRequest ? workflowPrompts : coachPrompts).map(prompt => <button type="button" key={prompt} onClick={() => setDraft(prompt)} disabled={loading || historyLoading}>{prompt}</button>)}
     </div>
-    <div className="workspace-coach-thread" role="log" aria-label="Workspace AI Coach conversation" aria-live="polite">
+    <div className="workspace-coach-thread" role="log" aria-label="AI Partner conversation" aria-live="polite">
       {messages.length === 0 && !loading && <p className="workspace-coach-empty">Your Workspace follows your lead. Ask for a reflection, or choose a question above.</p>}
       {messages.map(message => <article className={"workspace-coach-message " + message.role} key={message.id}>
-        <div className="workspace-coach-message-meta"><b>{message.role === "user" ? "You" : workflowRequest ? workflowRoleNames[role] : "AI Action Coach"}</b>{message.role === "user" && message.status === "pending" && <span>Sending...</span>}{message.role === "user" && message.status === "failed" && <span>Not completed</span>}</div>
+        <div className="workspace-coach-message-meta"><b>{message.role === "user" ? ui("you") : ui("partner")}</b>{message.role === "user" && message.status === "pending" && <span>Sending...</span>}{message.role === "user" && message.status === "failed" && <span>Not completed</span>}</div>
         {message.role === "user" ? <p className="workspace-coach-user-text">{message.content}</p> : message.result ? <div className="workspace-coach-result">
           <section><h3>What I notice</h3><p>{message.result.perspective}</p></section>
           {message.result.opportunities.length > 0 && <section><h3>Ways to improve</h3><ul>{message.result.opportunities.map((item, index) => <li key={index}>{item}</li>)}</ul></section>}
@@ -261,13 +259,13 @@ export default function WorkspaceCoach({ ideas, planner, onShowHistory, workflow
       {(loading || historyLoading) && <p className="workspace-coach-loading" role="status"><span />{historyLoading ? "Loading the linked discussion..." : "Reading your shared context..."}</p>}
     </div>
     <form className="workspace-coach-form" onSubmit={submitQuestion}>
-      <label className="sr-only" htmlFor="workspace-coach-input">Ask the Workspace AI Coach</label>
+      <label className="sr-only" htmlFor="workspace-coach-input">Ask the AI Partner</label>
       <textarea id="workspace-coach-input" value={draft} onChange={event => setDraft(event.target.value)} onKeyDown={event => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} maxLength={1200} rows={2} placeholder="Ask about your Workspace..." disabled={loading || historyLoading || historyFailed} />
-      <div className="workspace-coach-form-footer"><span>{draft.length}/1200 | Enter to send, Shift+Enter for a new line</span><button type="submit" disabled={!draft.trim() || loading || historyLoading || historyFailed}>{loading ? "Thinking..." : "Ask Coach"}<Send size={14} /></button></div>
+      <div className="workspace-coach-form-footer"><span>{draft.length}/1200 | Enter to send, Shift+Enter for a new line</span><button type="submit" disabled={!draft.trim() || loading || historyLoading || historyFailed}>{loading ? "Thinking..." : ui("ask")}<Send size={14} /></button></div>
     </form>
     {error && <p className="workspace-coach-error" role="alert">{error.message}{error.needsSignIn && <> <Link href="/login?next=%2Fworkspace">Sign in</Link></>}{error.retryable && retry && <button type="button" onClick={retryRequest} disabled={loading}>Try again</button>}</p>}
     {historyFailed && <button type="button" onClick={startNewConversation}>Start a new discussion</button>}
-    {saveStatus !== "idle" && <p className="workspace-coach-save-status" role="status">{saveStatus === "saving" ? "Saving this conversation..." : saveStatus === "saved" ? "Saved in AI Team Conversations" : "The reply is ready, but the conversation may not have been saved."}</p>}
+    {saveStatus !== "idle" && <p className="workspace-coach-save-status" role="status">{saveStatus === "saving" ? "Saving this conversation..." : saveStatus === "saved" ? "Saved in AI Conversations" : "The reply is ready, but the conversation may not have been saved."}</p>}
     <div className="workspace-coach-footer"><Sparkles size={12} /><span>Suggestions reflect only the records shared with this question.</span><Link href="/about">How AIASK thinks</Link></div>
   </section>;
 }

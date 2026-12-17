@@ -6,6 +6,7 @@ import { createPortal } from "react-dom";
 import { ArrowLeft, ArrowRight, CalendarDays, Camera, Check, Download, FileText, ImagePlus, LoaderCircle, Search, Sparkles, Trash2, UploadCloud, X } from "lucide-react";
 import { createClient } from "../../lib/supabase/client";
 import { isSupabaseConfigured } from "../../lib/supabase/config";
+import { hasValidSignature } from "../../lib/documents/signature";
 import { listPrivateDocuments } from "../../lib/documents/client";
 import { extractDocumentText } from "../../lib/documents/extract";
 import OfficeDocumentPreview from "./OfficeDocumentPreview";
@@ -63,57 +64,6 @@ function documentMimeType(file: File): DocumentMimeType | null {
     return acceptedBrowserTypes.includes(file.type) ? officeMimeType : null;
   }
   return allowedTypes.has(file.type) ? file.type as DocumentMimeType : null;
-}
-
-async function zipContainsEntry(file: File, expectedEntry: string) {
-  const tailOffset = Math.max(0, file.size - 65_557);
-  const tail = new Uint8Array(await file.slice(tailOffset).arrayBuffer());
-  const tailView = new DataView(tail.buffer, tail.byteOffset, tail.byteLength);
-  let endOffset = -1;
-
-  for (let offset = tail.length - 22; offset >= 0; offset -= 1) {
-    if (tailView.getUint32(offset, true) !== 0x06054b50) continue;
-    if (offset + 22 + tailView.getUint16(offset + 20, true) === tail.length) {
-      endOffset = offset;
-      break;
-    }
-  }
-  if (endOffset < 0 || tailView.getUint16(endOffset + 4, true) !== 0 || tailView.getUint16(endOffset + 6, true) !== 0) return false;
-
-  const entryCount = tailView.getUint16(endOffset + 10, true);
-  const directorySize = tailView.getUint32(endOffset + 12, true);
-  const directoryOffset = tailView.getUint32(endOffset + 16, true);
-  if (!entryCount || directoryOffset + directorySize > file.size) return false;
-
-  const directory = new Uint8Array(await file.slice(directoryOffset, directoryOffset + directorySize).arrayBuffer());
-  const directoryView = new DataView(directory.buffer, directory.byteOffset, directory.byteLength);
-  let offset = 0;
-  for (let entry = 0; entry < entryCount; entry += 1) {
-    if (offset + 46 > directory.length || directoryView.getUint32(offset, true) !== 0x02014b50) return false;
-    const nameLength = directoryView.getUint16(offset + 28, true);
-    const extraLength = directoryView.getUint16(offset + 30, true);
-    const commentLength = directoryView.getUint16(offset + 32, true);
-    const nameStart = offset + 46;
-    const nameEnd = nameStart + nameLength;
-    if (nameEnd > directory.length) return false;
-    if (new TextDecoder().decode(directory.subarray(nameStart, nameEnd)) === expectedEntry) return true;
-    offset = nameEnd + extraLength + commentLength;
-  }
-  return false;
-}
-
-async function hasValidSignature(file: File, mimeType: DocumentMimeType) {
-  const bytes = new Uint8Array(await file.slice(0, 12).arrayBuffer());
-  if (mimeType === "application/pdf") return new TextDecoder().decode(bytes.slice(0, 5)) === "%PDF-";
-  if (mimeType === "image/jpeg") return bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
-  if (mimeType === "image/png") return [137, 80, 78, 71, 13, 10, 26, 10].every((value, index) => bytes[index] === value);
-  if (mimeType === "image/webp") return new TextDecoder().decode(bytes.slice(0, 4)) === "RIFF" && new TextDecoder().decode(bytes.slice(8, 12)) === "WEBP";
-  if (mimeType === "application/msword" || mimeType === "application/vnd.ms-excel") {
-    return [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1].every((value, index) => bytes[index] === value);
-  }
-  if (mimeType === "application/vnd.openxmlformats-officedocument.wordprocessingml.document") return bytes[0] === 0x50 && bytes[1] === 0x4b && await zipContainsEntry(file, "word/document.xml");
-  if (mimeType === "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet") return bytes[0] === 0x50 && bytes[1] === 0x4b && await zipContainsEntry(file, "xl/workbook.xml");
-  return false;
 }
 
 function safeFileName(name: string) {
@@ -192,7 +142,7 @@ export default function DocumentLibrary({
   } | null>(null);
   const [extracted, setExtracted] = useState<Record<string, { text: string; method: string }>>({});
   const [extractionStatus, setExtractionStatus] = useState<{ id: string; message: string } | null>(null);
-  const [explanations, setExplanations] = useState<Record<string, PartnerResponse>>({});
+  const [explanations, setExplanations] = useState<Record<string, PartnerResponse & { fields: Record<string, string>; hasSuggestion: boolean }>>({});
   const [dismissedSuggestions, setDismissedSuggestions] = useState<string[]>(() => {
     if (typeof window === "undefined") return [];
     try {
@@ -241,12 +191,12 @@ export default function DocumentLibrary({
             { download: document.file_name ?? true },
           );
           if (requestId === previewRequestId.current) {
-            setPreview({ document, url: data?.signedUrl, renderFailed: true, failureMessage: "请另存为 .docx 或 PDF 以便在线预览" });
+            setPreview({ document, url: data?.signedUrl, renderFailed: true, failureMessage: "Save a copy as .docx or PDF to preview it online." });
           }
           if (urlError) throw urlError;
         } catch (previewError) {
           if (requestId === previewRequestId.current) {
-            setPreview({ document, renderFailed: true, failureMessage: `请另存为 .docx 或 PDF 以便在线预览。${errorMessage(previewError, "")}` });
+            setPreview({ document, renderFailed: true, failureMessage: `Save a copy as .docx or PDF to preview it online. ${errorMessage(previewError, "")}` });
           }
         }
         return;
@@ -474,18 +424,18 @@ export default function DocumentLibrary({
     setError("");
     setExplainBusyId(document.id);
     try {
-      const result = await getExtractedText(document);
+      const officeText = isOfficeDocumentMimeType(document.mime_type) ? (await getExtractedText(document)).text : undefined;
       const response = await fetch("/api/documents/explain", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ documentId: document.id, text: result.text }),
+        body: JSON.stringify({ documentId: document.id, expectedUserId: userId, readOriginal: true, officeText }),
       });
       const payload: unknown = await response.json();
       if (!response.ok) throw new Error(parseApiError(payload));
       if (!payload || typeof payload !== "object" || !("explanation" in payload) || !payload.explanation || typeof payload.explanation !== "object") {
         throw new Error("The AI explanation was incomplete.");
       }
-      setExplanations(previous => ({ ...previous, [document.id]: payload.explanation as PartnerResponse }));
+      setExplanations(previous => ({ ...previous, [document.id]: payload.explanation as (typeof explanations)[string] }));
     } catch (explainError) {
       setError(errorMessage(explainError, "The document could not be explained."));
     } finally {
@@ -526,22 +476,18 @@ export default function DocumentLibrary({
     catch { setError("This suggestion was dismissed for this page only because browser storage is unavailable."); }
   }
 
-  function discussWithTeam(document: DocumentRecord, explanation: PartnerResponse) {
+  function discussWithTeam(document: DocumentRecord) {
     try {
-      window.localStorage.setItem("aiask-document-team-context", JSON.stringify({
+      window.sessionStorage.setItem("aiask-document-team-context", JSON.stringify({
         ownerId: userId,
         id: document.id,
         title: document.title.slice(0, 180),
-        classification: document.classification,
-        perspective: explanation.perspective.slice(0, 1800),
-        questions: explanation.questions.slice(0, 3),
-        risks: explanation.risks.slice(0, 3),
-        nextStep: explanation.nextStep.slice(0, 1000),
-        uncertainty: explanation.uncertainty.slice(0, 3),
+        readOriginal: true,
+        office: isOfficeDocumentMimeType(document.mime_type),
       }));
       router.push(`/partners?documentContext=1&documentId=${encodeURIComponent(document.id)}`);
     } catch {
-      setError("The explanation could not be opened in AI Team. Check this browser’s local storage and try again.");
+      setError("The explanation could not be opened in AI Partner. Check this browser’s local storage and try again.");
     }
   }
 
@@ -590,12 +536,14 @@ export default function DocumentLibrary({
               {document.storage_path && canExtract && <button type="button" onClick={() => void explainDocument(document)} disabled={explainBusyId === document.id || extractionStatus?.id === document.id}>{explainBusyId === document.id ? <LoaderCircle className="documents-spinner" size={13}/> : <Sparkles size={13}/>}<span>Explain with AI</span></button>}
               <button type="button" className="document-delete" onClick={() => void deleteDocument(document)}><Trash2 size={13}/><span>Delete</span></button>
             </div>
+            {document.storage_path && canExtract && <small className="document-sharing">Explain with AI sends this file’s images, up to four PDF pages with text, or extracted Office text to DeepSeek, a third-party AI service. Only share content you may disclose.</small>}
             {extraction && <details className="document-extracted"><summary>{extraction.method} · Show extracted text</summary><pre>{extraction.text}</pre></details>}
-            {explanation && <div className="document-explanation"><div className="document-explanation-title"><Sparkles size={14}/>AI Knowledge Partner</div><p>{explanation.perspective}</p>
+            {explanation && <div className="document-explanation"><div className="document-explanation-title"><Sparkles size={14}/>AI Partner</div><p>{explanation.perspective}</p>
+              {Object.keys(explanation.fields).length > 0 && <dl className="document-fields">{Object.entries(explanation.fields).map(([field, value]) => <div key={field}><dt>{field}</dt><dd>{value}</dd></div>)}</dl>}
               {explanation.questions.length > 0 && <div><strong>Questions to check</strong><ul>{explanation.questions.map((item, index) => <li key={`${index}-${item}`}>{item}</li>)}</ul></div>}
               {explanation.risks.length > 0 && <div><strong>Uncertainties</strong><ul>{explanation.risks.map((item, index) => <li key={`${index}-${item}`}>{item}</li>)}</ul></div>}
-              <div className="document-next-step"><strong>AI Team</strong><p>Discuss this explanation with an existing AI partner. Only this selected summary is shared; the full extracted text is not.</p><div><button type="button" onClick={() => discussWithTeam(document, explanation)}>Discuss in AI Team</button></div></div>
-              {explanation.nextStep && !dismissedSuggestions.includes(suggestionKey(document.id, explanation.nextStep)) && <div className="document-next-step"><strong>Suggested next step</strong><p>{explanation.nextStep}</p><div><button type="button" onClick={() => sendToPlanner(document, explanation.nextStep, "todos")}>Create To-do</button><button type="button" onClick={() => sendToPlanner(document, explanation.nextStep, "calendar")}><CalendarDays size={13}/>Add to Calendar</button><button type="button" onClick={() => sendToPlanner(document, explanation.nextStep, "link")}>Link existing task</button><button type="button" onClick={() => dismissSuggestion(document, explanation.nextStep)}>Dismiss suggestion</button></div><small>Review and edit the details in the planner. Nothing is created until you submit the form. Dates and reminders are left for you to choose.</small></div>}
+              <div className="document-next-step"><strong>AI Partner</strong><p>Ask about this file. Each question shares the selected source with DeepSeek. For later PDF pages, specify a page number.</p><div><button type="button" onClick={() => discussWithTeam(document)}>Discuss in AI Partner</button></div></div>
+              {explanation.hasSuggestion && explanation.nextStep && !dismissedSuggestions.includes(suggestionKey(document.id, explanation.nextStep)) && <div className="document-next-step"><strong>Suggested next step</strong><p>{explanation.nextStep}</p><div><button type="button" onClick={() => sendToPlanner(document, explanation.nextStep, "todos")}>Create To-do</button><button type="button" onClick={() => sendToPlanner(document, explanation.nextStep, "calendar")}><CalendarDays size={13}/>Add to Calendar</button><button type="button" onClick={() => sendToPlanner(document, explanation.nextStep, "link")}>Link existing task</button><button type="button" onClick={() => dismissSuggestion(document, explanation.nextStep)}>Dismiss suggestion</button></div><small>Review and edit the details in the planner. Nothing is created until you submit the form. Dates and reminders are left for you to choose.</small></div>}
             </div>}
           </article>;
         })}</div>}
@@ -615,7 +563,7 @@ export default function DocumentLibrary({
         {file && <p className="document-file-selected"><Check size={14}/>{safeFileName(file.name)} · {readableSize(file.size)}</p>}
         <label htmlFor="document-title">Title <span>Optional</span></label><input id="document-title" maxLength={180} value={title} onChange={event => setTitle(event.target.value)} placeholder="Give this capture a useful name" />
         <label htmlFor="document-note">Note or context <span>Optional</span></label><textarea id="document-note" maxLength={4000} value={noteText} onChange={event => setNoteText(event.target.value)} placeholder="Add a short note for later…" rows={3}/>
-        <p className="documents-privacy-note">Files stay in private storage. Text extraction runs on this device; text is sent to AI only when you choose Explain with AI.</p>
+        <p className="documents-privacy-note">Files stay in private storage. Text extraction runs on this device; AI analysis shares selected content with DeepSeek only when requested.</p>
         {!accountReady && <p className="documents-auth-help" role="status">Checking your sign-in…</p>}
         {accountReady && (!userId || userId !== ownerId) && !error && isSupabaseConfigured() && <div className="documents-auth-help" role="status"><p>Sign in to save this capture. After signing in, choose the file again.</p><button type="button" onClick={() => router.push(`/login?next=${encodeURIComponent("/?view=documents&captureDocument=1")}`)}>Sign in to continue <ArrowRight size={13}/></button></div>}
         {error && <p className="storage-error" role="alert">{error}</p>}
@@ -641,7 +589,7 @@ export default function DocumentLibrary({
       />}
       {currentPreview.renderFailed && isOfficeDocumentMimeType(currentPreview.document.mime_type) && <div className="document-office-download">
         <p>{isLegacyWordDocument(currentPreview.document.mime_type, currentPreview.document.file_name)
-          ? "请另存为 .docx 或 PDF 以便在线预览"
+          ? "Save a copy as .docx or PDF to preview it online."
           : "This Office file could not be displayed in the browser. You can download the original file and open it in a compatible app."}</p>
         {currentPreview.failureMessage && !isLegacyWordDocument(currentPreview.document.mime_type, currentPreview.document.file_name) && <small>{currentPreview.failureMessage}</small>}
       </div>}

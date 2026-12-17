@@ -1,8 +1,12 @@
 "use client";
 
+import { useTranslations } from "next-intl";
+import { SIMPLE_MODE } from "../lib/ai/simple-mode";
 import TaskCreationBridge from "./workspace/TaskCreationBridge";
 import { TASK_CREATED_EVENT } from "../lib/proactive/creation";
 import PlannerAIChat from "./PlannerAIChat";
+import { PhotoPicker, SavedPhoto, useNotePhotos } from "./NotePhotos";
+import { uploadPhoto } from "../lib/workspace/note-photo";
 import NotesAIChat from "./NotesAIChat";
 import { applyPlannerChange, buildCalendarPlannerContext, buildTodoPlannerContext } from "../lib/planner/ai-planner";
 
@@ -200,6 +204,7 @@ const AI_PARTNER_OPTIONS: { id: PartnerRole; name: string }[] = [
 ];
 
 function aiPartnerName(role: PartnerRole) {
+  if (SIMPLE_MODE) return "AI Partner";
   return AI_PARTNER_OPTIONS.find(partner => partner.id === role)?.name ?? "AI Partner";
 }
 
@@ -394,6 +399,7 @@ export default function Home() {
 }
 
 function HomeContent() {
+  const ui = useTranslations("simple");
   const workflowAccount = useWorkspaceAccount();
   const plannerSnapshot = useSyncExternalStore(subscribeToPlanner, getPlannerSnapshot, getServerPlannerSnapshot);
   const parsedPlannerSnapshot = useMemo(() => parsePlannerSnapshot(plannerSnapshot), [plannerSnapshot]);
@@ -559,6 +565,11 @@ function HomeContent() {
   const [openIdeaMenuId, setOpenIdeaMenuId] = useState<string | null>(null);
   const [editingIdeaId, setEditingIdeaId] = useState<string | null>(null);
   const [pendingSection, setPendingSection] = useState<string | null>(null);
+  const photos = useNotePhotos(view === "inbox" ? workflowOwnerId : null, notesReloadKey);
+  const [photoDraft, setPhotoDraft] = useState<{ owner: string; file: File; id: string; saved?: boolean }>();
+  const photo = photoDraft?.owner === workflowOwnerId && view === "inbox" ? photoDraft : undefined;
+  const captureLock = useRef(false);
+  const [uploading, setUploading] = useState(false);
   const [homeIdea, setHomeIdea] = useState("");
   const [homeIdeaSaved, setHomeIdeaSaved] = useState(false);
   const homeIdeaInputRef = useRef<HTMLTextAreaElement>(null);
@@ -1076,7 +1087,9 @@ function HomeContent() {
   }
 
   async function deleteIdea(item: IdeaRecord) {
+    if (item.id === photo?.id && uploading) return;
     if (!await persistIdeas(ideas.filter(record => record.id !== item.id))) return;
+    if (photo?.id === item.id) { setPhotoDraft(undefined); setHomeIdea(""); }
     if (!workMemoryIncomplete && workMemory.some(memory => memory.memoId === item.id)) {
       persistWorkMemory(workMemory.filter(memory => memory.memoId !== item.id));
     }
@@ -1095,13 +1108,31 @@ function HomeContent() {
 
   async function captureFromHome(event: React.FormEvent<HTMLFormElement>, type: NoteType = "Idea") {
     event.preventDefault();
-    if (!homeIdea.trim() || !storageReady) return;
-    const record: IdeaRecord = { id: crypto.randomUUID(), text: homeIdea.trim(), createdAt: new Date().toISOString(), status: "Saved", type };
-    if (await persistIdeas([record, ...ideas])) {
-      if (view === "inbox") setSelectedNoteDate(toDateInputValue(new Date(record.createdAt)));
+    if ((!homeIdea.trim() && !photo) || !storageReady || captureLock.current || ideasSaving) return;
+    captureLock.current = true;
+    const record: IdeaRecord = { id: photo?.id ?? crypto.randomUUID(), text: homeIdea.trim() || "Photo note",
+      createdAt: new Date().toISOString(), status: "Saved", type };
+    try {
+      // Save the note first. A failed transfer can be retried without creating a second note.
+      const existing = photo && ideas.find(item => item.id === photo.id);
+      if (!existing && !photo?.saved && !await persistIdeas([record, ...ideas])) return;
+      if (view === "inbox") setSelectedNoteDate(toDateInputValue(new Date(existing?.createdAt ?? record.createdAt)));
+      if (photo) {
+        setUploading(true);
+        setPhotoDraft({ ...photo, saved: true });
+        await uploadPhoto(createClient(), photo.owner, photo.id, photo.file);
+        photos.refresh();
+        setPhotoDraft(undefined);
+      }
       if (view === "inbox") selectNoteForAIChat(record.id);
       setHomeIdea("");
+      setStorageError("");
       setHomeIdeaSaved(true);
+    } catch {
+      setStorageError("Note saved. The photo did not finish uploading. Retry here before leaving this page.");
+    } finally {
+      captureLock.current = false;
+      setUploading(false);
     }
   }
 
@@ -1109,7 +1140,7 @@ function HomeContent() {
     const response = await fetch("/api/ai/run", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ partnerRole, userMessage, locale: defaultLocale }),
+      body: JSON.stringify({ partnerRole, userMessage }),
     });
     const payload: unknown = await response.json();
     if (!response.ok) {
@@ -1391,7 +1422,7 @@ function HomeContent() {
       }
       let pending = pendingAIPlannerCreateRef.current;
       if (pending && pending.ownerId !== workflowOwnerId) { pendingAIPlannerCreateRef.current = null; pending = null; }
-      if (pending && pending.fingerprint !== fingerprint) return "A previous AI Planner save was only partly confirmed. Retry that unchanged suggestion first.";
+      if (pending && pending.fingerprint !== fingerprint) return "A previous AI Partner save was only partly confirmed. Retry that unchanged suggestion first.";
       if (!pending) {
         const event = applied.planner.events.find(item => !calendarEvents.some(current => current.id === item.id));
         if (!event) return "The proposed Calendar event could not be prepared.";
@@ -2082,12 +2113,12 @@ function HomeContent() {
       <a className="brand" href="#top" aria-label="AIASK home" onClick={event => { if (view !== "home") { event.preventDefault(); setView("home"); } }}><span className="brand-mark"><Sparkles size={17} /></span>aiask<span className="brand-dot">.</span></a>
       <button className="mobile-menu" aria-label="Toggle menu" onClick={() => setMenuOpen(!menuOpen)}>{menuOpen ? <X /> : <Menu />}</button>
       <nav className={menuOpen ? "nav-links open" : "nav-links"}>
-        <a href="/partners" onClick={() => setMenuOpen(false)}>AI Team</a><a href="/workspace" onClick={() => setMenuOpen(false)}>My Workspace</a>
-        <button className={view === "calendar" ? "nav-cta active" : "nav-cta"} onClick={() => { setView("calendar"); setMenuOpen(false); }}><CalendarDays size={15}/> Calendar</button>
-        <button className={view === "todos" ? "nav-cta active" : "nav-cta"} onClick={() => { setView("todos"); setMenuOpen(false); }}><Check size={15}/> To-do{accountOpenTodoCount > 0 && <span className="nav-count">{accountOpenTodoCount}</span>}</button>
-        <button className={view === "inbox" ? "nav-cta active" : "nav-cta"} onClick={() => { setView(view === "inbox" ? "home" : "inbox"); setSelectedIdea(null); setMenuOpen(false); }}><Inbox size={15}/> Notes &amp; Ideas{ideas.length > 0 && <span className="nav-count">{ideas.length}</span>}</button>
-        <button className={view === "documents" ? "nav-cta active" : "nav-cta"} onClick={() => { setView("documents"); setMenuOpen(false); }}><FileText size={15}/> Letters &amp; Documents</button>
-        <button className="nav-cta share-cta" onClick={() => { setIdeaTypeDraft("Quick Note"); setCaptureOpen(true); }}>Quick Capture <Plus size={15} /></button>
+        <a href="/partners" onClick={() => setMenuOpen(false)}>{ui("partner")}</a><a href="/workspace" onClick={() => setMenuOpen(false)}>{ui("workspace")}</a>
+        <button className={view === "calendar" ? "nav-cta active" : "nav-cta"} onClick={() => { setView("calendar"); setMenuOpen(false); }}><CalendarDays size={15}/> {ui("calendarTitle")}</button>
+        <button className={view === "todos" ? "nav-cta active" : "nav-cta"} onClick={() => { setView("todos"); setMenuOpen(false); }}><Check size={15}/> {ui("todosTitle")}{accountOpenTodoCount > 0 && <span className="nav-count">{accountOpenTodoCount}</span>}</button>
+        <button className={view === "inbox" ? "nav-cta active" : "nav-cta"} onClick={() => { setView(view === "inbox" ? "home" : "inbox"); setSelectedIdea(null); setMenuOpen(false); }}><Inbox size={15}/> {ui("inboxTitle")}{ideas.length > 0 && <span className="nav-count">{ideas.length}</span>}</button>
+        <button className={view === "documents" ? "nav-cta active" : "nav-cta"} onClick={() => { setView("documents"); setMenuOpen(false); }}><FileText size={15}/> {ui("documentsTitle")}</button>
+        <button className="nav-cta share-cta" onClick={() => { setIdeaTypeDraft("Quick Note"); setCaptureOpen(true); }}>{ui("capture")} <Plus size={15} /></button>
         <AccountControl />
       </nav>
     </header>
@@ -2100,7 +2131,8 @@ function HomeContent() {
     </aside>}
 
     {!hydrated || (isSupabaseConfigured() && !authReady) ? <div className="wrap auth-gate-loading" role="status">Checking your sign-in…</div> : <>
-    {view !== "documents" && <div className="wrap local-data-notice" role="status"><b>Data storage</b><span>{workflowAccount.status === "unavailable" ? "Sign in to access cloud Notes & Ideas, To-do, Calendar and your private documents. Existing browser To-dos and Calendar events remain local." : workflowOwnerId ? "Notes & Ideas, new To-dos and Calendar events save to your signed-in account. Existing browser To-dos and Calendar events stay separate until reviewed; browser notes stay separate until you confirm an import. Letters & Documents use your private Supabase library." : "This is demo mode. Notes & Ideas, To-do, and Calendar are stored only in this browser and are not synced to an account. Letters & Documents require sign-in."}</span></div>}
+    {view !== "documents" && <div className="wrap local-data-notice" role="status"><b>{ui("storage")}</b>
+      <span>{ui(workflowAccount.status === "unavailable" ? "storageAuth" : workflowOwnerId ? "storageCloud" : "storageLocal")}</span></div>}
     {(view === "calendar" || view === "todos") && <TaskCreationBridge workspaceData={unifiedData} />}
     {(view === "calendar" || view === "todos") && visibleStorageError && <div className="storage-error" role="alert">{visibleStorageError}</div>}
 
@@ -2133,12 +2165,21 @@ function HomeContent() {
             <div><b>Quick Capture</b><small>Start with a note. Organize it later.</small></div>
           </div>
           <label className="sr-only" htmlFor="idea-inbox-capture">Capture a note, thought, or idea</label>
-          <textarea ref={homeIdeaInputRef} id="idea-inbox-capture" value={homeIdea} onChange={event => { setHomeIdea(event.target.value); setHomeIdeaSaved(false); }} placeholder="What's on your mind? Capture a note, thought, or idea…" rows={2}/>
+          <textarea ref={homeIdeaInputRef} id="idea-inbox-capture" disabled={ideasSaving || uploading || !!photo?.saved} value={homeIdea} onChange={event => { setHomeIdea(event.target.value); setHomeIdeaSaved(false); }} placeholder="What's on your mind? Capture a note, thought, or idea…" rows={2}/>
+          {workflowOwnerId ? <PhotoPicker key={workflowOwnerId} file={photo?.file} busy={ideasSaving || uploading}
+            onChange={file => {
+              if (photo?.saved) setHomeIdea("");
+              setPhotoDraft(file ? { owner: workflowOwnerId, file, id: crypto.randomUUID() } : undefined);
+              setHomeIdeaSaved(false);
+              setStorageError("");
+            }}/> : <small>Demo Mode saves text on this device only. Sign in to save photos across devices.</small>}
+          {photo?.saved && <small role="status">{uploading ? "Uploading private photo…" : "Note saved. Retry the photo upload before leaving."}</small>}
           <div className="idea-quick-capture-footer">
             <span>Saved as a Quick Note. You can change its type later.</span>
-            <button className="button button-dark" type="submit" disabled={!homeIdea.trim() || !storageReady || notesReadFailed || ideasIncomplete || ideasSaving}>{ideasSaving ? "Saving…" : "Save note"} <ArrowUpRight size={15}/></button>
+            <button className="button button-dark" type="submit" disabled={(!homeIdea.trim() && !photo) || !storageReady || notesReadFailed || ideasIncomplete || ideasSaving || uploading}>{uploading ? "Uploading…" : ideasSaving ? "Saving…" : photo?.saved ? "Retry upload" : "Save note"} <ArrowUpRight size={15}/></button>
           </div>
         </form>
+        {photos.failed && <p role="alert">Photos could not be loaded. <button type="button" onClick={photos.refresh}>Retry</button></p>}
         {homeIdeaSaved && <div className="idea-capture-confirm" role="status"><Check size={15}/> Note saved.</div>}
 
         <div className="notes-ai-workbench">
@@ -2174,12 +2215,12 @@ function HomeContent() {
                 const updatedAt = item.updatedAt ?? item.createdAt;
                 const statusClass = status === "In progress" ? "in-progress" : status === "Done" ? "done" : "saved";
                 return <article className="idea-inbox-row" key={item.id}>
-                  <button className={`idea-inbox-row-open${chatNoteId === item.id ? " chat-selected" : ""}`} type="button" aria-pressed={chatNoteId === item.id} onClick={() => { selectNoteForAIChat(item.id); setOpenIdeaMenuId(null); }} aria-label={"Select note for AI Team chat: " + display.title}>
+                  <button className={`idea-inbox-row-open${chatNoteId === item.id ? " chat-selected" : ""}`} type="button" aria-pressed={chatNoteId === item.id} onClick={() => { selectNoteForAIChat(item.id); setOpenIdeaMenuId(null); }} aria-label={"Select note for AI Partner chat: " + display.title}>
                     <BookOpen size={22} strokeWidth={1.8}/>
                     <span className="idea-inbox-row-main">
                       <b>{display.title}</b>
                       <small>{display.summary}</small>
-                    <span className="idea-inbox-row-meta"><span className="note-type-pill">{noteType(item)}</span><span className={"idea-inbox-status-pill " + statusClass}>{status}</span><time>Created {formatDate(item.createdAt)}{updatedAt !== item.createdAt ? ` · Updated ${formatDate(updatedAt)}` : ""}</time><span className="note-ai-select-action">{chatNoteId === item.id ? "Selected for AI Team" : "Select for AI Team"}</span></span>
+                    <span className="idea-inbox-row-meta"><span className="note-type-pill">{noteType(item)}</span><span className={"idea-inbox-status-pill " + statusClass}>{status}</span><time>Created {formatDate(item.createdAt)}{updatedAt !== item.createdAt ? ` · Updated ${formatDate(updatedAt)}` : ""}</time><span className="note-ai-select-action">{chatNoteId === item.id ? "Selected for AI Partner" : "Select for AI Partner"}</span></span>
                     </span>
                   </button>
                   <div className="idea-inbox-row-menu-wrap">
@@ -2188,12 +2229,13 @@ function HomeContent() {
                       <button type="button" role="menuitem" onClick={() => { setOpenIdeaMenuId(null); setSelectedIdea(item); }}>Open details</button>
                       <button type="button" role="menuitem" onClick={() => addNoteToTodo(item)}>Add to To-do</button>
                       <button type="button" role="menuitem" onClick={() => scheduleNoteInCalendar(item)}>Schedule in Calendar</button>
-                      <button type="button" role="menuitem" onClick={() => { selectNoteForAIChat(item.id); setOpenIdeaMenuId(null); }}>Ask AI Team</button>
+                      <button type="button" role="menuitem" onClick={() => { selectNoteForAIChat(item.id); setOpenIdeaMenuId(null); }}>{ui("ask")}</button>
                       <button type="button" role="menuitem" onClick={() => { setOpenIdeaMenuId(null); setSelectedIdea(item); void analyzeIdea(item); }}>Organize with AI</button>
                       <button type="button" role="menuitem" onClick={() => { setOpenIdeaMenuId(null); openEditor(item); }}>Edit note</button>
                       <button type="button" role="menuitem" className="danger" disabled={ideasIncomplete || ideasSaving} onClick={() => { setOpenIdeaMenuId(null); void deleteIdea(item); }}>Delete note</button>
                     </div>}
                   </div>
+                  {workflowOwnerId && photos.has(item.id) && <SavedPhoto owner={workflowOwnerId} id={item.id} refresh={photos.refresh}/>}
                 </article>;
                 })}</div>
               </section>)}
@@ -2201,7 +2243,7 @@ function HomeContent() {
           )}
           {storageError && <p className="storage-error" role="alert">{storageError}</p>}
         </section>
-        <NotesAIChat key={`${workflowOwnerId ?? "signed-out"}:${selectedChatNote?.id ?? "no-note"}`} note={selectedChatNote} currentViewNotes={visibleInboxIdeas} currentViewKey={currentViewKey} currentViewReady={storageReady} selectionIntent={notesChatSelectionIntent} userId={workflowOwnerId} accountStatus={workflowAccount.status} panelOpen={notesChatOpen} onTogglePanel={() => setNotesChatOpen(open => !open)} onConfirmAction={confirmNotesChatAction} />
+        <NotesAIChat hasPhoto={!!selectedChatNote && photos.has(selectedChatNote.id)} key={`${workflowOwnerId ?? "signed-out"}:${selectedChatNote?.id ?? "no-note"}`} note={selectedChatNote} currentViewNotes={visibleInboxIdeas} currentViewKey={currentViewKey} currentViewReady={storageReady} selectionIntent={notesChatSelectionIntent} userId={workflowOwnerId} accountStatus={workflowAccount.status} panelOpen={notesChatOpen} onTogglePanel={() => setNotesChatOpen(open => !open)} onConfirmAction={confirmNotesChatAction} />
         </div>
       </section>
     ) : view === "calendar" ? <section className="planner-page wrap calendar-page-redesign">
@@ -2275,14 +2317,16 @@ function HomeContent() {
             <div className="document-link-actions"><button className="button button-dark" type="submit">{editingCalendarEvent?.scopeKey === plannerScopeKey ? "Save event changes" : <><Plus size={14}/> {eventCreateLinkedTask ? "Add event & linked To-do" : "Add event"}</>}</button><button className="button button-outline-light" type="button" onClick={resetCalendarEventForm}>Cancel</button></div>
           </form>}
         </aside>
-        <section className="calendar-ai-planner" aria-labelledby="calendar-ai-planner-title"><div className="calendar-ai-planner-heading"><Sparkles size={16}/><div><div className="section-kicker">AI TEAM · PLANNER</div><h2 id="calendar-ai-planner-title">Plan with your AI Planner</h2></div></div><PlannerAIChat key={`calendar-ai-chat-${workflowOwnerId ?? "local"}`} scope="calendar" context={calendarAIContext} userId={workflowOwnerId} onConfirm={(change, conversationId) => confirmAIPlannerChange(change, conversationId)}/></section>
+        <section className="calendar-ai-planner" aria-labelledby="calendar-ai-planner-title"><div className="calendar-ai-planner-heading"><Sparkles size={16}/><div><div className="section-kicker">{ui("partner")}</div><h2 id="calendar-ai-planner-title">{ui("plan")}</h2></div></div><PlannerAIChat key={`calendar-ai-chat-${workflowOwnerId ?? "local"}`} scope="calendar" context={calendarAIContext}
+          calendarStatus={calendarCloud.mutating || workflowAccount.status === "loading" ? "loading" : unifiedData.collections.calendarEvents.status}
+          demoEvents={!cloudTaskMode ? actualCalendarEvents.filter(event => !event.ownerId) : undefined} userId={workflowOwnerId} onConfirm={(change, conversationId) => confirmAIPlannerChange(change, conversationId)}/></section>
       </div>
     </section> : view === "todos" ? <section className="planner-page wrap">
 
 
       <button className="planner-back" onClick={() => setView("home")}><ArrowLeft size={14}/> Back to AIASK</button><div className="planner-page-heading"><div><div className="section-kicker">SMALL STEPS, KEPT VISIBLE</div><h1>Your <em>To-do list.</em></h1><p>Set a due date to add the task to Calendar automatically. Add a reminder and AIASK will bring the next step back at the time you choose.</p></div><div className="planner-total"><Check size={17}/><span>{openTodos.length} open</span></div></div>
       {cloudTaskMode && workflowOwnerId && <TaskMigration key={`task-migration-${workflowOwnerId}`} userId={workflowOwnerId} onImported={taskCloud.reload} />}
-      <PlannerAIChat key={`todo-ai-chat-${workflowOwnerId ?? "local"}`} scope="todos" context={todosAIContext} userId={workflowOwnerId} onConfirm={(change, conversationId) => confirmAIPlannerChange(change, conversationId)} />
+      <PlannerAIChat key={`todo-ai-chat-${workflowOwnerId ?? "local"}`} scope="todos" context={todosAIContext} taskStatus={taskCloud.mutating ? "loading" : unifiedData.collections.tasks.status} userId={workflowOwnerId} onConfirm={(change, conversationId) => confirmAIPlannerChange(change, conversationId)} />
       {cloudTaskMode && <div className="planner-sync-hint" role="status">Cloud To-dos are saved to your signed-in account. Existing browser To-dos remain here and are not imported automatically.</div>}
       {cloudTaskMode && taskCloud.error && <div className="reminder-error" role="alert">{taskCloud.error} <button type="button" onClick={() => void taskCloud.reload()} disabled={taskCloud.loading}>Retry</button></div>}
       {cloudTaskMode && taskCloud.loading && visibleTodos.length === 0 && <p role="status">Loading your cloud To-dos…</p>}
@@ -2392,15 +2436,15 @@ function HomeContent() {
             {noteType(selectedIdea) === "Action Item" && <div className="note-action-item-help"><p>Action Items stay in Notes &amp; Ideas until you choose to create a task.</p><button type="button" className="button button-outline-light" onClick={() => prepareTodoFromNote(selectedIdea)}>Prepare a To-do draft <ArrowRight size={14}/></button><small>Review and edit it before adding it. To set a follow-up later, connect the saved task in Workspace.</small></div>}
 
             <section className="idea-analysis" aria-labelledby="idea-analysis-heading">
-              <div className="idea-analysis-heading"><div><span className="section-kicker">AI GUIDE</span><h3 id="idea-analysis-heading">Organize with AI</h3></div><Sparkles size={17}/></div>
-              <p className="idea-analysis-intro">Ask AI Guide for a perspective, useful questions, and a possible next step. Your saved note stays unchanged.</p>
+              <div className="idea-analysis-heading"><div><span className="section-kicker">{ui("partner")}</span><h3 id="idea-analysis-heading">Organize with AI</h3></div><Sparkles size={17}/></div>
+              <p className="idea-analysis-intro">Ask AI Partner for a perspective, useful questions, and a possible next step. Your saved note stays unchanged.</p>
               <button className="button button-dark idea-analysis-button" type="button" onClick={() => void analyzeIdea(selectedIdea)} disabled={analyzingIdeaId !== null}>
                 <Sparkles size={15}/>{isAnalyzing ? "Organizing..." : currentAnalysis ? "Organize again" : "Organize with AI"}
               </button>
-              {isAnalyzing && <div className="idea-analysis-loading" role="status" aria-live="polite"><span/> AI Guide is reviewing your note...</div>}
+              {isAnalyzing && <div className="idea-analysis-loading" role="status" aria-live="polite"><span/> AI Partner is reviewing your note...</div>}
               {currentAnalysisError && <p className="idea-analysis-error" role="alert">{currentAnalysisError}</p>}
               {currentAnalysis && <div className="idea-analysis-result">
-                {!currentAnalysis.saved && <p className="idea-analysis-save-note" role="status">AI Guide responded, but the conversation could not be saved.</p>}
+                {!currentAnalysis.saved && <p className="idea-analysis-save-note" role="status">AI Partner responded, but the conversation could not be saved.</p>}
                 <article><h4>Perspective</h4><p>{currentAnalysis.result.perspective}</p></article>
                 <article><h4>Questions to consider</h4><ul>{currentAnalysis.result.questions.map((question, index) => <li key={index}>{question}</li>)}</ul></article>
                 <article><h4>Risks</h4><ul>{currentAnalysis.result.risks.map((risk, index) => <li key={index}>{risk}</li>)}</ul></article>
@@ -2411,7 +2455,7 @@ function HomeContent() {
             </section>
 
             <div className="idea-actions idea-drawer-actions">
-              <a className="button button-outline-light" href={`/partners?ideaId=${encodeURIComponent(selectedIdea.id)}`}><MessageCircleQuestion size={15}/> Ask AI Team</a>
+              <a className="button button-outline-light" href={`/partners?ideaId=${encodeURIComponent(selectedIdea.id)}`}><MessageCircleQuestion size={15}/> {ui("ask")}</a>
               <button className="button button-outline-light" type="button" onClick={() => openCheckIn(selectedIdea.id)}><Sparkles size={15}/> Continue with AIASK</button>
               <button className="button button-outline-light" type="button" disabled={ideasIncomplete || ideasSaving} onClick={() => openEditor(selectedIdea)}><Pencil size={15}/> Edit note</button>
               <button className="icon-button danger" type="button" aria-label="Delete note" disabled={ideasIncomplete || ideasSaving} onClick={() => { void deleteIdea(selectedIdea); }}><Trash2 size={16}/> Delete</button>
@@ -2439,12 +2483,12 @@ function HomeContent() {
           <article className="checkin-item"><div className="checkin-item-meta"><span><Lightbulb size={14}/> ORIGINAL IDEA</span><time>Saved {formatDate(checkInIdea.createdAt)}</time></div><p>{checkInIdea.text}</p></article>
 
           <section className="checkin-review" aria-labelledby="checkin-review-title">
-            <div className="checkin-review-head"><div><span className="section-kicker">AI TEAM</span><h3 id="checkin-review-title">AI Team Review</h3></div>
-              <label className="checkin-role-picker"><span>Choose a partner</span><select aria-label="Choose an AI partner" value={reviewPartnerRole} onChange={event => setReviewPartnerRole(event.target.value as PartnerRole)}>{AI_PARTNER_OPTIONS.map(partner => <option key={partner.id} value={partner.id}>{partner.name}</option>)}</select></label>
+            <div className="checkin-review-head"><div><span className="section-kicker">{ui("partner")}</span><h3 id="checkin-review-title">AI Partner Review</h3></div>
+              {!SIMPLE_MODE && <label className="checkin-role-picker"><span>Choose a partner</span><select aria-label="Choose an AI partner" value={reviewPartnerRole} onChange={event => setReviewPartnerRole(event.target.value as PartnerRole)}>{AI_PARTNER_OPTIONS.map(partner => <option key={partner.id} value={partner.id}>{partner.name}</option>)}</select></label>}
             </div>
             {!checkInAnalysis && !isAnalyzingCheckInIdea && !checkInAnalysisError && <p className="checkin-review-intro">Ask an AI partner to help you clarify this idea, evaluate risks, or identify a useful next step.</p>}
             <button type="button" className="button button-dark checkin-ai-button" onClick={() => void analyzeIdea(checkInIdea, reviewPartnerRole)} disabled={analyzingIdeaId !== null || refiningNextStep || checkInSaving}>
-              {isAnalyzingCheckInIdea ? "Reviewing…" : checkInAnalysisError ? "Retry AI Team Review" : checkInAnalysis ? "Ask AI Team again" : "Ask AI Team"}
+              {isAnalyzingCheckInIdea ? "Reviewing…" : checkInAnalysisError ? "Retry AI Partner Review" : checkInAnalysis ? "Ask AI Partner again" : "Ask AI Partner"}
               {!isAnalyzingCheckInIdea && <Sparkles size={14}/>}
             </button>
             {isAnalyzingCheckInIdea && <p className="checkin-ai-status" role="status">{aiPartnerName(reviewPartnerRole)} is reviewing your idea…</p>}

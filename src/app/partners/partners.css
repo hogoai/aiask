@@ -362,3 +362,51 @@
 .partners-storage-note { border: 1px solid rgba(115, 100, 237, .13); background: rgba(115, 100, 237, .045); color: #696879; }
 .partners-storage-error { border: 1px solid rgba(180, 67, 76, .2); background: #fff7f7; color: #a63d47; }
 .partners-storage-error a { margin-left: 4px; color: #554bc0; font-weight: 700; }
+
+/* A single question and conversation, with response tools below the thread. */
+.partners-workspace-shell.simple-partner { max-width: 1080px; }
+.simple-partner .partners-workspace-grid {
+  grid-template-columns: minmax(260px, 2fr) minmax(0, 3fr);
+  gap: 20px;
+}
+.simple-partner .partners-team-area { grid-area: 2 / 1 / 3 / -1; }
+.simple-partner .partners-chat-panel {
+  grid-area: 1 / 2;
+  min-width: 0;
+  position: static;
+  min-height: 0;
+  height: auto;
+  overflow: visible;
+}
+.simple-partner .chat-history { flex: auto; max-height: 55dvh; }
+.simple-partner .focus-card textarea { min-height: 150px; font-size: 16px; }
+.simple-partner .chat-panel-header { background: var(--brand-soft); border-radius: 12px 12px 0 0; }
+.simple-partner .chat-panel-title h2 { color: var(--brand); }
+.simple-partner .chat-message { overflow-wrap: anywhere; }
+@media (max-width: 760px) {
+  .simple-partner .partners-workspace-grid { display: flex; flex-direction: column; align-items: stretch; gap: 14px; }
+  .simple-partner .partners-team-area { order: 3; }
+  .simple-partner .partners-context-rail { display: contents; }
+  .simple-partner :is(.related-card,.past-sessions-card) { order: 4; }
+  .simple-partner .focus-card textarea { min-height: 96px; }
+}
+.partner-context > summary {
+  padding: 14px 18px;
+  cursor: pointer;
+  font-size: 14px;
+  color: var(--brand);
+}
+.simple-partner .chat-empty { min-height: 84px; }
+.simple-partner .partners-team-area > summary { cursor: pointer; font-weight: 600; color: var(--brand); }
+.simple-partner .partners-team-area[open] > summary { margin-bottom: 14px; }
+.simple-partner .partner-context > summary { padding-inline: 0; }
+.simple-partner .chat-generate-button {
+  background: var(--brand);
+  color: white;
+  width: 100%;
+  min-height: 44px;
+  border-radius: 10px;
+}
+.simple-partner .chat-generate-button:disabled { opacity: .58; }
+.simple-partner .partners-chat-panel { min-height: 270px; }
+.simple-partner .chat-history { flex: 1 1 auto; }

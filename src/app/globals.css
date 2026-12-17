@@ -425,3 +425,21 @@
   .calendar-day-number{font-size:10px}
   .calendar-due-task .priority-control{display:none}
 }
+
+footer.preview-build {
+  padding: 12px 16px calc(12px + env(safe-area-inset-bottom));
+  font: 12px/1.5 system-ui, sans-serif;
+  text-align: center;
+  opacity: .75;
+}
+
+.note-photo{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:var(--text-xs);color:var(--muted)}
+.note-photo label,.note-photo button{position:relative;display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:44px;padding:8px 13px;border:1px solid var(--brand-line);border-radius:11px;background:var(--brand-soft);color:var(--brand);font-weight:600;cursor:pointer}
+.note-photo label:focus-within{outline:2px solid var(--brand)}
+.note-photo input[type=file]{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
+.note-photo img{width:auto;max-width:100%;max-height:160px;border-radius:10px;object-fit:contain;image-orientation:from-image}
+.note-photo.saved-photo{grid-column:1/-1;padding:0 10px 12px}
+.note-photo.saved-photo img{width:100%;max-height:70dvh}
+.note-photo [role=alert]{color:#9e342b}
+.idea-quick-capture textarea{scroll-margin-block:90px}
+.note-photo-consent{display:flex;align-items:flex-start;gap:8px;padding:10px 16px;font-size:var(--text-xs);line-height:1.55;color:var(--muted)}.note-photo-consent input{accent-color:var(--brand);min-width:18px;height:18px}

@@ -80,7 +80,7 @@ export async function GET(_request: NextRequest, context: RouteContext) {
   } catch (error) {
     const dbError = error as { code?: string; message?: string };
     if (isMissingConversationSchema(dbError)) {
-      return jsonError(503, "conversation_storage_unavailable", "Apply the AI Pilot conversation migration in Supabase, then reload this page.");
+      return jsonError(503, "conversation_storage_unavailable", "Apply the AI conversation migration in Supabase, then reload this page.");
     }
     console.error("ai.conversation.read.failed", { userId: auth.userId, code: dbError.code ?? null });
     return jsonError(500, "conversation_read_failed", "This AI conversation could not be opened.");
@@ -182,7 +182,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
   } catch (error) {
     const dbError = error as { code?: string; message?: string };
     if (isMissingConversationSchema(dbError)) {
-      return jsonError(503, "conversation_storage_unavailable", "Apply the AI Pilot conversation migration in Supabase, then retry saving.");
+      return jsonError(503, "conversation_storage_unavailable", "Apply the AI conversation migration in Supabase, then retry saving.");
     }
     console.error("ai.conversation.save_retry.failed", { userId: auth.userId, conversationId: id, code: dbError.code ?? null });
     return jsonError(503, "conversation_save_failed", "Save failed. Your generated answer is still on this page; retry when storage is available.");
