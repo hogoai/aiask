@@ -33,7 +33,7 @@ export const capabilities: Record<string, Definition> = {
   Workspace: { match: /workspace|overview|工作区|工作空间/i, aiSuggestions: true, confirmation: true, inApp: false,
     description: "Overview of ideas, tasks, calendar and progress in the personal Workspace." },
   "Letters & Documents": { match: /documents?|letters?|信件|文档|文件/i, source: "document", aiSuggestions: true, confirmation: true, inApp: false,
-    description: "Private documents. Only explicitly authorized context can be discussed. Review links to tasks or events before saving." },
+    description: "Private documents. Only an explicitly selected file can be analyzed with DeepSeek. PDF coverage is limited to four pages per request. Review links to tasks or events before saving." },
   "Proactive Insights": { match: /proactive|follow.up|主动|跟进/i, source: "proactive", aiSuggestions: true, confirmation: true, inApp: true,
     description: "Workspace → Proactive Insights → Connect a task. Proactive questions, daily question limits and Reminder categories are configurable. These are separate from timed reminders." },
   "Daily Briefing": { match: /daily briefing|daily summary|每日简报|每日摘要/i, aiSuggestions: false, confirmation: false, inApp: false,

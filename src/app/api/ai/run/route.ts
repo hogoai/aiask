@@ -1,3 +1,7 @@
+import { analyzeDocument } from "../../../../lib/documents/vision";
+import { DocumentError } from "../../../../lib/documents/visual-source";
+
+export const maxDuration = 90;
 import { lookupKind, plannerSnapshot } from "../../../../lib/planner/lookup";
 import { listPersonalTasks } from "../../../../lib/tasks/server-service";
 import { cloudCalendarQuery, localCalendarRecords, localParts } from "../../../../lib/calendar/query";
@@ -247,6 +251,10 @@ export async function POST(request: NextRequest) {
     ? runRequest.input.context.ideaId
     : undefined;
   const selectedDocumentId = runRequest.input.context?.selectedDocumentId;
+  const original = runRequest.input.context?.readOriginal && selectedDocumentId;
+  if (original && (!isObject(body) || body.expectedUserId !== userId || followUp?.notesChat || followUp?.plannerChat || followUp?.workspaceNotesScope)) {
+    return jsonError(400, "invalid_document_context", "Select the file in Letters & Documents.");
+  }
   const contextRequested = Boolean(contextOptions && Object.values(contextOptions).some(Boolean));
   let contextReceipt: Awaited<ReturnType<typeof buildAuthenticatedAIWorkspaceContext>>["receipt"] | undefined;
 
@@ -481,7 +489,9 @@ export async function POST(request: NextRequest) {
             "The requested planner records could not be verified. Please retry.", undefined, { conversationId, userMessageId, historySaved: true });
         }
       }
-      const completion = calendarAnswer ? {
+      const completion = original
+        ? await analyzeDocument(supabase, userId, original, followUp.input.userMessage, followUp.input.context, storedHistory)
+        : calendarAnswer ? {
         answer: calendarAnswer, model: "calendar", plannerChange: undefined, notesActions: undefined,
         usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
       } : await runPartnerFollowUpWithOpenAI(
@@ -519,6 +529,7 @@ export async function POST(request: NextRequest) {
         "follow_up",
         completion.answer,
         {
+          ...(original ? { sourceDocumentId: original } : {}),
           model: completion.model,
           usage: completion.usage,
           ...(followUp.plannerChat && !calendarZone && completion.plannerChange ? { plannerChange: completion.plannerChange } : {}),
@@ -540,7 +551,9 @@ export async function POST(request: NextRequest) {
     }
 
     if (!livePartnerId) return jsonError(400, "invalid_partner", "This conversation is unavailable. Reopen AI Partner.");
-    const completion = await runPartnerWithOpenAI(runRequest.input);
+    const completion = original
+      ? await analyzeDocument(supabase, userId, original, runRequest.input.userMessage, runRequest.input.context)
+      : await runPartnerWithOpenAI(runRequest.input);
     const responseContent = formatPartnerResponse(completion.result);
     const outputCandidate = {
       partnerRole: livePartnerId,
@@ -561,7 +574,7 @@ export async function POST(request: NextRequest) {
       userMessageId,
       "structured_response",
       responseContent,
-      { model: completion.model, usage: completion.usage, structuredResponse: completion.result, ...(contextReceipt ? { workspaceContextReceipt: contextReceipt } : {}) },
+      { ...(original ? { sourceDocumentId: original } : {}), model: completion.model, usage: completion.usage, structuredResponse: completion.result, ...(contextReceipt ? { workspaceContextReceipt: contextReceipt } : {}) },
     );
     console.info("ai.request.completed", {
       userId,
@@ -577,6 +590,7 @@ export async function POST(request: NextRequest) {
     await setUserMessageStatus(supabase, userId, userMessageId, "failed");
     await supabase.from("ai_conversations").update({ updated_at: new Date().toISOString() }).eq("id", conversationId).eq("user_id", userId);
     const retryDetails = { conversationId, userMessageId, historySaved: true };
+    if (error instanceof DocumentError) return jsonError(error.status, "document_analysis_failed", error.message, undefined, retryDetails);
     if (error instanceof AIConfigurationError) {
       console.warn("ai.request.unavailable", { userId, role: requestRole, status: "configuration_missing", durationMs: elapsed });
       return jsonError(503, "ai_not_configured", "The server DeepSeek API key is missing. Add it to .env.aiask-dev.local and restart the DEV server.", undefined, retryDetails);

@@ -22,6 +22,10 @@
 .document-copy strong{overflow:hidden;font:600 var(--text-sm) var(--display);text-overflow:ellipsis;white-space:nowrap}
 .document-copy>span,.document-copy small{overflow:hidden;color:var(--muted);font-size:var(--text-xs);text-overflow:ellipsis;white-space:nowrap}
 .document-open>svg{color:var(--muted)}
+.document-sharing{display:block;margin:8px 0 0 53px;line-height:1.55;color:var(--muted);font-size:var(--text-xs)}
+.document-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:10px;margin:0;overflow-wrap:anywhere;font-size:var(--text-xs)}
+.document-fields dt{font-weight:600;text-transform:capitalize}
+.document-fields dd{margin:3px 0 0}
 .document-actions{display:flex;align-items:center;gap:7px;margin:12px 0 0 53px;flex-wrap:wrap}
 .document-actions button,.document-next-step button{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:31px;padding:6px 9px;border:1px solid var(--line);border-radius:18px;background:var(--surface);color:var(--ink);font:600 var(--text-xs) var(--sans);cursor:pointer}
 .document-actions button:hover,.document-next-step button:hover{border-color:var(--brand-line);background:var(--brand-soft)}
@@ -107,7 +111,7 @@
   .document-preview-header-actions{gap:5px}
   .document-preview-header-actions>a{min-height:32px;padding:6px 8px}
   .document-item{padding:15px 13px}
-  .document-actions,.document-extracted,.document-explanation{margin-left:0}
+  .document-sharing,.document-actions,.document-extracted,.document-explanation{margin-left:0}
   .document-actions{gap:6px}
   .document-actions button{min-height:36px}
   .document-actions .document-delete{margin-left:0}

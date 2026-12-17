@@ -96,7 +96,7 @@ const workMemorySchema = {
 
 const MODEL_REQUEST_TIMEOUT_MS = 60_000;
 
-function getModelConfiguration() {
+export function getModelConfiguration() {
   const apiKey = process.env.DEEPSEEK_API_KEY?.trim();
   if (!apiKey || apiKey === "your_deepseek_api_key_here") {
     throw new AIConfigurationError("The server-side DeepSeek API key is not configured.");

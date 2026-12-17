@@ -31,6 +31,8 @@ export type AIASKWorkspaceContextOptions = {
 export type AIASKContext = {
   ideaId?: string;
   selectedDocumentId?: string;
+  readOriginal?: true;
+  officeText?: string;
   projectId?: string;
   goal?: string;
   currentDate?: string;
@@ -318,6 +320,15 @@ function validateContext(value: unknown): ValidationResult<AIASKContext | undefi
       return { success: false, error: "context.selectedDocumentId must be a valid document ID." };
     }
     context.selectedDocumentId = value.selectedDocumentId;
+  }
+  if (value.readOriginal !== undefined || value.officeText !== undefined) {
+    if (value.readOriginal !== true || !context.selectedDocumentId || value.ideaId !== undefined)
+      return { success: false, error: "Select one private file to analyze." };
+    context.readOriginal = true;
+    if (value.officeText !== undefined) {
+      if (!isNonEmptyString(value.officeText, 24000)) return { success: false, error: "Invalid Office excerpt." };
+      context.officeText = value.officeText;
+    }
   }
 
   if (value.calendarTimeZone !== undefined) {
