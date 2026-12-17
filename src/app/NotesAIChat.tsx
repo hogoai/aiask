@@ -26,6 +26,7 @@ type ContextScope = "selected-note" | "current-view" | "workspace-notes";
 type ActionResult = { ok: boolean; message: string };
 
 type Props = {
+  hasPhoto?: boolean;
   note: IdeaRecord | null;
   currentViewNotes: IdeaRecord[];
   currentViewKey: string;
@@ -60,9 +61,10 @@ function noteRoleKey(userId: string) {
   return `aiask-notes-chat-role:v1:${userId}`;
 }
 
-export default function NotesAIChat({ note, currentViewNotes, currentViewKey, currentViewReady, selectionIntent, userId, accountStatus, panelOpen, onTogglePanel, onConfirmAction }: Props) {
+export default function NotesAIChat({ note, hasPhoto, currentViewNotes, currentViewKey, currentViewReady, selectionIntent, userId, accountStatus, panelOpen, onTogglePanel, onConfirmAction }: Props) {
   const ui = useTranslations("simple");
   const [scope, setScope] = useState<ContextScope>(note ? "selected-note" : "current-view");
+  const [sharePhoto, setSharePhoto] = useState(false);
   const [partnerRole, setPartnerRole] = useState<PartnerRole>(() => {
     // The parent keys the chat by account and note. Restore legacy history without a selector.
     try {
@@ -297,7 +299,7 @@ export default function NotesAIChat({ note, currentViewNotes, currentViewKey, cu
     setError("");
     setNotice("");
     setSending(true);
-    const localId = retry?.localId ?? `pending-${crypto.randomUUID()}`;
+    const localId = retry?.localId ?? crypto.randomUUID();
     const userMessage: ChatMessage = { id: localId, role: "user", content, status: "pending" };
     const displayedMessages = retry
       ? messages.map(message => message.id === retry.localId ? { ...message, status: "pending" as const } : message)
@@ -320,6 +322,7 @@ export default function NotesAIChat({ note, currentViewNotes, currentViewKey, cu
         body: JSON.stringify({
           mode: "follow_up",
           notesChat: true,
+          requestId: retry?.messageId ?? localId,
           partnerRole,
           expectedUserId: activeUserId,
           userMessage: content,
@@ -333,7 +336,7 @@ export default function NotesAIChat({ note, currentViewNotes, currentViewKey, cu
           ...(scope === "selected-note" && activeNoteId ? { notesContextKey: `selected-note-${activeNoteId}` } : {}),
           ...(scope === "current-view" ? { notesContextKey: `current-view-${currentViewKey}` } : {}),
           history: requestHistory,
-          ...(scope === "selected-note" && activeNoteId && uuidPattern.test(activeNoteId) ? { context: { ideaId: activeNoteId } } : {}),
+          ...(scope === "selected-note" && activeNoteId && uuidPattern.test(activeNoteId) ? { context: { ideaId: activeNoteId, ...(hasPhoto && sharePhoto ? { includeNotePhoto: true } : {}) } } : {}),
           ...(conversationId ? { conversationId } : {}),
           ...(retry?.messageId ? { retryMessageId: retry.messageId } : {}),
         }),
@@ -379,7 +382,10 @@ export default function NotesAIChat({ note, currentViewNotes, currentViewKey, cu
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    void sendMessage(draft);
+    const last = messages.at(-1);
+    const retry = last?.role === "user" && last.status === "failed" && last.content === draft.trim();
+    if (retry) setDraft("");
+    void sendMessage(draft, retry ? { localId: last.id, messageId: last.retryMessageId } : undefined);
   }
 
   async function applySuggestedAction(messageId: string, actionIndex: number, action: NotesChatAction) {
@@ -415,7 +421,7 @@ export default function NotesAIChat({ note, currentViewNotes, currentViewKey, cu
       <p className="notes-ai-chat-explainer">Choose which authorized notes the AI Partner may use for this conversation.</p>
       <div className="notes-ai-chat-controls">
         <label htmlFor="notes-ai-scope">Context scope</label>
-        <select id="notes-ai-scope" value={scope} onChange={event => { setScope(event.target.value as ContextScope); setError(""); setNotice(""); }} disabled={sending || historyLoading}>
+        <select id="notes-ai-scope" value={scope} onChange={event => { setSharePhoto(false); setScope(event.target.value as ContextScope); setError(""); setNotice(""); }} disabled={sending || historyLoading}>
           <option value="selected-note" disabled={!note}>Selected Note{note ? "" : " (select a note first)"}</option>
           <option value="current-view">Current View ({currentViewNotes.length})</option>
           <option value="workspace-notes" disabled={!authReady}>Authorized Workspace Notes{workspaceScope ? ` (${workspaceScope.totalCount})` : !authReady ? " (sign in required)" : ""}</option>
@@ -470,6 +476,10 @@ export default function NotesAIChat({ note, currentViewNotes, currentViewKey, cu
       {accountMessage && <p className="notes-ai-chat-account" role="status">{accountMessage}{accountStatus === "ready" && !userId && isSupabaseConfigured() && <> <Link href="/login?next=%2F%3Fview%3Dinbox">Sign in</Link></>}</p>}
       {error && <p className="notes-ai-chat-error" role="alert">{error}</p>}
       {notice && <p className="notes-ai-chat-notice" role="status">{notice}</p>}
+      {scope === "selected-note" && hasPhoto && <label className="note-photo-consent">
+        <input type="checkbox" checked={sharePhoto} disabled={sending} onChange={event => setSharePhoto(event.target.checked)}/>
+        Share this note’s original photo with DeepSeek on each send or retry. Only share content you are authorized to disclose.
+      </label>}
       <form className="notes-ai-chat-form" onSubmit={submit}>
         <label className="sr-only" htmlFor="notes-ai-chat-input">Message the AI Partner about your notes</label>
         <textarea id="notes-ai-chat-input" value={draft} onChange={event => { setDraft(event.target.value); setError(""); setNotice(""); }} onKeyDown={event => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} maxLength={1000} rows={3} placeholder={scope === "selected-note" ? "Ask about this note…" : scope === "current-view" ? "Ask about the notes in this view…" : "Ask about your Workspace Notes…"} disabled={!hasContext || !authReady || sending || historyLoading}/>

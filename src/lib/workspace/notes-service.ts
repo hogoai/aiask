@@ -1,3 +1,4 @@
+import { removePhoto } from "./note-photo";
 import { createHash } from "node:crypto";
 import { getCurrentPersonalWorkspace, WorkspaceResolutionError } from "./server";
 import { getAuthorizedWorkspaceIdeas } from "./authorized-ideas";
@@ -137,8 +138,12 @@ export async function updateCloudIdea(id: string, input: NoteWrite, expectedUser
 export async function deleteCloudIdea(id: string, expectedUserId: string) {
   requireNoteId(id);
   const { supabase, workspace } = await verifyExpectedUser(expectedUserId);
-  const { error } = await supabase.from("ideas").delete().eq("id", id).eq("workspace_id", workspace.id);
+  const { data, error } = await supabase.from("ideas").delete().eq("id", id).eq("workspace_id", workspace.id).select("id");
   if (error) throw error;
+  if (data?.length) {
+    try { await removePhoto(supabase, expectedUserId, id); }
+    catch { throw new NotesServiceError("photo_cleanup_failed", 503, "The note was deleted but private photo cleanup could not be verified."); }
+  }
 }
 
 export async function previewLocalIdeaImport(sourceRecordIds: string[], expectedUserId: string) {

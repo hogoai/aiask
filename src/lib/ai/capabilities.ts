@@ -29,7 +29,7 @@ export const capabilities: Record<string, Definition> = {
   "To-do": { match: taskIntent, source: "tasks", aiSuggestions: true, confirmation: true, inApp: true,
     description: "Open To-do, edit an open task, choose a future Reminder time and save. Use an existing linked task instead of creating a duplicate." },
   "Notes & Ideas": { match: /notes?|ideas?|笔记|想法|灵感/i, source: "notes", aiSuggestions: true, confirmation: true, inApp: false,
-    description: "Capture ideas and review suggestions for authorized notes." },
+    description: "Save text and photos privately in signed-in Quick Capture. Only the selected note photo can be shared by explicit opt-in. Demo saves text locally." },
   Workspace: { match: /workspace|overview|工作区|工作空间/i, aiSuggestions: true, confirmation: true, inApp: false,
     description: "Overview of ideas, tasks, calendar and progress in the personal Workspace." },
   "Letters & Documents": { match: /documents?|letters?|信件|文档|文件/i, source: "document", aiSuggestions: true, confirmation: true, inApp: false,

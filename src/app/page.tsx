@@ -5,6 +5,8 @@ import { SIMPLE_MODE } from "../lib/ai/simple-mode";
 import TaskCreationBridge from "./workspace/TaskCreationBridge";
 import { TASK_CREATED_EVENT } from "../lib/proactive/creation";
 import PlannerAIChat from "./PlannerAIChat";
+import { PhotoPicker, SavedPhoto, useNotePhotos } from "./NotePhotos";
+import { uploadPhoto } from "../lib/workspace/note-photo";
 import NotesAIChat from "./NotesAIChat";
 import { applyPlannerChange, buildCalendarPlannerContext, buildTodoPlannerContext } from "../lib/planner/ai-planner";
 
@@ -563,6 +565,11 @@ function HomeContent() {
   const [openIdeaMenuId, setOpenIdeaMenuId] = useState<string | null>(null);
   const [editingIdeaId, setEditingIdeaId] = useState<string | null>(null);
   const [pendingSection, setPendingSection] = useState<string | null>(null);
+  const photos = useNotePhotos(view === "inbox" ? workflowOwnerId : null, notesReloadKey);
+  const [photoDraft, setPhotoDraft] = useState<{ owner: string; file: File; id: string; saved?: boolean }>();
+  const photo = photoDraft?.owner === workflowOwnerId && view === "inbox" ? photoDraft : undefined;
+  const captureLock = useRef(false);
+  const [uploading, setUploading] = useState(false);
   const [homeIdea, setHomeIdea] = useState("");
   const [homeIdeaSaved, setHomeIdeaSaved] = useState(false);
   const homeIdeaInputRef = useRef<HTMLTextAreaElement>(null);
@@ -1080,7 +1087,9 @@ function HomeContent() {
   }
 
   async function deleteIdea(item: IdeaRecord) {
+    if (item.id === photo?.id && uploading) return;
     if (!await persistIdeas(ideas.filter(record => record.id !== item.id))) return;
+    if (photo?.id === item.id) { setPhotoDraft(undefined); setHomeIdea(""); }
     if (!workMemoryIncomplete && workMemory.some(memory => memory.memoId === item.id)) {
       persistWorkMemory(workMemory.filter(memory => memory.memoId !== item.id));
     }
@@ -1099,13 +1108,31 @@ function HomeContent() {
 
   async function captureFromHome(event: React.FormEvent<HTMLFormElement>, type: NoteType = "Idea") {
     event.preventDefault();
-    if (!homeIdea.trim() || !storageReady) return;
-    const record: IdeaRecord = { id: crypto.randomUUID(), text: homeIdea.trim(), createdAt: new Date().toISOString(), status: "Saved", type };
-    if (await persistIdeas([record, ...ideas])) {
-      if (view === "inbox") setSelectedNoteDate(toDateInputValue(new Date(record.createdAt)));
+    if ((!homeIdea.trim() && !photo) || !storageReady || captureLock.current || ideasSaving) return;
+    captureLock.current = true;
+    const record: IdeaRecord = { id: photo?.id ?? crypto.randomUUID(), text: homeIdea.trim() || "Photo note",
+      createdAt: new Date().toISOString(), status: "Saved", type };
+    try {
+      // Save the note first. A failed transfer can be retried without creating a second note.
+      const existing = photo && ideas.find(item => item.id === photo.id);
+      if (!existing && !photo?.saved && !await persistIdeas([record, ...ideas])) return;
+      if (view === "inbox") setSelectedNoteDate(toDateInputValue(new Date(existing?.createdAt ?? record.createdAt)));
+      if (photo) {
+        setUploading(true);
+        setPhotoDraft({ ...photo, saved: true });
+        await uploadPhoto(createClient(), photo.owner, photo.id, photo.file);
+        photos.refresh();
+        setPhotoDraft(undefined);
+      }
       if (view === "inbox") selectNoteForAIChat(record.id);
       setHomeIdea("");
+      setStorageError("");
       setHomeIdeaSaved(true);
+    } catch {
+      setStorageError("Note saved. The photo did not finish uploading. Retry here before leaving this page.");
+    } finally {
+      captureLock.current = false;
+      setUploading(false);
     }
   }
 
@@ -2138,12 +2165,21 @@ function HomeContent() {
             <div><b>Quick Capture</b><small>Start with a note. Organize it later.</small></div>
           </div>
           <label className="sr-only" htmlFor="idea-inbox-capture">Capture a note, thought, or idea</label>
-          <textarea ref={homeIdeaInputRef} id="idea-inbox-capture" value={homeIdea} onChange={event => { setHomeIdea(event.target.value); setHomeIdeaSaved(false); }} placeholder="What's on your mind? Capture a note, thought, or idea…" rows={2}/>
+          <textarea ref={homeIdeaInputRef} id="idea-inbox-capture" disabled={ideasSaving || uploading || !!photo?.saved} value={homeIdea} onChange={event => { setHomeIdea(event.target.value); setHomeIdeaSaved(false); }} placeholder="What's on your mind? Capture a note, thought, or idea…" rows={2}/>
+          {workflowOwnerId ? <PhotoPicker key={workflowOwnerId} file={photo?.file} busy={ideasSaving || uploading}
+            onChange={file => {
+              if (photo?.saved) setHomeIdea("");
+              setPhotoDraft(file ? { owner: workflowOwnerId, file, id: crypto.randomUUID() } : undefined);
+              setHomeIdeaSaved(false);
+              setStorageError("");
+            }}/> : <small>Demo Mode saves text on this device only. Sign in to save photos across devices.</small>}
+          {photo?.saved && <small role="status">{uploading ? "Uploading private photo…" : "Note saved. Retry the photo upload before leaving."}</small>}
           <div className="idea-quick-capture-footer">
             <span>Saved as a Quick Note. You can change its type later.</span>
-            <button className="button button-dark" type="submit" disabled={!homeIdea.trim() || !storageReady || notesReadFailed || ideasIncomplete || ideasSaving}>{ideasSaving ? "Saving…" : "Save note"} <ArrowUpRight size={15}/></button>
+            <button className="button button-dark" type="submit" disabled={(!homeIdea.trim() && !photo) || !storageReady || notesReadFailed || ideasIncomplete || ideasSaving || uploading}>{uploading ? "Uploading…" : ideasSaving ? "Saving…" : photo?.saved ? "Retry upload" : "Save note"} <ArrowUpRight size={15}/></button>
           </div>
         </form>
+        {photos.failed && <p role="alert">Photos could not be loaded. <button type="button" onClick={photos.refresh}>Retry</button></p>}
         {homeIdeaSaved && <div className="idea-capture-confirm" role="status"><Check size={15}/> Note saved.</div>}
 
         <div className="notes-ai-workbench">
@@ -2199,6 +2235,7 @@ function HomeContent() {
                       <button type="button" role="menuitem" className="danger" disabled={ideasIncomplete || ideasSaving} onClick={() => { setOpenIdeaMenuId(null); void deleteIdea(item); }}>Delete note</button>
                     </div>}
                   </div>
+                  {workflowOwnerId && photos.has(item.id) && <SavedPhoto owner={workflowOwnerId} id={item.id} refresh={photos.refresh}/>}
                 </article>;
                 })}</div>
               </section>)}
@@ -2206,7 +2243,7 @@ function HomeContent() {
           )}
           {storageError && <p className="storage-error" role="alert">{storageError}</p>}
         </section>
-        <NotesAIChat key={`${workflowOwnerId ?? "signed-out"}:${selectedChatNote?.id ?? "no-note"}`} note={selectedChatNote} currentViewNotes={visibleInboxIdeas} currentViewKey={currentViewKey} currentViewReady={storageReady} selectionIntent={notesChatSelectionIntent} userId={workflowOwnerId} accountStatus={workflowAccount.status} panelOpen={notesChatOpen} onTogglePanel={() => setNotesChatOpen(open => !open)} onConfirmAction={confirmNotesChatAction} />
+        <NotesAIChat hasPhoto={!!selectedChatNote && photos.has(selectedChatNote.id)} key={`${workflowOwnerId ?? "signed-out"}:${selectedChatNote?.id ?? "no-note"}`} note={selectedChatNote} currentViewNotes={visibleInboxIdeas} currentViewKey={currentViewKey} currentViewReady={storageReady} selectionIntent={notesChatSelectionIntent} userId={workflowOwnerId} accountStatus={workflowAccount.status} panelOpen={notesChatOpen} onTogglePanel={() => setNotesChatOpen(open => !open)} onConfirmAction={confirmNotesChatAction} />
         </div>
       </section>
     ) : view === "calendar" ? <section className="planner-page wrap calendar-page-redesign">

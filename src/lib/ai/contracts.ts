@@ -32,6 +32,7 @@ export type AIASKContext = {
   ideaId?: string;
   selectedDocumentId?: string;
   readOriginal?: true;
+  includeNotePhoto?: true;
   officeText?: string;
   projectId?: string;
   goal?: string;
@@ -321,6 +322,11 @@ function validateContext(value: unknown): ValidationResult<AIASKContext | undefi
     }
     context.selectedDocumentId = value.selectedDocumentId;
   }
+  if (value.includeNotePhoto !== undefined) {
+    if (value.includeNotePhoto !== true || !context.ideaId || !UUID_PATTERN.test(context.ideaId) || context.selectedDocumentId)
+      return { success: false, error: "Select one photo note." };
+    context.includeNotePhoto = true;
+  }
   if (value.readOriginal !== undefined || value.officeText !== undefined) {
     if (value.readOriginal !== true || !context.selectedDocumentId || value.ideaId !== undefined)
       return { success: false, error: "Select one private file to analyze." };
@@ -510,6 +516,10 @@ export function parseAIASKRunRequest(value: unknown): ValidationResult<AIASKRunR
     locale: value.locale,
   });
   if (!parsedInput.success) return parsedInput;
+  if (parsedInput.data.context?.includeNotePhoto && (value.notesChat !== true ||
+    value.notesContextKey !== "selected-note-" + parsedInput.data.context.ideaId || value.workspaceNotesScope === true)) {
+    return { success: false, error: "Photos require explicit Selected Note scope." };
+  }
 
   let retryMessageId: string | undefined;
   if (value.retryMessageId !== undefined) {

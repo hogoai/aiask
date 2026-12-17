@@ -178,6 +178,11 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
   const [pendingReply, setPendingReply] = useState<PendingReply | null>(null);
   const [failedRequest, setFailedRequest] = useState<FailedRequest | null>(null);
   const [conversationSaveError, setConversationSaveError] = useState("");
+  const pendingSend = useRef<{ key: string; id: string } | null>(null);
+  function messageId(key: string, retryId?: string) {
+    if (retryId || pendingSend.current?.key !== key) pendingSend.current = { key, id: retryId ?? crypto.randomUUID() };
+    return pendingSend.current.id;
+  }
   const liveRequest = useRef<AbortController | null>(null);
   const followUpRequest = useRef<AbortController | null>(null);
   const resumeHandled = useRef(false);
@@ -195,6 +200,7 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
   }, []);
 
   const clearLiveResponse = useCallback(() => {
+    pendingSend.current = null;
     liveRequest.current?.abort();
     liveRequest.current = null;
     clearFollowUp();
@@ -353,6 +359,7 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
   }
 
   async function generatePartnerResponse(currentRole: PartnerId, retryMessageId?: string) {
+    if (liveRequest.current || followUpRequest.current) return;
     if (selectedDocumentContext && selectedIdeaId) {
       setLiveError("The selected document and saved Note are out of sync. Reopen the document explanation before generating a perspective.");
       return;
@@ -368,7 +375,6 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
     const partnerId = !SIMPLE_MODE || continuing ? currentRole
       : selectedDocumentContext ? PARTNER_ROLE_ID.knowledgePartner : routeRoles(idea)[0];
     setActivePartnerId(partnerId);
-    liveRequest.current?.abort();
     const controller = new AbortController();
     liveRequest.current = controller;
     setLiveLoading(true);
@@ -395,6 +401,7 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           partnerRole: partnerId,
+          requestId: messageId(JSON.stringify([focusKey, partnerId, idea]), retryMessageId),
           userMessage: idea,
           workspaceContextOptions,
           ...(partnerOwnerId ? { expectedUserId: partnerOwnerId } : {}),
@@ -441,6 +448,7 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
         setConversationFocusByPartner(current => ({ ...current, [partnerId]: focusKey }));
         if (selectedIdeaId) setSessionsRefreshKey(current => current + 1);
       }
+      pendingSend.current = null;
       setLiveResponse(result);
       const usage = data.usage;
       const model = data.model || "AI model";
@@ -634,6 +642,7 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
 
   async function submitFollowUp(event?: FormEvent<HTMLFormElement>, retryMessageId?: string, retryQuestion?: string) {
     event?.preventDefault();
+    if (liveRequest.current || followUpRequest.current) return;
     if (selectedDocumentContext && selectedIdeaId) {
       setFollowUpError("The selected document and saved Note are out of sync. Reopen the document explanation before continuing.");
       return;
@@ -645,15 +654,16 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
       return;
     }
 
+    if (!retryMessageId && failedRequest?.kind === "follow_up" && failedRequest.question === question)
+      retryMessageId = failedRequest.userMessageId;
     const perspectiveContext = JSON.stringify(liveResponse ?? {});
     const previousMessages = followUpMessages;
     const nextHistory: FollowUpMessage[] = retryMessageId
       ? previousMessages
       : [...previousMessages.slice(-6), { role: "user", content: question }];
     const controller = new AbortController();
-    followUpRequest.current?.abort();
     followUpRequest.current = controller;
-    let userQuestionSaved = false;
+    let userQuestionSaved = !!retryMessageId;
     setFollowUpLoading(true);
     setFollowUpError("");
     setFollowUpNeedsSignIn(false);
@@ -674,6 +684,7 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
         body: JSON.stringify({
           mode: "follow_up",
           partnerRole: activePartner.id,
+          requestId: messageId(JSON.stringify([focusKey, activePartner.id, "follow_up", question]), retryMessageId),
           userMessage: question,
           originalIdea: ideaText.trim(),
           perspectiveContext,
@@ -710,7 +721,7 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
           setConversationIdsByPartner(current => ({ ...current, [activePartner.id]: responsePayload.conversationId }));
           setConversationFocusByPartner(current => ({ ...current, [activePartner.id]: focusKey }));
         }
-        userQuestionSaved = responsePayload.historySaved === true;
+        userQuestionSaved = !!retryMessageId || responsePayload.historySaved === true;
         setConversationSaveStatus(userQuestionSaved ? "saved" : "idle");
         if (userQuestionSaved && responsePayload.conversationId && responsePayload.userMessageId) {
           setFailedRequest({ partnerId: activePartner.id, kind: "follow_up", conversationId: responsePayload.conversationId, userMessageId: responsePayload.userMessageId, question });
@@ -728,6 +739,7 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
         setConversationFocusByPartner(current => ({ ...current, [activePartner.id]: focusKey }));
         if (selectedIdeaId) setSessionsRefreshKey(current => current + 1);
       }
+      pendingSend.current = null;
       const completedHistory: FollowUpMessage[] = [...nextHistory, { role: "assistant" as const, content: result.answer }].slice(-8);
       setFollowUpMessages(completedHistory);
       setFollowUpUsage({
@@ -748,7 +760,8 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
     } catch (error) {
       if (controller.signal.aborted) return;
       setFollowUpMessages(userQuestionSaved ? nextHistory : previousMessages);
-      setFollowUp(question);
+      if (retryMessageId && failedRequest) setFailedRequest(failedRequest);
+      setFollowUp(userQuestionSaved ? "" : question);
       setConversationSaveStatus(current => current === "saving" ? "idle" : current);
       setFollowUpError(error instanceof Error ? error.message : "The AI Partner could not complete this follow-up.");
     } finally {

@@ -1,3 +1,4 @@
+import { discussNotePhoto } from "../../../../lib/workspace/note-vision";
 import { analyzeDocument } from "../../../../lib/documents/vision";
 import { DocumentError } from "../../../../lib/documents/visual-source";
 
@@ -251,6 +252,9 @@ export async function POST(request: NextRequest) {
     ? runRequest.input.context.ideaId
     : undefined;
   const selectedDocumentId = runRequest.input.context?.selectedDocumentId;
+  const photoNote = runRequest.input.context?.includeNotePhoto && selectedIdeaId;
+  if (photoNote && (!isObject(body) || body.expectedUserId !== userId))
+    return jsonError(409, "account_changed", "Select the note again.");
   const original = runRequest.input.context?.readOriginal && selectedDocumentId;
   if (original && (!isObject(body) || body.expectedUserId !== userId || followUp?.notesChat || followUp?.plannerChat || followUp?.workspaceNotesScope)) {
     return jsonError(400, "invalid_document_context", "Select the file in Letters & Documents.");
@@ -338,13 +342,31 @@ export async function POST(request: NextRequest) {
   const requestedConversationId = runRequest.input.conversationId ?? null;
   const requestedIdeaId = runRequest.input.context?.ideaId ?? null;
   const linkedIdeaId = requestedIdeaId && UUID_PATTERN.test(requestedIdeaId) ? requestedIdeaId : null;
-  const retryMessageId = runRequest.retryMessageId ?? null;
+  let retryMessageId = runRequest.retryMessageId ?? null;
+  const requestId = isObject(body) ? body.requestId : undefined;
+  if (requestId !== undefined && (typeof requestId !== "string" || !UUID_PATTERN.test(requestId) ||
+      (retryMessageId && retryMessageId !== requestId))) {
+    return jsonError(400, "invalid_request_id", "Invalid message reference.");
+  }
 
   let conversationId = requestedConversationId;
   let userMessageId: string | null = null;
   let createdConversation = false;
   const userMessageContent = followUp ? followUp.input.userMessage : runRequest.input.userMessage;
   try {
+    // A client UUID is also the message primary key. Recover an acknowledgement lost in transit.
+    if (requestId && !retryMessageId) {
+      const client = await createClient();
+      const { data: prior, error } = await client.from("ai_conversation_messages")
+        .select("id,conversation_id,content,status").eq("user_id", userId).eq("role", "user").eq("id", requestId).maybeSingle();
+      if (error) throw error;
+      if (prior) {
+        if (prior.content !== userMessageContent || (conversationId && conversationId !== prior.conversation_id))
+          return jsonError(409, "message_mismatch", "Start a new message for a different question.");
+        conversationId = prior.conversation_id;
+        retryMessageId = requestId;
+      }
+    }
     if (conversationId) {
       const { data: conversation, error } = await (await createClient()).from("ai_conversations")
         .select("id,partner_role,idea_id")
@@ -392,11 +414,27 @@ export async function POST(request: NextRequest) {
         .eq("user_id", userId)
         .maybeSingle();
       if (error) throw error;
-      if (!message || message.role !== "user" || (followUp?.plannerChat && message.content !== userMessageContent) || (message.status !== "failed" && message.status !== "save_failed")) {
+      if (!message || message.role !== "user" || message.content !== userMessageContent)
         return jsonError(409, "message_not_retryable", "This AI request is not available for retry.");
+      if (requestId && (message.status === "completed" || message.status === "save_failed")) {
+        const { data: reply, error: readError } = await supabase.from("ai_conversation_messages")
+          .select("content,metadata,kind").eq("user_id", userId).eq("conversation_id", conversationId)
+          .eq("reply_to_message_id", message.id).eq("role", "assistant").maybeSingle();
+        if (readError) throw readError;
+        if (reply && reply.kind === (followUp ? "follow_up" : "structured_response")) {
+          return NextResponse.json({ partnerRole: requestRole, role: requestRole, conversationId, userMessageId: message.id,
+            response: { summary: reply.content.slice(0, 5000), content: reply.content }, saved: true,
+            ...(followUp ? { answer: reply.content } : { result: reply.metadata?.structuredResponse }),
+          }, { headers: { "Cache-Control": "no-store" } });
+        }
       }
-      const { error: updateError } = await setUserMessageStatus(supabase, userId, message.id, "pending");
+      if (message.status !== "failed" && message.status !== "save_failed")
+        return jsonError(409, "message_not_retryable", "This message is already processing or completed. Reopen the conversation.");
+      const { data: claimed, error: updateError } = await supabase.from("ai_conversation_messages")
+        .update({ status: "pending" }).eq("id", message.id).eq("user_id", userId)
+        .eq("conversation_id", conversationId).eq("status", message.status).select("id").maybeSingle();
       if (updateError) throw updateError;
+      if (!claimed) return jsonError(409, "retry_in_progress", "This message is already being retried.");
       userMessageId = message.id;
     } else {
       if (createdConversation && followUp && !followUp.plannerChat) {
@@ -418,6 +456,7 @@ export async function POST(request: NextRequest) {
         conversation_id: conversationId,
         user_id: userId,
         role: "user",
+        ...(requestId ? { id: requestId } : {}),
         content: userMessageContent,
         kind: followUp || !createdConversation ? "follow_up" : "idea",
         status: "pending",
@@ -463,7 +502,7 @@ export async function POST(request: NextRequest) {
         .limit(6);
       if (historyError) throw historyError;
       const storedHistory: PartnerFollowUpMessage[] = (storedMessages ?? [])
-        .filter(message => message.kind !== "idea")
+        .filter(message => message.kind !== "idea" && (!(original || photoNote) || message.status === "completed"))
         .reverse()
         .map(message => ({ role: message.role as "user" | "assistant", content: message.content.slice(0, 1200) }));
       let calendarAnswer: string | null = null;
@@ -489,8 +528,10 @@ export async function POST(request: NextRequest) {
             "The requested planner records could not be verified. Please retry.", undefined, { conversationId, userMessageId, historySaved: true });
         }
       }
-      const completion = original
-        ? await analyzeDocument(supabase, userId, original, followUp.input.userMessage, followUp.input.context, storedHistory)
+      const completion = photoNote
+        ? await discussNotePhoto(userId, photoNote, followUp.input.userMessage, storedHistory)
+        : original
+        ? await analyzeDocument(supabase, userId, original, followUp.input.userMessage, followUp.input.context, storedHistory, true)
         : calendarAnswer ? {
         answer: calendarAnswer, model: "calendar", plannerChange: undefined, notesActions: undefined,
         usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
@@ -552,7 +593,7 @@ export async function POST(request: NextRequest) {
 
     if (!livePartnerId) return jsonError(400, "invalid_partner", "This conversation is unavailable. Reopen AI Partner.");
     const completion = original
-      ? await analyzeDocument(supabase, userId, original, runRequest.input.userMessage, runRequest.input.context)
+      ? await analyzeDocument(supabase, userId, original, runRequest.input.userMessage, runRequest.input.context, [], true)
       : await runPartnerWithOpenAI(runRequest.input);
     const responseContent = formatPartnerResponse(completion.result);
     const outputCandidate = {
