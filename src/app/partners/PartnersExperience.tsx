@@ -34,7 +34,7 @@ type PendingReply =
   | { kind: "follow_up"; answer: string; model: string; usage?: Record<string, unknown> };
 type FailedRequest = { partnerId: PartnerId; kind: "structured_response" | "follow_up"; conversationId: string; userMessageId: string; question: string };
 type PartnerId = PartnerRole;
-type PartnersExperienceProps = { initialConversationId?: string; initialPartnerId?: string; initialIdeaId?: string; initialDocumentContext?: boolean; initialDocumentContextId?: string };
+type PartnersExperienceProps = { home?: boolean; initialConversationId?: string; initialPartnerId?: string; initialIdeaId?: string; initialDocumentContext?: boolean; initialDocumentContextId?: string };
 type AccountScope = ReturnType<typeof useWorkspaceAccount>;
 type PastSessionsState = { key: string; sessions: PastSession[]; error: string };
 type Partner = {
@@ -132,7 +132,7 @@ export default function PartnersExperience(props: PartnersExperienceProps) {
   return <PartnersExperienceContent key={instanceKey} {...props} workflowAccount={workflowAccount} />;
 }
 
-function PartnersExperienceContent({ initialConversationId, initialPartnerId, initialIdeaId, initialDocumentContext = false, initialDocumentContextId, workflowAccount }: PartnersExperienceProps & { workflowAccount: AccountScope }) {
+function PartnersExperienceContent({ home = false, initialConversationId, initialPartnerId, initialIdeaId, initialDocumentContext = false, initialDocumentContextId, workflowAccount }: PartnersExperienceProps & { workflowAccount: AccountScope }) {
   const t = useTranslations("simple");
   const partnerOwnerId = workflowAccount.status === "ready" ? workflowAccount.userId : null;
   const [savedIdeas, setSavedIdeas] = useState<SavedIdea[]>([]);
@@ -262,7 +262,7 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
         }
         return;
       }
-      const selected = initialIdeaId ? savedNotes.find(item => item.id === initialIdeaId) : savedNotes[0];
+      const selected = initialIdeaId ? savedNotes.find(item => item.id === initialIdeaId) : home ? undefined : savedNotes[0];
       setSelectedDocumentContext(null);
       if (selected) { setIdeaText(selected.text); setSelectedIdeaId(selected.id); }
       else if (initialIdeaId) setLiveError(partnerOwnerId ? "That saved note is not available in this account. Open Notes & Ideas and choose another note." : "That saved note is not available in this browser. Choose another note or write a different thought.");
@@ -287,7 +287,7 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
     }
     })();
     return () => { active = false; };
-  }, [workflowAccount.status, partnerOwnerId, initialIdeaId, initialDocumentContext, initialDocumentContextId, clearLiveResponse]);
+  }, [home, workflowAccount.status, partnerOwnerId, initialIdeaId, initialDocumentContext, initialDocumentContextId, clearLiveResponse]);
 
   useEffect(() => () => {
     liveRequest.current?.abort();
@@ -782,10 +782,36 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
     { title: "Uncertainty", items: liveResponse.uncertainty },
   ] : [];
 
-  return <main className="partners-page">
+  const contextControls = (
+    <details className="partner-context"><summary>{t("context")}{Object.values(workspaceContextOptions).some(Boolean) && <span> · {Object.values(workspaceContextOptions).filter(Boolean).length}</span>}</summary>
+    <fieldset className="ai-context-controls" disabled={!partnerOwnerId || liveLoading || followUpLoading}>
+      <legend className="sr-only">{t("context")}</legend>
+      <p>All categories are off by default. Checked categories are summarized from your signed-in Personal Workspace for this request. Full documents and full conversation transcripts are excluded from these categories. A separately selected file is shared on send.</p>
+      <div className="ai-context-options">
+        {([ ["notes", t("notes")], ["tasks", t("tasks")], ["calendar", t("calendar")], ["proactive", t("proactive")] ] as const).map(([source, label]) => <label key={source}><input type="checkbox" checked={workspaceContextOptions[source]} onChange={event => setWorkspaceContextOptions(current => ({ ...current, [source]: event.target.checked }))} />{label}</label>)}
+      </div>
+      {!partnerOwnerId && <small>{t("signedOut")}</small>}
+    </fieldset></details>
+  );
+  const inConversation = Boolean(liveResponse || followUpMessages.length);
+  const showThread = inConversation || liveLoading || liveError || followUpError || conversationSaveStatus !== "idle";
+
+  return <main className={home ? "partners-page conversation-home" : "partners-page"}>
     <SiteNavigation active="partners" />
     <div className={SIMPLE_MODE ? "partners-workspace-shell simple-partner" : "partners-workspace-shell"}>
-      <header className="partners-workspace-header">
+      {home ? <header className="home-heading">
+        <p><Sparkles size={16} /> {t("eyebrow")}</p>
+        <h1>{inConversation ? t("conversation") : t("askTitle")}</h1>
+        {inConversation ? <a href="/home">{t("newChat")}</a> :
+          <div className="home-starters">
+            {([["planToday", "planPrompt", CalendarDays], ["nextAction", "actionPrompt", Target], ["checkIn", "checkPrompt", Check]] as const).map(([label, prompt, Icon]) =>
+              <button key={label} type="button" disabled={hasIdea || liveLoading || !storageReady} onClick={() => {
+                changeIdea(t(prompt));
+                document.getElementById("partner-idea")?.focus();
+              }}><Icon size={16} />{t(label)}</button>)}
+            <Link href="/?view=documents"><ArrowUpRight size={16} />{t("documentsTitle")}</Link>
+          </div>}
+      </header> : <header className="partners-workspace-header">
         <div>
           <Link href="/" className="partners-back"><ArrowLeft size={14} /> {t("back")}</Link>
           <p className="partners-eyebrow"><span /> AIASK</p>
@@ -793,29 +819,21 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
           <p>{t("askExamples")}</p>
         </div>
         {!SIMPLE_MODE && <div className="workspace-role-count"><Sparkles size={15} /><span>6 existing AI partners</span></div>}
-      </header>
+      </header>}
       <p className="partners-storage-note" role="status">{partnerOwnerId ? t("cloud") : t("demo")}</p>
       {notesLoadError && <p className="partners-storage-error" role="alert">{notesLoadError} <Link href="/?view=inbox">Open Notes &amp; Ideas</Link> to retry.</p>}
 
       <div className="partners-workspace-grid">
-        <aside className="partners-context-rail" aria-label="Workspace context">
+        <aside className="partners-context-rail" hidden={home && inConversation} aria-label="Workspace context">
           <section className="workspace-side-card focus-card">
-            <div className="workspace-card-heading"><div><span className="workspace-kicker">{t("focus")}</span><h2>{t("askTitle")}</h2></div><Lightbulb size={17} /></div>
+            {home ? <p className="home-hint">{t("shareHint")}</p> : <div className="workspace-card-heading"><div><span className="workspace-kicker">{t("focus")}</span><h2>{t("askTitle")}</h2></div><Lightbulb size={17} /></div>}
             {storageReady && <label className="saved-idea-select"><span>{t("saved")}</span><div className="select-wrap"><select aria-label={t("saved")} disabled={liveLoading || followUpLoading} value={selectedIdeaId || "custom"} onChange={event => selectSavedIdea(event.target.value)}><option value="custom">{t("custom")}</option>{savedIdeas.map(idea => <option value={idea.id} key={idea.id}>{idea.text.replace(/\s+/g, " ").slice(0, 82)}</option>)}</select><ChevronDown size={14} /></div></label>}
             <label className="sr-only" htmlFor="partner-idea">Current focus text</label>
             <textarea id="partner-idea" disabled={liveLoading || followUpLoading} value={ideaText} onChange={event => changeIdea(event.target.value)} rows={4} placeholder={t("placeholder")} />
             {(selectedDocumentContext || selectedNote) && <div className="focus-meta"><span>{selectedDocumentContext ? "Selected file" : selectedNote ? selectedNote.type ?? "Saved Note" : "Custom focus"}</span><span>{selectedDocumentContext ? "Shared with DeepSeek on send" : selectedNote ? "Linked to its source record" : "Not linked to a saved Note"}</span></div>}
             {selectedDocumentContext && <div className="selected-document-context" role="status"><span>Selected source: <Link href={`/?view=documents&documentId=${encodeURIComponent(selectedDocumentContext.id)}`}>{selectedDocumentContext.title}</Link></span><button type="button" onClick={() => { setSelectedDocumentContext(null); setSelectedIdeaId(""); setIdeaText(""); clearLiveResponse(); }}>Remove selected document</button><small>Each send shares images, up to four PDF pages or an Office text excerpt with DeepSeek. Ask for a specific PDF page by number.</small></div>}
             <p className="workspace-privacy-note">{t("privacy")}</p>
-          <details className="partner-context"><summary>{t("context")}{Object.values(workspaceContextOptions).some(Boolean) && <span> · {Object.values(workspaceContextOptions).filter(Boolean).length}</span>}</summary>
-          <fieldset className="ai-context-controls" disabled={!partnerOwnerId || liveLoading || followUpLoading}>
-            <legend className="sr-only">{t("context")}</legend>
-            <p>All categories are off by default. Checked categories are summarized from your signed-in Personal Workspace for this request. Full documents and full conversation transcripts are excluded from these categories. A separately selected file is shared on send.</p>
-            <div className="ai-context-options">
-              {([ ["notes", t("notes")], ["tasks", t("tasks")], ["calendar", t("calendar")], ["proactive", t("proactive")] ] as const).map(([source, label]) => <label key={source}><input type="checkbox" checked={workspaceContextOptions[source]} onChange={event => setWorkspaceContextOptions(current => ({ ...current, [source]: event.target.checked }))} />{label}</label>)}
-            </div>
-            {!partnerOwnerId && <small>{t("signedOut")}</small>}
-          </fieldset></details>
+            {contextControls}
             {activePartner && <button type="button" className="chat-generate-button" onClick={() => void generatePartnerResponse(activePartner.id)} disabled={!hasIdea || liveLoading || followUpLoading}>{liveLoading ? t("thinking") : liveResponse ? t("again") : t("ask")}<Sparkles size={14} /></button>}
           </section>
 
@@ -865,7 +883,7 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
           </div>}
         </details>}
 
-        <aside className="partners-chat-panel" id="partner-detail" aria-label={t("conversation")}>
+        {(!home || showThread) && <aside className="partners-chat-panel" id="partner-detail" aria-label={t("conversation")}>
           <header className="chat-panel-header"><div className="chat-panel-mark"><MessageCircleQuestion size={20} /></div><div className="chat-panel-title"><h2>{t("partner")}</h2></div>{!SIMPLE_MODE && activePartnerId && <button type="button" className="chat-close-button" aria-label="Close selected partner" onClick={() => { clearLiveResponse(); setActivePartnerId(null); }}><X size={17} /></button>}</header>
           {!SIMPLE_MODE && <div className="chat-role-select"><label htmlFor="active-role">AI partner</label><div className="select-wrap"><select id="active-role" value={activePartnerId ?? ""} onChange={event => event.target.value && openPartner(event.target.value as PartnerId)}><option value="" disabled>Select an AI partner</option>{partners.map(partner => <option value={partner.id} key={partner.id}>{partner.name}</option>)}</select><ChevronDown size={14} /></div></div>}
           {(liveResponse || selectedDocumentContext || followUpMessages.length > 0) && <div className="chat-focus-strip"><span>{t("focus")}</span><p>{selectedDocumentContext ? `Discussion includes the selected source “${selectedDocumentContext.title}”.` : ideaText.trim() || "Enter a question to begin."}</p>{selectedNote && <small>{selectedNote.type ?? "Saved Note"} · original Note remains unchanged</small>}{selectedDocumentContext && <small>Selected file shared with DeepSeek on each send</small>}</div>}
@@ -873,14 +891,16 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
           <div className="chat-history" aria-live="polite" aria-relevant="additions text">
             {!SIMPLE_MODE && !activePartner && <div className="chat-empty"><MessageCircleQuestion size={20} /><p>Choose a partner above or open a card to start a conversation.</p></div>}
             {activePartner && !liveResponse && followUpMessages.length === 0 && !liveLoading && <div className="chat-empty"><p>{hasIdea ? t("ready") : t("empty")}</p></div>}
+            {home && inConversation && <article className="chat-message user"><span>{t("you")}</span><p>{ideaText}</p></article>}
             {liveResponse && <article className="chat-message assistant"><span>{t("partner")}</span><div className="chat-message-response"><h3>{t("answer")}</h3><MarkdownContent content={liveResponse.perspective} /><details><summary>{t("view")}</summary>{responseSections.slice(1).map(section => <section key={section.title}><h4>{section.title}</h4>{section.content && <MarkdownContent content={section.content} />}{section.items && <ul>{section.items.map((item, index) => <li key={index}>{item}</li>)}</ul>}</section>)}</details></div></article>}
             {followUpMessages.map((message, index) => <article className={`chat-message ${message.role}`} key={`${index}-${message.role}`}><span>{message.role === "user" ? t("you") : t("partner")}</span>{message.role === "assistant" ? <MarkdownContent content={message.content} /> : <p>{message.content}</p>}</article>)}
             {liveLoading && <p className="chat-status" role="status">{t("thinking")}</p>}
             {followUpLoading && <p className="chat-status" role="status">{t("thinking")}</p>}
-            {(liveError || followUpError) && <div className="chat-error" role="alert">{liveError || followUpError}{(liveNeedsSignIn || followUpNeedsSignIn) && <> <Link href="/login?next=%2Fpartners">{t("signIn")}</Link></>}{(liveNeedsSignIn || followUpNeedsSignIn) && !conversationStorageNeedsSetup && <button type="button" onClick={retryFailedAIRequest}>Retry</button>}</div>}
+            {(liveError || followUpError) && <div className="chat-error" role="alert">{liveError || followUpError}{(liveNeedsSignIn || followUpNeedsSignIn) && <> <Link href={home ? "/login?next=%2Fhome" : "/login?next=%2Fpartners"}>{t("signIn")}</Link></>}{(liveNeedsSignIn || followUpNeedsSignIn) && !conversationStorageNeedsSetup && <button type="button" onClick={retryFailedAIRequest}>Retry</button>}</div>}
           </div>
+          {home && inConversation && contextControls}
           {activePartner && (liveResponse || followUpMessages.length > 0 || conversationSaveStatus !== "idle") && <div className="chat-panel-actions">{(liveResponse || followUpMessages.length > 0) && <FollowUpComposer id="partner-follow-up" value={followUp} onChange={setFollowUp} onSubmit={submitFollowUp} disabled={!activePartner || !hasIdea || liveLoading || followUpLoading} loading={followUpLoading} label={t("followUp")} />}{conversationSaveStatus !== "idle" && <p className={conversationSaveStatus === "failed" ? "chat-save-status failed" : "chat-save-status"} role="status">{conversationSaveStatus === "saving" ? t("savePending") : conversationSaveStatus === "saved" ? t("replySaved") : conversationSaveError || "Conversation save failed"}{conversationSaveStatus === "failed" && <button type="button" onClick={retryFailedAIRequest}>Retry save</button>}</p>}{conversationSaveStatus === "saved" && conversationIdsByPartner[activePartner.id] && <WorkflowConnect type="conversation" id={conversationIdsByPartner[activePartner.id]!} />}</div>}
-        </aside>
+        </aside>}
       </div>
       <footer className="partners-workspace-footer"><Link href="/about">{t("about")}</Link><Link href="/workspace">{t("workspace")} <ArrowUpRight size={13} /></Link></footer>
     </div>

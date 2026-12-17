@@ -4,7 +4,7 @@ import { NextResponse, type NextRequest } from "next/server";
 const privateViews = new Set(["inbox", "calendar", "todos", "documents"]);
 
 function isPrivateRequest(request: NextRequest) {
-  if (request.nextUrl.pathname === "/workspace" || request.nextUrl.pathname.startsWith("/workspace/")) return true;
+  if (request.nextUrl.pathname === "/home" || request.nextUrl.pathname === "/workspace" || request.nextUrl.pathname.startsWith("/workspace/")) return true;
   if (request.nextUrl.pathname !== "/") return false;
   return privateViews.has(request.nextUrl.searchParams.get("view") ?? "") || request.nextUrl.searchParams.get("capture") === "1";
 }
@@ -45,4 +45,4 @@ export async function proxy(request: NextRequest) {
   return response;
 }
 
-export const config = { matcher: ["/workspace/:path*", "/"] };
+export const config = { matcher: ["/home", "/workspace/:path*", "/"] };

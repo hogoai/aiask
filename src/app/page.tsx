@@ -2113,7 +2113,7 @@ function HomeContent() {
       <a className="brand" href="#top" aria-label="AIASK home" onClick={event => { if (view !== "home") { event.preventDefault(); setView("home"); } }}><span className="brand-mark"><Sparkles size={17} /></span>aiask<span className="brand-dot">.</span></a>
       <button className="mobile-menu" aria-label="Toggle menu" onClick={() => setMenuOpen(!menuOpen)}>{menuOpen ? <X /> : <Menu />}</button>
       <nav className={menuOpen ? "nav-links open" : "nav-links"}>
-        <a href="/partners" onClick={() => setMenuOpen(false)}>{ui("partner")}</a><a href="/workspace" onClick={() => setMenuOpen(false)}>{ui("workspace")}</a>
+        <a href="/home" onClick={() => setMenuOpen(false)}>{ui("partner")}</a><a href="/workspace" onClick={() => setMenuOpen(false)}>{ui("workspace")}</a>
         <button className={view === "calendar" ? "nav-cta active" : "nav-cta"} onClick={() => { setView("calendar"); setMenuOpen(false); }}><CalendarDays size={15}/> {ui("calendarTitle")}</button>
         <button className={view === "todos" ? "nav-cta active" : "nav-cta"} onClick={() => { setView("todos"); setMenuOpen(false); }}><Check size={15}/> {ui("todosTitle")}{accountOpenTodoCount > 0 && <span className="nav-count">{accountOpenTodoCount}</span>}</button>
         <button className={view === "inbox" ? "nav-cta active" : "nav-cta"} onClick={() => { setView(view === "inbox" ? "home" : "inbox"); setSelectedIdea(null); setMenuOpen(false); }}><Inbox size={15}/> {ui("inboxTitle")}{ideas.length > 0 && <span className="nav-count">{ideas.length}</span>}</button>

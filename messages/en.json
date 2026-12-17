@@ -1,5 +1,13 @@
 {
   "simple": {
+    "planToday": "Plan today",
+    "nextAction": "Choose a next step",
+    "checkIn": "Review follow-ups",
+    "planPrompt": "Help me plan today around my priorities and available time.",
+    "actionPrompt": "Help me turn my goal into one small next step.",
+    "checkPrompt": "What needs a follow-up this week? Help me decide who to contact and when.",
+    "newChat": "New conversation",
+    "shareHint": "Choose the records to share below, or describe your situation.",
     "openChat": "Open AI Partner",
     "talkNotes": "Talk through your notes",
     "custom": "Write a different focus",

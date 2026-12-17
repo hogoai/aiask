@@ -1,5 +1,13 @@
 {
   "simple": {
+    "planToday": "规划今天",
+    "nextAction": "明确下一步",
+    "checkIn": "回顾跟进事项",
+    "planPrompt": "请根据我的优先事项和可用时间，帮我安排今天。",
+    "actionPrompt": "请帮我把目标拆成一个可以立即开始的小步骤。",
+    "checkPrompt": "这周有什么需要跟进？请帮我梳理联系对象和时间。",
+    "newChat": "新对话",
+    "shareHint": "可在下方选择要分享的记录，也可以直接描述情况。",
     "openChat": "打开 AI 伙伴",
     "talkNotes": "聊聊你的笔记",
     "custom": "输入自己的问题",

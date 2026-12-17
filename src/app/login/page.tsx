@@ -7,7 +7,7 @@ type Props = { searchParams: Promise<{ next?: string | string[]; error?: string 
 
 function safeNext(value: string | string[] | undefined) {
   const path = Array.isArray(value) ? value[0] : value;
-  return path?.startsWith("/") && !path.startsWith("//") ? path : "/workspace";
+  return path?.startsWith("/") && !path.startsWith("//") ? path : "/home";
 }
 
 export default async function LoginPage({ searchParams }: Props) {

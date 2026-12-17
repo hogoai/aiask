@@ -22,7 +22,7 @@ export default function SiteNavigation({ active }: SiteNavigationProps) {
       {menuOpen ? <X size={21} /> : <Menu size={21} />}
     </button>
     <nav className={menuOpen ? "nav-links open" : "nav-links"} aria-label="Main navigation">
-      <Link href="/partners" aria-current={active === "partners" ? "page" : undefined} onClick={closeMenu}>{ui("partner")}</Link>
+      <Link href="/home" aria-current={active === "partners" ? "page" : undefined} onClick={closeMenu}>{ui("partner")}</Link>
       <Link href="/workspace" aria-current={active === "workspace" ? "page" : undefined} onClick={closeMenu}>{ui("workspace")}</Link>
       <Link className="nav-cta" href="/?view=calendar" onClick={closeMenu}><CalendarDays size={16} />{ui("calendarTitle")}</Link>
       <Link className="nav-cta" href="/?view=todos" onClick={closeMenu}><Check size={16} />{ui("todosTitle")}</Link>

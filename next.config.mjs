@@ -9,5 +9,14 @@ const nextConfig = {
     "/api/ai/run": ["./node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs"],
   },
 };
+// The older Preview URL override is scoped to feature/simple-mode.
+if (process.env.VERCEL_ENV === "preview" && process.env.VERCEL_GIT_COMMIT_REF === "feature/conversational-home") {
+  const devUrl = "https://qvnmhmpebxltwegqmtpw.supabase.co";
+  const configured = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim().replace(/\/$/, "");
+  if (configured && configured !== devUrl) throw new Error("Conversational Preview requires AIASK-DEV.");
+  if (!process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY?.trim()) throw new Error("Missing Supabase Preview publishable key.");
+  nextConfig.env = { NEXT_PUBLIC_SUPABASE_URL: devUrl };
+}
+
 const withNextIntl = createNextIntlPlugin("./src/i18n/request.ts");
 export default withNextIntl(nextConfig);

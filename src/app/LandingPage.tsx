@@ -78,7 +78,7 @@ export default function LandingPage({ onOpenView, capture }: LandingPageProps) {
         <span className="lp-eyebrow">{t("partner")}</span>
         <h2>{t("askTitle")}</h2>
         <p>{t("askExamples")}</p>
-        <Link className="lp-button lp-button-primary" href="/partners">{t("ask")} <ArrowRight size={16} /></Link>
+        <Link className="lp-button lp-button-primary" href="/home">{t("ask")} <ArrowRight size={16} /></Link>
       </div>
     </section> : <section className="lp-section lp-team" id="roles" aria-labelledby="lp-team-title">
       <div className="lp-container">
