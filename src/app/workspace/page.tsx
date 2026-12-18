@@ -5,8 +5,8 @@ import { Fragment, useEffect, useMemo, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useTranslations } from "next-intl";
 import { defaultLocale } from "../../i18n/config";
-import { ArrowRight, ArrowUpRight, BookOpen, CalendarDays, Check, ChevronDown, Circle, Compass, FileText, Lightbulb, ListTodo, MessageSquare, Search, Sparkles, TrendingUp, X } from "lucide-react";
-import SiteNavigation from "../SiteNavigation";
+import { ArrowRight, ArrowUpRight, BookOpen, CalendarDays, Check, ChevronDown, Circle, Compass, FileText, Lightbulb, ListTodo, MessageSquare, Search, TrendingUp, X } from "lucide-react";
+import { useApplication } from "../ApplicationShell";
 import MarkdownContent from "../partners/MarkdownContent";
 import type { AIConversation, ConversationListItem } from "../../lib/ai/conversations";
 import { PARTNER_ROLE_ID, type PartnerRole } from "../../lib/ai/contracts";
@@ -16,14 +16,13 @@ import DailyBriefing from "./DailyBriefing";
 import WeeklyReview from "./WeeklyReview";
 import ProactiveInsights from "./ProactiveInsights";
 import { CalendarWorkflowStatus, WorkflowConnect } from "./WorkflowConnection";
-import { useWorkspaceAccount } from "./useWorkspaceAccount";
 import type { WorkflowCoachRequest, WorkflowConversationLink } from "../../lib/proactive/coach";
 import { emptyIdeas, emptyPlanner, IDEA_KEY, localDateKey, PLANNER_KEY, readWorkspaceRecords, toggleStoredTodo, type IdeaRecord, type IdeaStatus, type PlannerTodo, type WorkspaceRecords } from "../../lib/workspace/browser-records";
 import { loadCloudIdeas } from "../../lib/workspace/notes-client";
 import { composeUnifiedWorkspaceData } from "../../lib/workspace/unified-data";
 import { listPrivateDocumentSummaries, type DocumentSummary } from "../../lib/documents/client";
 import { isSupabaseConfigured } from "../../lib/supabase/config";
-import { TaskClientError, useCloudTasks } from "../../lib/tasks/client";
+import { TaskClientError } from "../../lib/tasks/client";
 import { useCloudCalendarEvents } from "../../lib/calendar/client";
 
 type WorkspaceTab = "Overview" | "Ideas" | "Actions" | "Outcomes" | "Conversations";
@@ -72,10 +71,9 @@ function ideaStatus(idea: IdeaRecord): IdeaStatus { return idea.status ?? "Saved
 
 export default function WorkspacePage() {
   const ui = useTranslations("simple");
-  const account = useWorkspaceAccount();
+  const { account, tasks: cloudTasks } = useApplication();
   const ownerId = account.status === "ready" ? account.userId : null;
   const cloudTaskMode = isSupabaseConfigured();
-  const cloudTasks = useCloudTasks(ownerId, cloudTaskMode && account.status === "ready" && Boolean(ownerId));
   const cloudCalendar = useCloudCalendarEvents(ownerId, cloudTaskMode && account.status === "ready" && Boolean(ownerId));
   const [coachRequest, setCoachRequest] = useState<WorkflowCoachRequest | undefined>();
   const workflowRequest = account.status === "ready" && coachRequest?.ownerId === ownerId ? coachRequest : undefined;
@@ -449,8 +447,6 @@ export default function WorkspacePage() {
 
   return <main className="workspace-page">
     <aside className="workspace-rail">
-      <Link className="workspace-brand" href="/" aria-label="AIASK home"><span className="workspace-brand-mark"><Sparkles size={16} /></span><span>aiask<span>.</span></span></Link>
-      <div className="workspace-rail-label">YOUR SPACE</div>
       <nav aria-label="Workspace sections" className="workspace-rail-nav">
         {tabs.map(({ label, icon: Icon }) => <Fragment key={label}><button type="button" className={tab === label ? "workspace-rail-link active" : "workspace-rail-link"} onClick={() => setTab(label)} aria-current={tab === label ? "page" : undefined}>
           <Icon size={16} /><span>{label === "Ideas" ? "Notes & Ideas" : label}</span>
@@ -466,15 +462,12 @@ export default function WorkspacePage() {
           {visibleDocumentSummary.status === "ready" && <span className="workspace-rail-counts"><small className="workspace-rail-count" aria-label={`Saved documents: ${visibleDocumentSummary.documents.length}`} title={`Saved documents: ${visibleDocumentSummary.documents.length}`}>{visibleDocumentSummary.documents.length}</small></span>}
         </Link>}</Fragment>)}
       </nav>
-      <div className="workspace-rail-bottom"><div className="workspace-rail-note"><span><Sparkles size={14} /></span><p>A flexible space for thoughts at every stage.</p></div><Link href="/" className="workspace-back-link">Back to AIASK <ArrowUpRight size={14} /></Link></div>
     </aside>
 
     <div className="workspace-main">
       {cloudTaskMode && account.status === "ready" && cloudCalendar.loading && <p className="planner-sync-hint" role="status">Loading cloud Calendar events…</p>}
       {cloudTaskMode && account.status === "ready" && cloudCalendar.error && <p className="reminder-error" role="alert">{cloudCalendar.error} <button type="button" onClick={() => void cloudCalendar.reload()} disabled={cloudCalendar.loading}>Retry Calendar</button></p>}
-      <div className="workspace-local-data-note" role="note"><b>Data &amp; privacy</b><span>{account.status === "unavailable" ? "Sign in to access cloud notes, documents, and conversations. To-do and Calendar remain in this browser." : ownerId ? "Notes & Ideas, To-do, Calendar, and AI conversations use your signed-in account. Browser To-dos and Calendar events stay separate until you review and confirm an import. Letters & Documents use your private Supabase library." : "This is demo mode. Notes & Ideas, To-do, and Calendar remain in this browser and are not synced to an account. Letters & Documents and AI conversations require sign-in."}</span></div>
-      <SiteNavigation active="workspace" />
-
+      {account.status === "ready" && !ownerId && <p className="workspace-local-data-note">Demo records stay in this browser.</p>}
       <div className="workspace-content">
         <div className="workspace-heading-row"><div><p className="workspace-eyebrow">A SPACE FOR WHAT’S TAKING SHAPE</p><h1>My Workspace<span>.</span></h1><p className="workspace-subtitle">Your ideas, documents, conversations and knowledge — organized in one workspace.</p></div><Link className="workspace-capture-link workspace-header-capture" href="/?capture=1"><Lightbulb size={14} /><span>Quick Capture</span><ArrowUpRight size={13} /></Link></div>
 

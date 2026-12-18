@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { CalendarDays, CheckSquare, ChevronRight, MessageSquare, Sparkles, StickyNote, X } from "lucide-react";
-import { useCloudTasks } from "../../lib/tasks/client";
+import { useApplication } from "../ApplicationShell";
 import { useCloudCalendarEvents } from "../../lib/calendar/client";
 import { emptyIdeas, emptyPlanner, localDateKey, type IdeaRecord } from "../../lib/workspace/browser-records";
 import { composeUnifiedWorkspaceData, type UnifiedWorkspaceData } from "../../lib/workspace/unified-data";
@@ -37,7 +37,7 @@ export default function Overview({ owner, now, notes, resume, busy }: {
   owner: string | null; now: Date; notes: IdeaRecord[] | null | undefined;
   resume: (id: string) => void; busy: boolean;
 }) {
-  const tasks = useCloudTasks(owner, Boolean(owner));
+  const { tasks } = useApplication();
   const calendar = useCloudCalendarEvents(owner, Boolean(owner));
   const [recent, setRecent] = useState<ConversationListItem[] | null>();
   useEffect(() => {

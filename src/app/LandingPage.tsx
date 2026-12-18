@@ -4,6 +4,7 @@ import { SIMPLE_MODE } from "../lib/ai/simple-mode";
 import { useTranslations } from "next-intl";
 import type { ReactNode } from "react";
 import Link from "next/link";
+import { HomeLink } from "./ApplicationShell";
 import {
   ArrowDown, ArrowRight, ArrowUpRight, BrainCircuit, CalendarDays, ChartNoAxesCombined,
   CheckCheck, Compass, FileText, Lightbulb, ListTodo, MessageCircleQuestion, MessageSquare, Sparkles,
@@ -150,7 +151,7 @@ export default function LandingPage({ onOpenView, capture }: LandingPageProps) {
     </section>
 
     <footer className="lp-footer lp-container">
-      <Link className="lp-wordmark" href="/">AI<span>ASK</span><small>.app</small></Link>
+      <HomeLink className="lp-wordmark">AI<span>ASK</span><small>.app</small></HomeLink>
       <span>© {new Date().getFullYear()} AIASK</span>
       <nav aria-label="Footer"><Link href="/about">{t("aboutUs")}</Link><Link href="/partners">{t("partner")}</Link><Link href="/workspace">{t("workspace")}</Link></nav>
     </footer>

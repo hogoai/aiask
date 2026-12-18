@@ -2,7 +2,6 @@ import { SIMPLE_MODE } from "../../lib/ai/simple-mode";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { ArrowDown, ArrowRight, ArrowUpRight, BrainCircuit, Check, Compass, MessageCircleQuestion, ShieldCheck, Target, Users, Workflow } from "lucide-react";
-import SiteNavigation from "../SiteNavigation";
 import "./about.css";
 
 export const metadata: Metadata = {
@@ -29,7 +28,6 @@ const flow = ["Capture a thought", "Clarify what matters", "Explore possibilitie
 
 export default function AboutPage() {
   return <main className="about-page">
-    <SiteNavigation active="about" />
 
     <section className="about-hero about-wrap" aria-labelledby="about-title">
       <div className="about-hero-copy">

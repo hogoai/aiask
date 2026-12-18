@@ -2,21 +2,19 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { ArrowUp, CalendarDays, Camera, CheckSquare, ChevronRight, CircleUserRound, Files, House, LayoutGrid, Menu, MessageCircle, Paperclip, Plus, SlidersHorizontal, Sparkles, StickyNote, X } from "lucide-react";
-import AccountControl from "../AccountControl";
+import { ArrowUp, CalendarDays, Camera, CheckSquare, ChevronRight, MessageCircle, Paperclip, SlidersHorizontal, Sparkles, StickyNote, X } from "lucide-react";
+import { useApplication, useHomeDraft } from "../ApplicationShell";
 import MarkdownContent from "../partners/MarkdownContent";
-import { useWorkspaceAccount } from "../workspace/useWorkspaceAccount";
 import { loadCloudIdeas } from "../../lib/workspace/notes-client";
 import type { IdeaRecord } from "../../lib/workspace/browser-records";
 import { listPrivateDocuments } from "../../lib/documents/client";
 import { DOCUMENT_MIME_TYPES, MAX_DOCUMENT_BYTES, supportsDocumentTextExtraction, type DocumentRecord } from "../../lib/documents/types";
 import { hasValidSignature } from "../../lib/documents/signature";
 import { documentMimeType } from "../../lib/documents/capture";
-import { useConversation, type Source } from "./useConversation";
 import Overview from "./Overview";
 
 const sources = { notes: "Notes", tasks: "Tasks", calendar: "Calendar", proactive: "Follow-ups" };
-const panels = { context: "Context", plan: "Planner", capture: "Capture", account: "Account", menu: "Menu", confirm: "Share with DeepSeek?" };
+const panels = { context: "Context", plan: "Planner", capture: "Capture", confirm: "Share with DeepSeek?" };
 const prompts = [
   ["Plan today", "Help me plan today around my priorities and available time."],
   ["Choose a next step", "Help me turn my goal into one small next step."],
@@ -25,27 +23,20 @@ const prompts = [
 const noContext = { notes: false, calendar: false, tasks: false, proactive: false };
 
 export default function Home() {
-  const account = useWorkspaceAccount();
-  const owner = account.status === "ready" ? account.userId : null;
-  const [reset, setReset] = useState(0);
-  return <Workspace key={(owner ?? account.status) + reset} owner={owner} loading={account.status === "loading"} reset={() => setReset(n => n + 1)}/>;
-}
-
-function Workspace({ owner, loading, reset }: { owner: string | null; loading: boolean; reset: () => void }) {
+  const { owner, account } = useApplication();
+  const loading = account.status === "loading";
+  const { chat, text, setText, source, setSource } = useHomeDraft();
   const [now, setNow] = useState<Date>();
-  const [panel, setPanel] = useState<keyof typeof panels>("menu");
+  const [panel, setPanel] = useState<keyof typeof panels>("context");
   const [notes, setNotes] = useState<IdeaRecord[] | null>();
   const [files, setFiles] = useState<DocumentRecord[] | null>();
-  const [source, setSource] = useState<Source>();
   const [options, setOptions] = useState(noContext);
-  const [text, setText] = useState("");
   const [notice, setNotice] = useState("");
   const modal = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const camera = useRef<HTMLInputElement>(null);
   const upload = useRef<HTMLInputElement>(null);
   const feed = useRef<HTMLDivElement>(null);
-  const chat = useConversation(owner);
   const talking = chat.messages.length > 0;
   const blocked = chat.busy || Boolean(chat.failure) || loading;
   const count = Object.values(options).filter(Boolean).length;
@@ -88,7 +79,7 @@ function Workspace({ owner, loading, reset }: { owner: string | null; loading: b
   }
   function send(confirmed = false) {
     if (blocked || (!text.trim() && !source)) return;
-    if (!owner) { open("account"); return; }
+    if (!owner) { setNotice("Sign in to send a message."); return; }
     if ((source || count) && !confirmed) { open("confirm"); return; }
     modal.current?.close();
     chat.send(text.trim() || "Explain this file and highlight what needs my attention.", options, source);
@@ -106,20 +97,7 @@ function Workspace({ owner, loading, reset }: { owner: string | null; loading: b
   }
   const hour = now?.getHours() ?? 0;
   const greeting = hour < 12 ? "Good morning." : hour < 18 ? "Good afternoon." : "Good evening.";
-  const navigation = <>
-    <button disabled={chat.busy} onClick={reset} aria-current="page"><House/>Home</button>
-    <Link href="/?view=inbox"><StickyNote/>Notes</Link>
-    <Link href="/?view=documents"><Files/>Files</Link>
-    <button onClick={() => open("plan")}><CalendarDays/>Planner</button>
-    <Link href="/workspace"><LayoutGrid/>Workspace</Link>
-  </>;
   return <div className={"ch" + (talking ? " ch-chat" : "")}>
-    <header>
-      <Link href="/" className="brand" aria-label="AIASK"><span className="brand-mark"><Sparkles size={17}/></span>aiask<span className="brand-dot">.</span></Link>
-      {talking && <button className="ch-new" disabled={chat.busy} onClick={reset}><Plus size={17}/>New conversation</button>}
-      <button aria-label="Account" onClick={() => open("account")}><CircleUserRound/></button>
-      <button aria-label="Menu" onClick={() => open("menu")}><Menu/></button>
-    </header>
     <main>
       {!talking ? <div className="ch-welcome">
         <h1>{now ? greeting : "Welcome."}</h1><p>What would you like to do today?</p>
@@ -138,7 +116,7 @@ function Workspace({ owner, loading, reset }: { owner: string | null; loading: b
       </div>}
       {chat.failure && <div className="ch-alert" role="alert">{chat.failure.message}
         <button onClick={chat.failure.retry}>{chat.failure.saveOnly ? "Retry save" : "Retry"}</button>
-        {!talking && <button onClick={reset}>Cancel</button>}</div>}
+        {!talking && <button onClick={chat.dismissFailure}>Cancel</button>}</div>}
       {!loading && !owner && <Link href="/login?next=%2Fhome">Sign in to use your workspace</Link>}
       {notice && <div role="alert" className="ch-alert">{notice}<button onClick={() => setNotice("")}>Dismiss</button></div>}
       <div className="ch-box">
@@ -169,11 +147,8 @@ function Workspace({ owner, loading, reset }: { owner: string | null; loading: b
         }}/>}
       </>}
     </main>
-    <nav aria-label="Primary">{navigation}</nav>
     <dialog ref={modal} aria-labelledby="ch-panel-title">
       <h2 id="ch-panel-title">{panels[panel]}<button aria-label="Close" onClick={() => modal.current?.close()}><X/></button></h2>
-      {panel === "account" && <AccountControl/>}
-      {panel === "menu" && <><Link href="/partners">AI Partner</Link><Link href="/workspace">My Workspace</Link><Link href="/about">About AIASK</Link></>}
       {panel === "capture" && <>
         <Link href="/?capture=1"><StickyNote/>Quick Capture<ChevronRight/></Link>
         <Link href="/?view=documents&captureDocument=1"><Camera/>Photo, album or file<ChevronRight/></Link>

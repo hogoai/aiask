@@ -6,11 +6,11 @@ import { SIMPLE_MODE } from "../../lib/ai/simple-mode";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import Link from "next/link";
 import { ArrowLeft, ArrowRight, ArrowUpRight, BrainCircuit, CalendarDays, Check, ChartNoAxesCombined, ChevronDown, Compass, Lightbulb, MessageCircleQuestion, Sparkles, Target, X } from "lucide-react";
-import SiteNavigation from "../SiteNavigation";
+import { useApplication } from "../ApplicationShell";
+import { useRouter } from "next/navigation";
 import MarkdownContent from "./MarkdownContent";
 import FollowUpComposer from "./FollowUpComposer";
 import { WorkflowConnect } from "../workspace/WorkflowConnection";
-import { useWorkspaceAccount } from "../workspace/useWorkspaceAccount";
 import { isPartnerResponse, type ConversationMessage } from "../../lib/ai/conversations";
 import { PARTNER_ROLE_ID, validateAIASKOutput, type PartnerResponse, type PartnerRole } from "../../lib/ai/contracts";
 import { readAIContextReceipt, describeAIContextReceipt } from "../../lib/ai/context-receipt";
@@ -36,7 +36,7 @@ type PendingReply =
 type FailedRequest = { partnerId: PartnerId; kind: "structured_response" | "follow_up"; conversationId: string; userMessageId: string; question: string };
 type PartnerId = PartnerRole;
 type PartnersExperienceProps = { initialConversationId?: string; initialPartnerId?: string; initialIdeaId?: string; initialDocumentContext?: boolean; initialDocumentContextId?: string };
-type AccountScope = ReturnType<typeof useWorkspaceAccount>;
+type AccountScope = ReturnType<typeof useApplication>["account"];
 type PastSessionsState = { key: string; sessions: PastSession[]; error: string };
 type Partner = {
   id: PartnerId;
@@ -85,7 +85,7 @@ function subscribeToPlannerStorage(onChange: () => void) {
 function getServerPlannerStorageSnapshot() { return PLANNER_STORAGE_MISSING; }
 
 export default function PartnersExperience(props: PartnersExperienceProps) {
-  const workflowAccount = useWorkspaceAccount();
+  const { account: workflowAccount } = useApplication();
   const accountScopeKey = workflowAccount.status === "ready" ? workflowAccount.userId ?? "local" : workflowAccount.status;
   const instanceKey = JSON.stringify([
     accountScopeKey,
@@ -100,6 +100,7 @@ export default function PartnersExperience(props: PartnersExperienceProps) {
 
 function PartnersExperienceContent({ initialConversationId, initialPartnerId, initialIdeaId, initialDocumentContext = false, initialDocumentContextId, workflowAccount }: PartnersExperienceProps & { workflowAccount: AccountScope }) {
   const t = useTranslations("simple");
+  const router = useRouter();
   const partnerOwnerId = workflowAccount.status === "ready" ? workflowAccount.userId : null;
   const [savedIdeas, setSavedIdeas] = useState<SavedIdea[]>([]);
   const subscribePlanner = useCallback((onChange: () => void) => partnerOwnerId ? () => {} : subscribeToPlannerStorage(onChange), [partnerOwnerId]);
@@ -600,7 +601,7 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
       } else {
         window.localStorage.removeItem("aiask-next-step-origin");
       }
-      window.location.assign("/?view=todos&continue=1");
+      router.push("/?view=todos&continue=1");
     } catch {
       setDraftError("This step couldn’t be passed to To-do. Check this browser’s storage and try again.");
     }
@@ -749,18 +750,17 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
   ] : [];
 
   return <main className="partners-page">
-    <SiteNavigation active="partners" />
     <div className={SIMPLE_MODE ? "partners-workspace-shell simple-partner" : "partners-workspace-shell"}>
       <header className="partners-workspace-header">
         <div>
-          <Link href="/" className="partners-back"><ArrowLeft size={14} /> {t("back")}</Link>
+          <Link href={partnerOwnerId ? "/home" : "/"} className="partners-back"><ArrowLeft size={14} /> Home</Link>
           <p className="partners-eyebrow"><span /> AIASK</p>
           <h1>{t("partner")}</h1>
           <p>{t("askExamples")}</p>
         </div>
         {!SIMPLE_MODE && <div className="workspace-role-count"><Sparkles size={15} /><span>6 existing AI partners</span></div>}
       </header>
-      <p className="partners-storage-note" role="status">{partnerOwnerId ? t("cloud") : t("demo")}</p>
+      <p className="partners-storage-note" role="status">{partnerOwnerId ? <Link href="/settings">Data &amp; Privacy</Link> : t("demo")}</p>
       {notesLoadError && <p className="partners-storage-error" role="alert">{notesLoadError} <Link href="/?view=inbox">Open Notes &amp; Ideas</Link> to retry.</p>}
 
       <div className="partners-workspace-grid">

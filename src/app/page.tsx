@@ -13,15 +13,16 @@ import { applyPlannerChange, buildCalendarPlannerContext, buildTodoPlannerContex
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ArrowLeft, ArrowRight, ArrowUpRight, Bell, BookOpen, CalendarDays, Check, Clock3, Compass, FileText, Inbox, Lightbulb, Menu, MessageCircleQuestion, MoreHorizontal, Pencil, Plus, Send, Sparkles, Trash2, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, ArrowUpRight, Bell, BookOpen, CalendarDays, Check, Clock3, Compass, FileText, Lightbulb, MessageCircleQuestion, MoreHorizontal, Pencil, Plus, Send, Sparkles, Trash2, X } from "lucide-react";
 import { getTaskPriority, PriorityControl, type TaskPriority } from "./PriorityControl";
-import AccountControl from "./AccountControl";
+import { useApplication } from "./ApplicationShell";
+import { ReminderBanner } from "./Reminder";
+import { isFutureReminderTime, toDateTimeLocalValue } from "../lib/tasks/reminders";
 import LandingPage from "./LandingPage";
 import DocumentLibrary from "./documents/DocumentLibrary";
 import NotesMigration from "./NotesMigration";
 import TaskMigration from "./TaskMigration";
 import CalendarMigration from "./CalendarMigration";
-import { useWorkspaceAccount } from "./workspace/useWorkspaceAccount";
 import { defaultLocale } from "../i18n/config";
 import "./site-navigation.css";
 import { isSupabaseConfigured } from "../lib/supabase/config";
@@ -32,7 +33,7 @@ import { IDEA_KEY, inspectLocalIdeas, synchronizePlannerData, type IdeaRecord, t
 import { composeUnifiedWorkspaceData } from "../lib/workspace/unified-data";
 import { deleteCloudIdea, createCloudIdea, loadCloudIdeas, updateCloudIdea } from "../lib/workspace/notes-client";
 import { readWorkMemory, validateExtractedWorkMemory, workMemoryDuplicateKey, workMemoryKeyForAccount, WORK_MEMORY_KEY, type WorkMemoryItem, type WorkMemoryStatus } from "../lib/workspace/work-memory";
-import { TaskClientError, useCloudTasks, type ClientTask, type ClientTaskChanges, type ClientTaskWrite } from "../lib/tasks/client";
+import { TaskClientError, type ClientTask, type ClientTaskChanges, type ClientTaskWrite } from "../lib/tasks/client";
 import { CalendarClientError, useCloudCalendarEvents } from "../lib/calendar/client";
 import type { CalendarEventChanges, CalendarEventWrite } from "../lib/calendar/contracts";
 import { buildCalendarMonthGrid, calendarAgendaForDate, calendarDayCellItems, moveCalendarMonth, selectCalendarDate, shiftCalendarDate } from "../lib/calendar/view-model";
@@ -220,19 +221,6 @@ function toDateInputValue(date: Date) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 }
 
-function toDateTimeLocalValue(date: Date) {
-  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
-}
-
-function reminderAfterMinutes(minutes: number) {
-  return new Date(Date.now() + minutes * 60_000);
-}
-
-function isFutureReminderTime(value: string) {
-  const timestamp = new Date(value).getTime();
-  return Number.isFinite(timestamp) && timestamp > Date.now();
-}
-
 const subscribeWithoutUpdates = () => () => {};
 const getClientHydrationSnapshot = () => true;
 const getServerHydrationSnapshot = () => false;
@@ -400,7 +388,7 @@ export default function Home() {
 
 function HomeContent() {
   const ui = useTranslations("simple");
-  const workflowAccount = useWorkspaceAccount();
+  const { account: workflowAccount, tasks: taskCloud } = useApplication();
   const plannerSnapshot = useSyncExternalStore(subscribeToPlanner, getPlannerSnapshot, getServerPlannerSnapshot);
   const parsedPlannerSnapshot = useMemo(() => parsePlannerSnapshot(plannerSnapshot), [plannerSnapshot]);
   const plannerData = parsedPlannerSnapshot.data;
@@ -417,11 +405,6 @@ function HomeContent() {
   }, [plannerRecoverySnapshot]);
   const workflowOwnerId = workflowAccount.status === "ready" ? workflowAccount.userId : null;
   const cloudTaskMode = isSupabaseConfigured();
-  const localTaskSourceIds = useMemo(() => plannerData.todos
-    .filter(todo => !todo.ownerId || todo.ownerId === workflowOwnerId)
-    .map(todo => todo.id), [plannerData.todos, workflowOwnerId]);
-  const taskCloud = useCloudTasks(workflowOwnerId, cloudTaskMode && workflowAccount.status === "ready" && Boolean(workflowOwnerId), localTaskSourceIds);
-  const { update: updateCloudTask } = taskCloud;
   const calendarCloud = useCloudCalendarEvents(workflowOwnerId, cloudTaskMode && workflowAccount.status === "ready" && Boolean(workflowOwnerId));
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -453,7 +436,6 @@ function HomeContent() {
   const [idea, setIdea] = useState("");
   const [ideaTypeDraft, setIdeaTypeDraft] = useState<NoteType>("Quick Note");
   const [saved, setSaved] = useState(false);
-  const [menuOpen, setMenuOpen] = useState(false);
   const [storedIdeas, setStoredIdeas] = useState<IdeaRecord[]>([]);
   const [notesFailedOwnerId, setNotesFailedOwnerId] = useState<string | null | undefined>();
   const [ideasOwnerId, setIdeasOwnerId] = useState<string | null | undefined>();
@@ -520,8 +502,8 @@ function HomeContent() {
   const [activeReminderId, setActiveReminderId] = useState<string | null>(null);
   const [activeReminderOwnerKey, setActiveReminderOwnerKey] = useState<string | null>(null);
   const activeBrowserNotificationRef = useRef<Notification | null>(null);
-  const [rescheduleReminderAt, setRescheduleReminderAt] = useState("");
-  const [rescheduleOpen, setRescheduleOpen] = useState(false);
+
+
   const [todoIdeaIdState, setTodoIdeaId] = useState("");
   const [todoPriority, setNewTodoPriority] = useState<TaskPriority>("onTrack");
   const [eventPriority, setNewEventPriority] = useState<TaskPriority>("onTrack");
@@ -564,7 +546,6 @@ function HomeContent() {
   const [notesChatSelectionIntent, setNotesChatSelectionIntent] = useState(0);
   const [openIdeaMenuId, setOpenIdeaMenuId] = useState<string | null>(null);
   const [editingIdeaId, setEditingIdeaId] = useState<string | null>(null);
-  const [pendingSection, setPendingSection] = useState<string | null>(null);
   const photos = useNotePhotos(view === "inbox" ? workflowOwnerId : null, notesReloadKey);
   const [photoDraft, setPhotoDraft] = useState<{ owner: string; file: File; id: string; saved?: boolean }>();
   const photo = photoDraft?.owner === workflowOwnerId && view === "inbox" ? photoDraft : undefined;
@@ -755,13 +736,9 @@ function HomeContent() {
   const actualCalendarEvents = unifiedData.collections.calendarEvents.records;
   const calendarDates = buildCalendarMonthGrid(calendarCursor);
   const { events: selectedDateEvents, tasks: selectedDateTasks } = calendarAgendaForDate(selectedCalendarDate, calendarEvents, visibleTodos);
-  function priorityForEvent(event: PlannerEvent) {
-    return getTaskPriority(visibleTodos.find(todo => todo.id === event.todoId || todo.eventId === event.id)?.priority ?? event.priority);
-  }
   const openTodos = visibleTodos.filter(todo => todo.status !== "Done");
   const doneTodos = visibleTodos.filter(todo => todo.status === "Done");
   const accountScopedTodos = useMemo(() => plannerScopeReady ? visibleTodos : [], [plannerScopeReady, visibleTodos]);
-  const accountOpenTodoCount = accountScopedTodos.filter(todo => todo.status !== "Done").length;
   const activeReminder = activeReminderOwnerKey === plannerScopeKey
     ? accountScopedTodos.find(todo => todo.id === activeReminderId && todo.status !== "Done") ?? null
     : null;
@@ -800,7 +777,7 @@ function HomeContent() {
   }, [plannerScopeKey]);
 
   useEffect(() => {
-    if (!storageReady || !plannerScopeReady || activeReminder) return;
+    if (cloudTaskMode || !storageReady || !plannerScopeReady || activeReminder) return;
     function checkForReminder() {
       const pendingTodo = accountScopedTodos.find(todo => todo.status !== "Done" && todo.reminderPending);
       if (pendingTodo) {
@@ -810,17 +787,6 @@ function HomeContent() {
       const now = Date.now();
       const dueTodo = accountScopedTodos.find(todo => todo.status !== "Done" && todo.remindAt && !todo.remindedAt && new Date(todo.remindAt).getTime() <= now);
       if (!dueTodo) return;
-      if (cloudTaskMode) {
-        activateReminder(dueTodo.id);
-        if (dueTodo.version) void updateCloudTask(dueTodo.id, dueTodo.version, { remindedAt: new Date().toISOString(), reminderPending: true }).catch(error => setPlannerNotice(error instanceof Error ? error.message : "The reminder status could not be saved."));
-        if ("Notification" in window && Notification.permission === "granted" && document.visibilityState !== "visible") {
-          try {
-            activeBrowserNotificationRef.current?.close();
-            activeBrowserNotificationRef.current = new Notification("AIASK reminder", { body: "Next step: " + dueTodo.title });
-          } catch { /* The in-app reminder remains available. */ }
-        }
-        return;
-      }
       const nextPlanner: PlannerData = {
         ...plannerData,
         todos: plannerData.todos.map(todo => todo.id === dueTodo.id ? { ...todo, remindedAt: new Date().toISOString(), reminderPending: true } : todo),
@@ -841,7 +807,7 @@ function HomeContent() {
     checkForReminder();
     const timer = window.setInterval(checkForReminder, 10000);
     return () => window.clearInterval(timer);
-  }, [activeReminder, plannerData, accountScopedTodos, plannerScopeReady, storageReady, cloudTaskMode, updateCloudTask, activateReminder, setPlannerNotice, setStorageError]);
+  }, [activeReminder, plannerData, accountScopedTodos, plannerScopeReady, storageReady, cloudTaskMode, activateReminder, setStorageError]);
 
   useEffect(() => {
     if (cloudTaskMode || parsedPlannerSnapshot.error) return;
@@ -909,31 +875,11 @@ function HomeContent() {
       if (!active) return;
       if (!data.user) {
         const next = `${window.location.pathname}${window.location.search}`;
-        window.location.assign(`/login?next=${encodeURIComponent(next)}`);
+        router.replace(`/login?next=${encodeURIComponent(next)}`);
       } else setAuthCheck({ key: authCheckKey, ready: true });
-    }).catch(() => { if (active) window.location.assign("/login"); });
+    }).catch(() => { if (active) router.replace("/login"); });
     return () => { active = false; };
-  }, [requiresAuthCheck, authCheckKey]);
-
-  useEffect(() => {
-    if (view !== "home" || !pendingSection) return;
-    const sectionId = pendingSection;
-    const frame = window.requestAnimationFrame(() => {
-      document.getElementById(sectionId)?.scrollIntoView({ behavior: "smooth", block: "start" });
-      setPendingSection(null);
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, [view, pendingSection]);
-
-  function navigateToSection(event: React.MouseEvent<HTMLAnchorElement>, sectionId: string) {
-    if (view !== "home") {
-      event.preventDefault();
-      setView("home");
-      setSelectedIdea(null);
-      setMenuOpen(false);
-      setPendingSection(sectionId);
-    }
-  }
+  }, [requiresAuthCheck, authCheckKey, router]);
 
   useEffect(() => {
     if (view !== "inbox" || !selectedIdea || captureOpen || proactiveOpen) return;
@@ -1798,60 +1744,24 @@ function HomeContent() {
     activeBrowserNotificationRef.current = null;
     setActiveReminderId(null);
     setActiveReminderOwnerKey(null);
-    setRescheduleOpen(false);
-    setRescheduleReminderAt("");
     setReminderError("");
   }
 
   function startReminder() {
     if (!activeReminder) return;
-    if (cloudTaskMode) {
-      void updateCloudTodo(activeReminder, { reminderPending: false }).then(updated => { if (updated) { dismissReminder(); setView("todos"); } });
-      return;
-    }
     const nextPlanner: PlannerData = { ...plannerData, todos: plannerData.todos.map(todo => todo.id === activeReminder.id ? { ...todo, reminderPending: false } : todo) };
     persistPlanner(nextPlanner);
     dismissReminder();
     setView("todos");
   }
 
-  async function snoozeReminder(minutes: number) {
+  function rescheduleLocalReminder(date: Date) {
     if (!activeReminder) return;
-    const remindAt = reminderAfterMinutes(minutes).toISOString();
-    if (cloudTaskMode) {
-      if (await updateCloudTodo(activeReminder, { remindAt, remindedAt: null, reminderPending: false })) {
-        setPlannerNotice(`“${activeReminder.title}” will come back in ${minutes} minutes.`);
-        dismissReminder();
-      }
-      return;
-    }
-    const nextPlanner: PlannerData = { ...plannerData, todos: plannerData.todos.map(todo => todo.id === activeReminder.id ? { ...todo, remindAt, remindedAt: undefined, reminderPending: false } : todo) };
-    if (persistPlanner(nextPlanner)) {
-      setPlannerNotice(`“${activeReminder.title}” will come back in ${minutes} minutes.`);
-      dismissReminder();
-    }
-  }
-
-  async function saveRescheduledReminder(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!activeReminder || !rescheduleReminderAt) return;
-    const nextTime = new Date(rescheduleReminderAt);
-    if (!isFutureReminderTime(rescheduleReminderAt)) {
-      setReminderError("Choose a reminder time in the future.");
-      return;
-    }
-    if (cloudTaskMode) {
-      if (await updateCloudTodo(activeReminder, { remindAt: nextTime.toISOString(), remindedAt: null, reminderPending: false })) {
-        setPlannerNotice(`Reminder for “${activeReminder.title}” moved to ${formatDate(nextTime.toISOString())}.`);
-        setReminderError("");
-        dismissReminder();
-      }
-      return;
-    }
-    const nextPlanner: PlannerData = { ...plannerData, todos: plannerData.todos.map(todo => todo.id === activeReminder.id ? { ...todo, remindAt: nextTime.toISOString(), remindedAt: undefined, reminderPending: false } : todo) };
-    if (persistPlanner(nextPlanner)) {
-      setPlannerNotice(`Reminder for “${activeReminder.title}” moved to ${formatDate(nextTime.toISOString())}.`);
-      setReminderError("");
+    const remindAt = date.toISOString();
+    const todos = plannerData.todos.map(todo => todo.id === activeReminder.id
+      ? { ...todo, remindAt, remindedAt: undefined, reminderPending: false } : todo);
+    if (persistPlanner({ ...plannerData, todos })) {
+      setPlannerNotice(`Reminder for “${activeReminder.title}” moved to ${formatDate(remindAt)}.`);
       dismissReminder();
     }
   }
@@ -2003,7 +1913,14 @@ function HomeContent() {
     persistPlanner(nextPlanner);
   }
 
-  function closeCapture() { setCaptureOpen(false); setSaved(false); setIdea(""); setIdeaTypeDraft("Quick Note"); setEditingIdeaId(null); }
+  function closeCapture() {
+    if (workflowOwnerId && view === "home" && searchParams.get("capture") === "1") router.replace("/home");
+    setCaptureOpen(false);
+    setSaved(false);
+    setIdea("");
+    setIdeaTypeDraft("Quick Note");
+    setEditingIdeaId(null);
+  }
 
   async function saveEdit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -2109,30 +2026,12 @@ function HomeContent() {
   function formatScheduleDate(date: string) { return new Intl.DateTimeFormat(defaultLocale, { dateStyle: "long" }).format(new Date(`${date}T00:00:00`)); }
 
   return <main>
-    <header className="nav wrap shared-site-nav">
-      <a className="brand" href="#top" aria-label="AIASK home" onClick={event => { if (view !== "home") { event.preventDefault(); setView("home"); } }}><span className="brand-mark"><Sparkles size={17} /></span>aiask<span className="brand-dot">.</span></a>
-      <button className="mobile-menu" aria-label="Toggle menu" onClick={() => setMenuOpen(!menuOpen)}>{menuOpen ? <X /> : <Menu />}</button>
-      <nav className={menuOpen ? "nav-links open" : "nav-links"}>
-        <a href="/home" onClick={() => setMenuOpen(false)}>{ui("partner")}</a><a href="/workspace" onClick={() => setMenuOpen(false)}>{ui("workspace")}</a>
-        <button className={view === "calendar" ? "nav-cta active" : "nav-cta"} onClick={() => { setView("calendar"); setMenuOpen(false); }}><CalendarDays size={15}/> {ui("calendarTitle")}</button>
-        <button className={view === "todos" ? "nav-cta active" : "nav-cta"} onClick={() => { setView("todos"); setMenuOpen(false); }}><Check size={15}/> {ui("todosTitle")}{accountOpenTodoCount > 0 && <span className="nav-count">{accountOpenTodoCount}</span>}</button>
-        <button className={view === "inbox" ? "nav-cta active" : "nav-cta"} onClick={() => { setView(view === "inbox" ? "home" : "inbox"); setSelectedIdea(null); setMenuOpen(false); }}><Inbox size={15}/> {ui("inboxTitle")}{ideas.length > 0 && <span className="nav-count">{ideas.length}</span>}</button>
-        <button className={view === "documents" ? "nav-cta active" : "nav-cta"} onClick={() => { setView("documents"); setMenuOpen(false); }}><FileText size={15}/> {ui("documentsTitle")}</button>
-        <button className="nav-cta share-cta" onClick={() => { setIdeaTypeDraft("Quick Note"); setCaptureOpen(true); }}>{ui("capture")} <Plus size={15} /></button>
-        <AccountControl />
-      </nav>
-    </header>
-
-    {activeReminder && <aside className="reminder-nudge wrap" role="alert" aria-live="assertive">
-      <span className="reminder-nudge-icon"><Bell size={17}/></span>
-      <div className="reminder-nudge-copy"><span className="section-kicker">AIASK REMINDER</span><h2>Time for your next step.</h2><p>{activeReminder.title}</p><small>Based on the reminder time you chose.</small></div>
-      <div className="reminder-nudge-actions"><button type="button" className="reminder-start" onClick={startReminder}>Start now</button><button type="button" onClick={() => { togglePlannerTodo(activeReminder.id); dismissReminder(); }}>Done</button><button type="button" onClick={() => snoozeReminder(15)}>Snooze 15 min</button><button type="button" onClick={() => { if (!rescheduleOpen) setRescheduleReminderAt(toDateTimeLocalValue(reminderAfterMinutes(60))); setRescheduleOpen(value => !value); }}>Change time</button></div>
-      {rescheduleOpen && <form className="reminder-reschedule" onSubmit={saveRescheduledReminder}><label htmlFor="reminder-reschedule-time">Choose a new time</label><input id="reminder-reschedule-time" type="datetime-local" min={reminderMinimumTime} value={rescheduleReminderAt} onChange={event => { setRescheduleReminderAt(event.target.value); setReminderError(""); }} required/>{reminderError && <p className="reminder-error" role="alert">{reminderError}</p>}<button type="submit">Save time</button></form>}
-    </aside>}
+    {!cloudTaskMode && activeReminder && <ReminderBanner key={activeReminder.id} title={activeReminder.title}
+      start={startReminder} done={() => { togglePlannerTodo(activeReminder.id); dismissReminder(); }} schedule={rescheduleLocalReminder}/>}
 
     {!hydrated || (isSupabaseConfigured() && !authReady) ? <div className="wrap auth-gate-loading" role="status">Checking your sign-in…</div> : <>
-    {view !== "documents" && <div className="wrap local-data-notice" role="status"><b>{ui("storage")}</b>
-      <span>{ui(workflowAccount.status === "unavailable" ? "storageAuth" : workflowOwnerId ? "storageCloud" : "storageLocal")}</span></div>}
+    {view !== "documents" && !workflowOwnerId && <div className="wrap local-data-notice" role="status"><b>{ui("storage")}</b>
+      <span>{ui(workflowAccount.status === "unavailable" ? "storageAuth" : "storageLocal")}</span></div>}
     {(view === "calendar" || view === "todos") && <TaskCreationBridge workspaceData={unifiedData} />}
     {(view === "calendar" || view === "todos") && visibleStorageError && <div className="storage-error" role="alert">{visibleStorageError}</div>}
 
@@ -2149,10 +2048,10 @@ function HomeContent() {
       router.push("/?view=calendar");
     }} /> : view === "inbox" ? (
       <section className="idea-box wrap">
-        <button className="inbox-back" type="button" onClick={() => { setView("home"); setSelectedIdea(null); setOpenIdeaMenuId(null); }}><ArrowLeft size={15}/> Back to AIASK</button>
+        <button className="inbox-back" type="button" onClick={() => { router.push(workflowOwnerId ? "/home" : "/"); setSelectedIdea(null); setOpenIdeaMenuId(null); }}><ArrowLeft size={15}/> Home</button>
 
         <div className="notes-page-heading"><div><span className="section-kicker">CAPTURE EVERYTHING. DISCOVER WHAT MATTERS.</span><h1>Notes &amp; Ideas</h1><p>Save it first. Decide what it means when you are ready.</p></div>{storageReady && !notesReadFailed && <span className="idea-inbox-count">{ideas.length} {ideas.length === 1 ? "record" : "records"}</span>}</div>
-        {workflowAccount.status === "ready" && <div className={`notes-storage-status${workflowOwnerId ? " cloud" : " demo"}`} role="status"><b>{workflowOwnerId ? "Cloud Notes & Ideas" : "Local demo Notes & Ideas"}</b><span>{workflowOwnerId ? "Saved to your signed-in account. Sign in on another device to access these notes." : "Saved only in this browser. These notes are not synced to an account."}</span></div>}
+        {workflowAccount.status === "ready" && <div className={`notes-storage-status${workflowOwnerId ? " cloud" : " demo"}`} role="status"><b>{workflowOwnerId ? "Cloud Notes & Ideas" : "Local demo Notes & Ideas"}</b><span>{workflowOwnerId ? "Saved to your account." : "Saved only in this browser. These notes are not synced to an account."}</span></div>}
         {workflowOwnerId && storageReady && <NotesMigration userId={workflowOwnerId} onImported={reloadCloudNotes} />}
         {storageError && storageReady && <div className="notes-load-error" role="alert"><span>{storageError}</span>{workflowAccount.status === "unavailable"
           ? <button type="button" onClick={() => router.push("/login?next=%2F%3Fview%3Dinbox")}>Sign in</button>
@@ -2247,7 +2146,7 @@ function HomeContent() {
         </div>
       </section>
     ) : view === "calendar" ? <section className="planner-page wrap calendar-page-redesign">
-      <button className="planner-back" type="button" onClick={() => setView("home")}><ArrowLeft size={14}/> Back to AIASK</button>
+      <button className="planner-back" type="button" onClick={() => router.push(workflowOwnerId ? "/home" : "/")}><ArrowLeft size={14}/> Home</button>
       <header className="planner-page-heading calendar-page-header">
         <div><div className="section-kicker">YOUR TIME, IN ONE PLACE</div><h1>AIASK <em>Calendar.</em></h1><p>Plan your time. Stay ahead.</p></div>
         <div className="calendar-header-actions"><div className="planner-total"><CalendarDays size={17}/><span>{actualCalendarEvents.length} {actualCalendarEvents.length === 1 ? "event" : "events"}</span></div><button className="button button-dark" type="button" onClick={openCalendarEventForm}><Plus size={15}/> Add event</button></div>
@@ -2324,10 +2223,10 @@ function HomeContent() {
     </section> : view === "todos" ? <section className="planner-page wrap">
 
 
-      <button className="planner-back" onClick={() => setView("home")}><ArrowLeft size={14}/> Back to AIASK</button><div className="planner-page-heading"><div><div className="section-kicker">SMALL STEPS, KEPT VISIBLE</div><h1>Your <em>To-do list.</em></h1><p>Set a due date to add the task to Calendar automatically. Add a reminder and AIASK will bring the next step back at the time you choose.</p></div><div className="planner-total"><Check size={17}/><span>{openTodos.length} open</span></div></div>
+      <button className="planner-back" onClick={() => router.push(workflowOwnerId ? "/home" : "/")}><ArrowLeft size={14}/> Home</button><div className="planner-page-heading"><div><div className="section-kicker">SMALL STEPS, KEPT VISIBLE</div><h1>Your <em>To-do list.</em></h1><p>Set a due date to add the task to Calendar automatically. Add a reminder and AIASK will bring the next step back at the time you choose.</p></div><div className="planner-total"><Check size={17}/><span>{openTodos.length} open</span></div></div>
       {cloudTaskMode && workflowOwnerId && <TaskMigration key={`task-migration-${workflowOwnerId}`} userId={workflowOwnerId} onImported={taskCloud.reload} />}
       <PlannerAIChat key={`todo-ai-chat-${workflowOwnerId ?? "local"}`} scope="todos" context={todosAIContext} taskStatus={taskCloud.mutating ? "loading" : unifiedData.collections.tasks.status} userId={workflowOwnerId} onConfirm={(change, conversationId) => confirmAIPlannerChange(change, conversationId)} />
-      {cloudTaskMode && <div className="planner-sync-hint" role="status">Cloud To-dos are saved to your signed-in account. Existing browser To-dos remain here and are not imported automatically.</div>}
+      {cloudTaskMode && <div className="planner-sync-hint" role="status">Saved to your account. Browser tasks require import.</div>}
       {cloudTaskMode && taskCloud.error && <div className="reminder-error" role="alert">{taskCloud.error} <button type="button" onClick={() => void taskCloud.reload()} disabled={taskCloud.loading}>Retry</button></div>}
       {cloudTaskMode && taskCloud.loading && visibleTodos.length === 0 && <p role="status">Loading your cloud To-dos…</p>}
       {editingTodoId && editingTodoOwnerKey === plannerScopeKey && <form className="planner-form todo-edit-form" onSubmit={saveTodoEdit}>
@@ -2372,7 +2271,7 @@ function HomeContent() {
     </section> : <>
 
     <LandingPage
-      onOpenView={next => { setView(next); setMenuOpen(false); }}
+      onOpenView={setView}
       capture={<>
         <form className="lp-capture-form" onSubmit={captureFromHome}>
           <label className="lp-capture-label" htmlFor="home-idea">What’s your idea?</label>
@@ -2387,7 +2286,7 @@ function HomeContent() {
 
     </>}
 
-    {view !== "home" && <footer className="page-footer wrap"><a href="/about">About Us</a></footer>}
+    {view !== "home" && <footer className="page-footer wrap"><Link href="/about">About Us</Link></footer>}
 
     {view === "inbox" && selectedIdea && (() => {
       const display = ideaTitleAndSummary(selectedIdea.text);
@@ -2455,7 +2354,7 @@ function HomeContent() {
             </section>
 
             <div className="idea-actions idea-drawer-actions">
-              <a className="button button-outline-light" href={`/partners?ideaId=${encodeURIComponent(selectedIdea.id)}`}><MessageCircleQuestion size={15}/> {ui("ask")}</a>
+              <Link className="button button-outline-light" href={`/partners?ideaId=${encodeURIComponent(selectedIdea.id)}`}><MessageCircleQuestion size={15}/> {ui("ask")}</Link>
               <button className="button button-outline-light" type="button" onClick={() => openCheckIn(selectedIdea.id)}><Sparkles size={15}/> Continue with AIASK</button>
               <button className="button button-outline-light" type="button" disabled={ideasIncomplete || ideasSaving} onClick={() => openEditor(selectedIdea)}><Pencil size={15}/> Edit note</button>
               <button className="icon-button danger" type="button" aria-label="Delete note" disabled={ideasIncomplete || ideasSaving} onClick={() => { void deleteIdea(selectedIdea); }}><Trash2 size={16}/> Delete</button>

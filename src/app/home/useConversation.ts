@@ -158,5 +158,11 @@ export function useConversation(owner: string | null) {
       if (!signal.aborted) setFailure({ message: "Could not open this conversation.", retry: () => resume(id) });
     } finally { finish(signal); }
   }
-  return { messages, send, resume, busy, failure, limit: thread ? 1200 : 4000 };
+  function reset() {
+    if (request.current) return;
+    setMessages([]);
+    setThread(undefined);
+    setFailure(undefined);
+  }
+  return { messages, send, resume, busy, failure, reset, dismissFailure: () => setFailure(undefined), limit: thread ? 1200 : 4000 };
 }

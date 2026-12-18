@@ -1,0 +1,19 @@
+import Link from "next/link";
+import { getTranslations } from "next-intl/server";
+import AccountControl from "../AccountControl";
+
+export default async function Settings() {
+  const t = await getTranslations("simple");
+  return <main className="app-settings">
+    <Link href="/home">← Home</Link>
+    <h1>Settings</h1>
+    <AccountControl/>
+    <h2>Data &amp; Privacy</h2>
+    <p>{t("storageCloud")}</p>
+    <p>Review browser records in <Link href="/?view=inbox">Notes</Link>, <Link href="/?view=todos">To-do</Link> or <Link href="/?view=calendar">Calendar</Link> before importing them.</p>
+    <p>AI messages and replies are saved to your account. DeepSeek receives your message and relevant conversation history. Choose workspace summaries for each message. Confirm before sharing an attachment with DeepSeek.</p>
+    <p>Home drafts and unsent attachments stay in memory while you navigate. Reloading, signing out or starting a new conversation clears them.</p>
+    <h2>Reminders</h2>
+    <p>Set a reminder in <Link href="/?view=todos">To-do</Link>. Keep AIASK open to receive reminders. Browser alerts also require notification permission.</p>
+  </main>;
+}

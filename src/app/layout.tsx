@@ -1,3 +1,5 @@
+import ApplicationShell from "./ApplicationShell";
+import "./application-shell.css";
 import type { Metadata, Viewport } from "next";
 import "@fontsource-variable/inter";
 import { NextIntlClientProvider } from "next-intl";
@@ -25,7 +27,7 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
   return (
     <html lang={await getLocale()} data-scroll-behavior="smooth">
       <body>
-        <NextIntlClientProvider>{children}</NextIntlClientProvider>
+        <NextIntlClientProvider><ApplicationShell>{children}</ApplicationShell></NextIntlClientProvider>
         {preview && <footer className="preview-build">AIASK V0.1 · DEV Preview · {sha.slice(0, 8)}</footer>}
       </body>
     </html>

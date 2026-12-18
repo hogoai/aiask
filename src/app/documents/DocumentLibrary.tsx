@@ -421,7 +421,7 @@ export default function DocumentLibrary({
   const visibleDocuments = currentDocuments.filter(document => `${document.title} ${document.classification} ${document.file_name ?? ""}`.toLowerCase().includes(query.trim().toLowerCase()));
 
   return <main className="documents-page wrap" translate="no">
-    <button className="planner-back" type="button" onClick={() => router.push("/")}><ArrowLeft size={14}/> Back to AIASK</button>
+    <button className="planner-back" type="button" onClick={() => router.push(userId ? "/home" : "/")}><ArrowLeft size={14}/> Home</button>
     <header className="documents-heading">
       <div><div className="section-kicker">PRIVATE FILES, READY WHEN YOU NEED THEM</div><h1>Letters &amp; <em>Documents.</em></h1><p>Save a letter, document, or note. Scan and explain it only when you choose.</p></div>
       <button type="button" className="button button-dark" onClick={() => { setError(""); setCaptureOpen(true); }} disabled={!userId || userId !== ownerId}><ImagePlus size={15}/> Quick Capture</button>

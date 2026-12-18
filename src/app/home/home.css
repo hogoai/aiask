@@ -1,9 +1,7 @@
 .ch {
   --edge: #e8e7f1;
-  --bar: calc(64px + env(safe-area-inset-bottom));
   background: linear-gradient(180deg,#f7f6ff,white 460px);
-  min-height: 100dvh;
-  padding-bottom: var(--bar);
+  min-height: calc(100dvh - var(--app-header) - var(--app-bar));
   color: var(--ink);
   font: 14px/1.5 var(--sans);
 }
@@ -12,11 +10,7 @@
 .ch button:disabled { cursor: default; }
 .ch :is(button:enabled,a):hover { color: var(--brand-strong); background-color: var(--brand-faint); }
 .ch svg { flex: none; stroke-width: 1.8; }
-.ch header { height: 58px; display: flex; align-items: center; padding: 0 max(14px,4vw); background: white; border-bottom: 1px solid var(--edge); }
-.ch header .brand { margin-right: auto; }
-.ch .brand-mark { background: var(--brand-soft); color: var(--brand); }
-.ch .brand-dot { color: var(--brand); }
-.ch header button svg, .ch-tools svg { width: 21px; }
+.ch-tools svg { width: 21px; }
 .ch main { width: min(720px, 100% - 34px); margin-inline: auto; }
 .ch :is(h1,h2,p) { margin: 0; }
 .ch-welcome { position: relative; padding: clamp(24px, 5vh, 52px) 0 20px; }
@@ -27,7 +21,7 @@
 .ch-box:focus-within { border-color: var(--brand); box-shadow: 0 0 0 3px var(--brand-soft); }
 .ch textarea { width: 100%; padding: 0 6px; border: none; outline: none; resize: none; font: 16px/1.55 var(--sans); background: transparent; color: inherit; }
 .ch textarea::placeholder { color: #777487; }
-.ch-tools, .ch-actions, .ch-day, .ch-day div, .ch h2, .ch-insight, .ch nav, .ch nav > *, .ch dialog > a { display: flex; align-items: center; }
+.ch-tools, .ch-actions, .ch-day, .ch-day div, .ch h2, .ch-insight, .ch dialog > a { display: flex; align-items: center; }
 .ch-tools { gap: 4px; color: var(--muted); }
 .ch .ch-send, .ch .ch-primary { background: var(--brand); color: white; }
 .ch .ch-send { margin-left: auto; border-radius: 50%; }
@@ -47,17 +41,13 @@
 .ch-day a:nth-child(2) svg { color: var(--teal-strong); }
 .ch-day a:nth-child(3) svg { color: #c17b21; }
 .ch-insight { gap: 12px; padding: 12px 6px 12px 16px; border-radius: 15px; background: var(--brand-faint); margin-bottom: 6px; }
-.ch-insight > svg, .ch-new, .ch summary { color: var(--brand-strong); }
+.ch-insight > svg, .ch summary { color: var(--brand-strong); }
 .ch-insight a { flex: 1; overflow-wrap: anywhere; }
 .ch-insight strong { font-weight: 600; }
 .ch small { display: block; }
 .ch .ch-recent { width: 100%; gap: 12px; text-align: left; min-height: 49px; border-radius: 0; border-bottom: 1px solid var(--edge); }
 .ch-recent :is(svg,time) { color: var(--muted); }
 .ch-recent span, .ch-file span { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ch nav { position: fixed; inset: auto 0 0; height: var(--bar); padding-bottom: env(safe-area-inset-bottom); border-top: 1px solid var(--edge); background: white; z-index: 3; }
-.ch nav > * { flex: 1; justify-content: center; flex-direction: column; font-size: 11px; font-weight: 550; gap: 4px; color: var(--muted); }
-.ch nav svg { width: 20px; height: 20px; }
-.ch nav [aria-current] { color: var(--brand-strong); }
 .ch dialog { width: min(410px, 92vw); max-height: 85dvh; border: none; border-radius: 22px; color: inherit; padding: 20px; box-shadow: 0 18px 70px #28243d24; overflow-wrap: anywhere; }
 .ch dialog::backdrop { background: #28243d55; }
 .ch dialog > :is(a,button,label) { width: 100%; min-height: 44px; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; justify-content: flex-start; }
@@ -67,8 +57,8 @@
 .ch dialog select { width: 100%; padding: 10px; border-radius: 10px; border: 1px solid var(--edge); margin-bottom: 12px; font-size: 16px; }
 .ch input { accent-color: var(--brand); }
 .ch .ch-file { background: var(--brand-soft); padding: 0 12px; max-width: 100%; margin-bottom: 8px; }
-.ch-chat { height: 100dvh; min-height: 0; display: flex; flex-direction: column; background: white; }
-.ch-chat header, .ch-chat .ch-box { flex-shrink: 0; }
+.ch-chat { flex: 1; min-height: 0; display: flex; flex-direction: column; background: white; }
+.ch-chat .ch-box { flex-shrink: 0; }
 .ch-chat main { display: flex; flex-direction: column; min-height: 0; flex: 1; padding-bottom: 12px; }
 .ch-feed { flex: 1; overflow: auto; overscroll-behavior: contain; font-size: 16px; padding: 16px 4px; }
 .ch-feed article { overflow-wrap: anywhere; margin-bottom: 22px; }
@@ -81,12 +71,7 @@
 .ch summary { cursor: pointer; font-size: 13px; margin-top: 12px; }
 .ch-alert { padding: 6px; color: #983f24; }
 .ch-alert button { text-decoration: underline; padding-inline: 8px; }
-.ch-chat + .preview-build { display: none; }
 @media (min-width: 1060px) {
-  .ch { --bar: 0px; }
-  .ch nav { inset: 84px auto auto 18px; width: 148px; height: auto; flex-direction: column; border: 0; background: transparent; gap: 6px; }
-  .ch nav > * { width: 100%; flex-direction: row; justify-content: flex-start; padding-left: 14px; gap: 12px; font-size: 14px; min-height: 44px; border-radius: 12px; }
-  .ch nav [aria-current] { background: var(--brand-soft); }
   .ch-chat main { padding-bottom: 28px; }
 }
 @media (max-width: 470px) {
@@ -95,18 +80,15 @@
   .ch-actions { gap: 7px; }
   .ch-actions button { font-size: 13px; }
   .ch-welcome svg { bottom: 32px; }
-  .ch .ch-new { font-size: 12px; gap: 2px; }
+
 }
 @media (max-width: 360px) {
   .ch-welcome svg, .ch-day div:has(small) svg { display: none; }
-  .ch header { padding-inline: 6px; }
 }
 
 .ch .ch-recent:disabled { opacity: .58; }
 .ch-chat .ch-feed article:last-child { margin-bottom: 0; }
 .ch-chat .ch-answer li { margin-block: 4px; }
 @media (max-height: 510px) {
-  .ch-chat:focus-within { --bar: 0px; }
-  .ch-chat:focus-within nav { display: none; }
   .ch-chat textarea { height: 32px; }
 }
