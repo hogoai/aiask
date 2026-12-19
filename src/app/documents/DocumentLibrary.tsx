@@ -346,7 +346,7 @@ export default function DocumentLibrary({
       const officeText = isOfficeDocumentMimeType(document.mime_type) ? (await getExtractedText(document)).text : undefined;
       const response = await fetch("/api/documents/explain", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "X-AIASK-Zone": Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", "Content-Type": "application/json" },
         body: JSON.stringify({ documentId: document.id, expectedUserId: userId, readOriginal: true, officeText }),
       });
       const payload: unknown = await response.json();

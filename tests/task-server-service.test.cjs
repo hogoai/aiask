@@ -179,6 +179,13 @@ test("Task writes call only authorized RPCs, preserve fields, and map conflicts 
     originConversationId: null,
   };
 
+  await t.test("a stale proposal cannot create a task under a switched account", async () => {
+    const fake = createContext();
+    contextResolver = async () => fake.context;
+    await assert.rejects(service.createPersonalTask(requestId, input, otherUserId), error => error.code === "account_changed");
+    assert.equal(fake.calls.length, 0);
+  });
+
   await t.test("creation uses the request ID RPC and preserves date-only/reminder values", async () => {
     const fake = createContext({ rpc: { create_personal_task: { data: [taskRow()], error: null } } });
     contextResolver = async () => fake.context;

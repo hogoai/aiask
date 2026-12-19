@@ -33,7 +33,7 @@ export async function POST(request: Request) {
       return taskRequestError("Provide a request ID and valid task fields only.");
     }
 
-    const task = await taskServerService.create(payload.requestId, payload.task as unknown as TaskWriteInput);
+    const task = await taskServerService.create(payload.requestId, payload.task as unknown as TaskWriteInput, request.headers.get("X-AIASK-Account") ?? undefined);
     return NextResponse.json({ task }, { status: 201, headers: NO_STORE });
   } catch (error) {
     return taskApiError(error, "create");

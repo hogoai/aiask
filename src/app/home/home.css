@@ -95,3 +95,13 @@
 .ch-chat .ch-feed { padding-block: 10px; }
 .ch-chat .ch-feed article { margin-bottom: 14px; }
 .app-shell[data-keyboard] .ch textarea { max-height: min(88px, calc(var(--app-height) * .2)); }
+.ch-plan { display: grid; gap: 6px; margin-top: 12px; padding: 14px; background: #f7f6ff; border: 1px solid #ddd7ff; border-radius: 16px; font-size: 14px; line-height: 1.45; }
+.ch-plan strong { color: var(--brand-strong); font-size: 13px; }
+.ch-plan small { color: var(--muted); }
+.ch-plan fieldset { display: grid; min-width: 0; gap: 6px; margin: 0; padding: 0; border: 0; }
+.ch-plan fieldset input { display: block; width: 100%; min-width: 0; font: 16px/1.3 var(--sans); background: white; border: 1px solid var(--edge); border-radius: 8px; padding: 7px; }
+.ch-plan [role=alert] { color: #983720; }
+.ch-plan > div { display: flex; flex-wrap: wrap; gap: 4px; }
+.ch .ch-plan button { padding: 0 7px; font-size: 13px; }
+.ch .ch-plan button:last-child { background: var(--brand); color: white; margin-left: auto; padding: 0 12px; }
+.ch .ch-plan button:disabled { opacity: .5; }

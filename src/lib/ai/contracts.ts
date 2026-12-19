@@ -29,6 +29,8 @@ export type AIASKWorkspaceContextOptions = {
 };
 
 export type AIASKContext = {
+  serverZone?: string;
+  homePreview?: boolean;
   ideaId?: string;
   selectedDocumentId?: string;
   readOriginal?: true;

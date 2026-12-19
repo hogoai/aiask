@@ -103,8 +103,8 @@ async function listClientTaskImportTargets(expectedUserId: string, sourceRecordI
   return targets;
 }
 
-export async function createClientTask(requestId: string, task: ClientTaskWrite): Promise<ClientTask> {
-  const payload = await requestJson("/api/workspace/tasks", { method: "POST", body: JSON.stringify({ requestId, task }) });
+export async function createClientTask(requestId: string, task: ClientTaskWrite, account?: string): Promise<ClientTask> {
+  const payload = await requestJson("/api/workspace/tasks", { method: "POST", headers: account ? { "X-AIASK-Account": account } : {}, body: JSON.stringify({ requestId, task }) });
   if (!isRecord(payload) || !("task" in payload)) throw new TaskClientError("The task service returned an invalid response.", 502);
   return parseTask(payload.task);
 }
@@ -204,7 +204,7 @@ export function useCloudTasks(ownerId: string | null, enabled: boolean, localSou
     }
   }, []);
 
-  const create = useCallback((requestId: string, task: ClientTaskWrite) => mutate(() => createClientTask(requestId, task), (tasks, result) => [result as ClientTask, ...tasks.filter(item => item.id !== (result as ClientTask).id)]), [mutate]);
+  const create = useCallback((requestId: string, task: ClientTaskWrite) => mutate(() => createClientTask(requestId, task, scopeId ?? undefined), (tasks, result) => [result as ClientTask, ...tasks.filter(item => item.id !== (result as ClientTask).id)]), [mutate, scopeId]);
   const update = useCallback((id: string, expectedVersion: number, changes: ClientTaskChanges) => mutate(() => updateClientTask(id, expectedVersion, changes), (tasks, result) => tasks.map(item => item.id === id ? result as ClientTask : item)), [mutate]);
   const remove = useCallback((id: string, expectedVersion: number) => mutate(async () => { await deleteClientTask(id, expectedVersion); return id; }, (tasks, result) => tasks.filter(item => item.id !== result)), [mutate]);
 

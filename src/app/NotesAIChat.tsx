@@ -317,7 +317,7 @@ export default function NotesAIChat({ note, hasPhoto, currentViewNotes, currentV
     try {
       const response = await fetch("/api/ai/run", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "X-AIASK-Zone": Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", "Content-Type": "application/json" },
         signal: controller.signal,
         body: JSON.stringify({
           mode: "follow_up",

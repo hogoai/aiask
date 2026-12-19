@@ -994,7 +994,7 @@ function HomeContent() {
     try {
       const response = await fetch("/api/work-memory/extract", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "X-AIASK-Zone": Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", "Content-Type": "application/json" },
         body: JSON.stringify({ memoText: item.text, expectedUserId: workflowOwnerId }),
       });
       const payload: unknown = await response.json();
@@ -1093,7 +1093,7 @@ function HomeContent() {
   async function requestPartnerAnalysis(partnerRole: PartnerRole, userMessage: string) {
     const response = await fetch("/api/ai/run", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "X-AIASK-Zone": Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", "Content-Type": "application/json" },
       body: JSON.stringify({ partnerRole, userMessage }),
     });
     const payload: unknown = await response.json();

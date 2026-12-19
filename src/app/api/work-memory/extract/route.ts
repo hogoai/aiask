@@ -90,7 +90,7 @@ export async function POST(request: NextRequest) {
 
   const startedAt = Date.now();
   try {
-    const result = await extractWorkMemoryWithOpenAI(body.memoText);
+    const result = await extractWorkMemoryWithOpenAI(body.memoText, request.headers.get("X-AIASK-Zone") ?? undefined);
     console.info("work_memory.extract.completed", {
       userId,
       itemCount: result.items.length,

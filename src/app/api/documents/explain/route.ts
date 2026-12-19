@@ -89,7 +89,7 @@ export async function POST(request: NextRequest) {
   if (!consumeRateLimit(userId)) return jsonError(429, "rate_limited", "You have reached the current document explanation limit. Try again later.");
   try {
     const completion = await analyzeDocument(supabase, userId, body.documentId,
-      "Explain this file in plain English. Highlight key details and any required action.", { officeText: body.officeText });
+      "Explain this file in plain English. Highlight key details and any required action.", { officeText: body.officeText, serverZone: request.headers.get("X-AIASK-Zone") ?? undefined });
     return NextResponse.json({ explanation: completion.result }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     if (error instanceof DocumentError) return jsonError(error.status, "document_analysis_failed", error.message);

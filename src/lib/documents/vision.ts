@@ -1,3 +1,4 @@
+import { temporalInstructions } from "../ai/temporal";
 import "server-only";
 import type { createClient } from "../supabase/server";
 import { withOutputBudget, type OutputTask } from "../ai/output-budget";
@@ -115,7 +116,7 @@ export async function analyzeParts(parts: SourcePart[], question: string, contex
     if (jpeg) content.push({ type: "image_url", image_url: { detail: "high", url: "data:image/jpeg;base64," + jpeg.toString("base64") } });
   }
   const system = [partnerInstructions([PARTNER_ROLE_ID.knowledgePartner], false),
-    capabilityInstructions(question, context), evidenceRules,
+    capabilityInstructions(question, context), evidenceRules, temporalInstructions(context?.serverZone, context?.homePreview && conversation),
     conversation ? "Reply in natural language, directly addressing the question. Relate a selected note to its photo. Mention uncertainty only where useful. Do not output JSON." : instructions].join("\n");
   // One deadline across both calls, leaving time for private storage and persistence in the 90s route.
   const signal = AbortSignal.timeout(60_000);

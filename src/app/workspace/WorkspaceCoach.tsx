@@ -131,7 +131,7 @@ export default function WorkspaceCoach({ ideas, planner, onShowHistory, workflow
       const response = await fetch("/api/ai/run", {
         method: "POST",
         signal,
-        headers: { "Content-Type": "application/json" },
+        headers: { "X-AIASK-Zone": Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
       const payload: unknown = await response.json();

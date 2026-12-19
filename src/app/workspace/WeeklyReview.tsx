@@ -201,7 +201,7 @@ function WeeklyCoach({ userId, facts }: { userId: string | null; facts: WeeklyCo
     setStatus({ key: fingerprint, value: "pending" });
     try {
       const response = await fetch("/api/ai/run", {
-        method: "POST", signal: controller.signal, headers: { "Content-Type": "application/json" },
+        method: "POST", signal: controller.signal, headers: { "X-AIASK-Zone": Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", "Content-Type": "application/json" },
         body: JSON.stringify({ mode: "weekly_review", expectedUserId: userId, locale, facts }),
       });
       if (!response.ok) throw new Error("Unavailable");

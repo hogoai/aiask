@@ -26,7 +26,7 @@ const snapshot = (message, prior) => plannerSnapshot(message, "Asia/Shanghai", n
 
 test("capability facts respect authorized coverage and avoid unrelated features", () => {
   const registry = systemCapabilities({ userPreferences: { notificationPermission: "denied" }, verifiedPlannerSources: ["tasks"] });
-  assert.equal(registry.length, 13);
+  assert.equal(registry.length, 14);
   assert.ok(registry.every(item => !item.backgroundPush));
   assert.equal(registry.find(item => item.name === "Notification Channels").browserPermission, "denied");
   assert.equal(registry.find(item => item.name === "Reminder Settings").access, true);

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import PlanCard from "./PlanCard";
 import Link from "next/link";
 import { ArrowUp, CalendarDays, Camera, CheckSquare, ChevronRight, MessageCircle, Paperclip, SlidersHorizontal, Sparkles, StickyNote, X } from "lucide-react";
 import { useApplication, useHomeDraft } from "../ApplicationShell";
@@ -23,7 +24,7 @@ const prompts = [
 const noContext = { notes: false, calendar: false, tasks: false, proactive: false };
 
 export default function Home() {
-  const { owner, account } = useApplication();
+  const { owner, account, tasks } = useApplication();
   const loading = account.status === "loading";
   const { chat, text, setText, source, setSource } = useHomeDraft();
   const [now, setNow] = useState<Date>();
@@ -56,7 +57,7 @@ export default function Home() {
   }, [owner]);
   useEffect(() => {
     if (feed.current) feed.current.scrollTop = feed.current.scrollHeight;
-  }, [chat.messages, chat.failure, chat.busy]);
+  }, [chat.messages.length, chat.failure, chat.busy]);
 
   useLayoutEffect(() => {
     const field = input.current;
@@ -125,6 +126,8 @@ export default function Home() {
       </div> : <div className="ch-feed" role="log" ref={feed}>
         {chat.messages.map((m, i) => m.role === "user" ? <article key={i} className="ch-user">{m.detail && <small>{m.detail}</small>}{m.content}</article>
           : <article key={i} className="ch-answer"><Sparkles size={19}/><div><MarkdownContent content={m.content}/>
+            {m.plan && <PlanCard plan={m.plan} update={plan => chat.updatePlan(m.plan!.id, plan)}
+              save={() => void chat.savePlan(m.plan!, tasks)}/>}
             {m.receipt && <small>{m.receipt}</small>}
             {m.detail && <details><summary>Full response</summary><MarkdownContent content={m.detail}/></details>}</div></article>)}
         {chat.busy && <p role="status">Thinking…</p>}

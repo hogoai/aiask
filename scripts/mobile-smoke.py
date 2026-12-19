@@ -18,7 +18,16 @@ class Mock(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header('Content-type', 'application/json')
         self.end_headers()
-        self.wfile.write(json.dumps(user).encode())
+        self.wfile.write(json.dumps([] if self.path.startswith('/rest/') else user).encode())
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get('Content-Length', 0)))
+        self.send_response(200)
+        self.send_header('Content-type', 'application/json')
+        self.end_headers()
+        self.wfile.write(json.dumps({'id': str(uuid.uuid4())}).encode())
+
+    do_PATCH = do_POST
 
     def log_message(self, *a):
         pass
@@ -42,6 +51,15 @@ notes = [dict(id=str(uuid.uuid4()), text=t, createdAt=stamp) for t in ['Call rec
 recent = [dict(id=cid, title=t, updatedAt=stamp, partnerRole='planner') for t in ['Prepare for the project review', 'Outline the workshop agenda', 'Compare supplier proposals']]
 calls = []
 patches = []
+
+introductions = {390: '你有哪些功能？', 820: 'Was kannst du für mich tun?', 1440: 'What can you do?'}
+attempts = []
+proposals = {
+    'Schedule the appointment in this letter.': ('event', '2031-04-21', 'The letter confirms **21 April 2031 at 10:30**. Review the event before saving.'),
+    'Erinnere mich an die Antwort.': ('reminder', '2031-04-20', 'Bitte prüfe die Erinnerungszeit.'),
+    '创建一个跟进任务': ('task', '2031-04-19', '请确认跟进任务。'),
+    'Record this past event.': ('event', '2026-04-21', 'This date is in the past. Check the original year.'),
+}
 
 def mock(r):
     path = r.request.url.split('?')[0].split('/api/')[-1]
@@ -68,7 +86,15 @@ def mock(r):
         item['version'] += 1
         patches.append(req['changes'])
         return r.fulfill(json={'task': item})
+    if path == 'workspace/calendar' and r.request.method == 'POST':
+        req = r.request.post_data_json
+        assert req['expectedUserId'] == owner
+        attempts.append(req['event'])
+        if len(attempts) == 1:
+            return r.fulfill(status=503, json={})
+        return r.fulfill(json={'event': {**events[0], **req['event'], 'id': str(uuid.uuid4())}})
     if path == 'workspace/tasks' and r.request.method == 'POST':
+        assert r.request.headers['x-aiask-account'] == owner
         task = r.request.post_data_json['task']
         item = {**record(task['title']), **task}
         tasks.append(item)
@@ -79,6 +105,9 @@ def mock(r):
         return r.fulfill(json={'note': note})
     if path == 'ai/run':
         data = r.request.post_data_json
+        if data['userMessage'] in introductions.values():
+            # Exercise the production route and registry against the local session fixture.
+            return r.continue_()
         calls.append(data)
         if data['userMessage'] == 'Retry test' and sum((x['userMessage'] == 'Retry test' for x in calls)) == 1:
             return r.fulfill(status=503, json={})
@@ -91,6 +120,15 @@ def mock(r):
             body.update(answer=answer)
         else:
             body.update(result=dict(perspective=answer, questions=['Which option?'], risks=['Timing'], opportunities=['Clarity'], nextStep='Prepare a brief.', uncertainty=['Attendance']))
+        if data['userMessage'] in proposals:
+            kind, day, answer = proposals[data['userMessage']]
+            assert r.request.headers['x-aiask-zone'] == 'Europe/Berlin'
+            assert r.request.headers['x-aiask-home'] == '1'
+            body['result']['perspective'] = answer
+            body['response'] = dict(content=answer, summary=answer)
+            body['proposal'] = dict(kind=kind, title='Workshop appointment' if kind == 'event' else 'Review the letter',
+                date=day, time='' if kind == 'task' else '10:30', basis='source' if kind == 'event' else 'proposed',
+                issue='', receipt='', relative='', deadline='', description='Prepare the requested documents.')
         return r.fulfill(json=body)
     if path == 'ai/conversations/' + cid:
         return r.fulfill(json={'conversation': dict(recent[0], messages=[dict(kind='idea', role='user', content='Original message', metadata={}), dict(kind='structured_response', role='assistant', content='Restored reply', metadata={})])})
@@ -241,6 +279,57 @@ with sync_playwright() as pw:
         p.locator('.ch-answer').nth(1).wait_for()
         assert calls[-1]['conversationId'] == cid and calls[-1]['mode'] == 'follow_up'
         button('New conversation').click()
+        print(width, 'Registry', flush=True)
+        field.fill(introductions[width])
+        with p.expect_response('**/api/ai/run') as resp:
+            button('Send').click()
+        assert resp.value.ok, resp.value.status
+        assert resp.value.json()['model'] == 'aiask-registry'
+        p.locator('.ch-answer').get_by_text('Writing & Translation', exact=True).first.wait_for()
+        assert not p.locator('.ch-plan').count()
+        p.locator('.ch-feed').evaluate('(feed) => feed.scrollTop = 0')
+        snap('introduction')
+        button('New conversation').click()
+        print(width, 'Action previews', flush=True)
+        for question, (kind, day, _) in proposals.items():
+            field.fill(question)
+            if day == '2031-04-21':
+                with p.expect_file_chooser() as picker:
+                    button('Attach file').click()
+                picker.value.set_files(dict(name='Workshop.pdf', mimeType='application/pdf', buffer=b'%PDF-1.7 synthetic workshop invitation'))
+                p.locator('.ch-file').wait_for()
+            button('Send').click()
+            if day == '2031-04-21':
+                button('Share and send').click()
+            card = p.locator('.ch-plan')
+            card.wait_for()
+            confirm = button('Confirm & Save')
+            snap('plan-' + ('past' if day == '2026-04-21' else kind))
+            if day == '2026-04-21':
+                assert confirm.is_disabled()
+                card.locator('input[type=checkbox]').check()
+                assert confirm.is_enabled()
+                button('Dismiss').click()
+                card.wait_for(state='hidden')
+            elif kind == 'event':
+                attempts.clear()
+                button('Edit').click()
+                card.get_by_label('Title').fill('Review appointment')
+                button('Review').click()
+                confirm.evaluate('(b) => {b.click(); b.click()}')
+                card.get_by_role('alert').wait_for()
+                assert len(attempts) == 1 and attempts[0]['sourceDocumentId']
+                snap('plan-retry')
+                confirm.click()
+                card.get_by_text('Calendar event saved', exact=False).wait_for()
+                assert len(attempts) == 2 and attempts[0] == attempts[1]
+            else:
+                before = len(tasks)
+                confirm.evaluate('(b) => {b.click(); b.click()}')
+                card.get_by_text('saved', exact=False).wait_for()
+                assert len(tasks) == before + 1 and tasks[-1]['originConversationId'] == cid
+                assert tasks[-1]['remindAt'] == ('2031-04-20T08:30:00.000Z' if kind == 'reminder' else None)
+            button('New conversation').click()
         for action in ['Start now', 'Snooze 15 min', 'Change time', 'Done']:
             print(width, action, flush=True)
             patches.clear()

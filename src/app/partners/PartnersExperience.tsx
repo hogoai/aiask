@@ -365,7 +365,7 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
       const conversationId = conversationFocusByPartner[partnerId] === focusKey ? storedConversationId : undefined;
       const response = await fetch("/api/ai/run", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "X-AIASK-Zone": Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", "Content-Type": "application/json" },
         body: JSON.stringify({
           partnerRole: partnerId,
           requestId: messageId(JSON.stringify([focusKey, partnerId, idea]), retryMessageId),
@@ -647,7 +647,7 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
       const conversationId = conversationFocusByPartner[activePartner.id] === focusKey ? storedConversationId : undefined;
       const response = await fetch("/api/ai/run", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "X-AIASK-Zone": Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", "Content-Type": "application/json" },
         body: JSON.stringify({
           mode: "follow_up",
           partnerRole: activePartner.id,

@@ -1,3 +1,5 @@
+import { localClock, homeReply } from "../../../../lib/ai/temporal";
+import { productIntroduction } from "../../../../lib/ai/capabilities";
 import { discussNotePhoto } from "../../../../lib/workspace/note-vision";
 import { analyzeDocument } from "../../../../lib/documents/vision";
 import { DocumentError } from "../../../../lib/documents/visual-source";
@@ -187,6 +189,7 @@ export async function POST(request: NextRequest) {
     return jsonError(400, "invalid_json", "The request body must be valid JSON.");
   }
 
+  const zone = request.headers.get("X-AIASK-Zone") ?? undefined;
   if (isObject(body) && body.mode === "daily_question") {
     const { kind, locale } = body;
     if (!isDailyQuestionKind(kind) || !isAppLocale(locale) ||
@@ -200,7 +203,7 @@ export async function POST(request: NextRequest) {
       return jsonError(429, "rate_limited", "The current AI request limit has been reached.", { "Retry-After": String(limit.retryAfter) });
     }
     try {
-      const { question, model, usage } = await rephraseDailyQuestion(kind, request.signal);
+      const { question, model, usage } = await rephraseDailyQuestion(kind, request.signal, zone);
       console.info("ai.daily_question.completed", { kind, model, ...usage });
       return NextResponse.json({ question }, { headers: { "Cache-Control": "no-store" } });
     } catch (error) {
@@ -220,7 +223,7 @@ export async function POST(request: NextRequest) {
     const limit = consumeRateLimit(userId, requestLimitForAccount(userEmail));
     if (!limit.allowed) return jsonError(429, "rate_limited", "The current AI request limit has been reached.", { "Retry-After": String(limit.retryAfter) });
     try {
-      const { summary, model, usage } = await summarizeWeeklyReview(facts, request.signal);
+      const { summary, model, usage } = await summarizeWeeklyReview(facts, request.signal, zone);
       console.info("ai.weekly_review.completed", { model, ...usage });
       return NextResponse.json({ summary }, { headers: { "Cache-Control": "no-store" } });
     } catch (error) {
@@ -240,6 +243,11 @@ export async function POST(request: NextRequest) {
   const followUp = runRequest.kind === "follow_up" ? runRequest : null;
   const calendarZone = followUp?.plannerChat && followUp.input.context?.calendarTimeZone;
   const now = new Date();
+  const clock = localClock(zone || calendarZone, now);
+  const homePreview = request.headers.get("X-AIASK-Home") === "1" && !followUp?.plannerChat && !followUp?.notesChat;
+  const introduction = productIntroduction(runRequest.input.userMessage);
+  const localReply = introduction && { result: introduction, answer: introduction.perspective, model: "aiask-registry",
+    plannerChange: undefined, notesActions: [], usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 } };
   const preferences = followUp?.input.context?.userPreferences;
   const lookup = calendarZone && followUp ? lookupKind(followUp.input.userMessage,
     localParts(now.toISOString(), calendarZone).date, preferences?.scope === "both" ? "both" : preferences?.scope === "todos" ? "todos" : "calendar") : null;
@@ -528,8 +536,9 @@ export async function POST(request: NextRequest) {
             "The requested planner records could not be verified. Please retry.", undefined, { conversationId, userMessageId, historySaved: true });
         }
       }
-      const completion = photoNote
-        ? await discussNotePhoto(userId, photoNote, followUp.input.userMessage, storedHistory)
+      followUp.input.context = { ...followUp.input.context, currentDate: clock.date, serverZone: clock.timeZone, homePreview };
+      const completion = localReply ?? (photoNote
+        ? await discussNotePhoto(userId, photoNote, followUp.input.userMessage, storedHistory, clock.timeZone)
         : original
         ? await analyzeDocument(supabase, userId, original, followUp.input.userMessage, followUp.input.context, storedHistory, true)
         : calendarAnswer ? {
@@ -542,7 +551,9 @@ export async function POST(request: NextRequest) {
         calendarZone ? [{ role: "user", content: followUp.input.userMessage }] : storedHistory,
         followUp.plannerChat === true,
         followUp.notesChat === true,
-      );
+      ));
+      const parsed = homePreview ? homeReply(completion.answer, followUp.input.userMessage, clock.timeZone, storedHistory.filter(m => m.role === "user").map(m => m.content)) : undefined;
+      if (parsed) completion.answer = parsed.text;
       const allowedNoteIds = noteIdsInContext(followUp.perspectiveContext);
       const notesActions: NotesChatAction[] | null = followUp.notesChat
         ? validateNotesChatActions(completion.notesActions, allowedNoteIds)
@@ -587,13 +598,23 @@ export async function POST(request: NextRequest) {
         ...completion.usage,
         durationMs: Date.now() - startedAt,
       })}`);
-      return NextResponse.json({ ...outputCandidate, saved, ...(contextReceipt ? { contextReceipt } : {}) }, { headers: { "Cache-Control": "no-store" } });
+      return NextResponse.json({ ...outputCandidate, saved, proposal: parsed?.proposal, ...(contextReceipt ? { contextReceipt } : {}) }, { headers: { "Cache-Control": "no-store" } });
     }
 
     if (!livePartnerId) return jsonError(400, "invalid_partner", "This conversation is unavailable. Reopen AI Partner.");
-    const completion = original
+    runRequest.input.context = { ...runRequest.input.context, currentDate: clock.date, serverZone: clock.timeZone, homePreview };
+    const completion = localReply ?? (original
       ? await analyzeDocument(supabase, userId, original, runRequest.input.userMessage, runRequest.input.context, [], true)
-      : await runPartnerWithOpenAI(runRequest.input);
+      : await runPartnerWithOpenAI(runRequest.input));
+    const parsed = homePreview ? homeReply(completion.result.perspective, runRequest.input.userMessage, clock.timeZone) : undefined;
+    if (parsed) {
+      completion.result.perspective = parsed.text;
+      if (parsed.proposal) {
+        completion.result.nextStep = /[\u3400-\u9fff]/.test(parsed.text) ? "核对建议后再确认保存。" :
+          /\b(ich|bitte|prüfe|der|das|die)\b/i.test(parsed.text) ? "Prüfe den Vorschlag vor dem Speichern." :
+          "Review the suggestion before confirming.";
+      }
+    }
     const responseContent = formatPartnerResponse(completion.result);
     const outputCandidate = {
       partnerRole: livePartnerId,
@@ -623,7 +644,7 @@ export async function POST(request: NextRequest) {
       ...completion.usage,
       durationMs: Date.now() - startedAt,
     });
-    return NextResponse.json({ ...outputCandidate, saved, ...(contextReceipt ? { contextReceipt } : {}) }, { headers: { "Cache-Control": "no-store" } });
+    return NextResponse.json({ ...outputCandidate, saved, proposal: parsed?.proposal, ...(contextReceipt ? { contextReceipt } : {}) }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     const elapsed = Date.now() - startedAt;
     await setUserMessageStatus(supabase, userId, userMessageId, "failed");

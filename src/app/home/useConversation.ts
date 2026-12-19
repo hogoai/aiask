@@ -1,3 +1,6 @@
+import { checkPlan, type DraftPlan } from "../../lib/ai/plan";
+import { createClientCalendarEvent } from "../../lib/calendar/client";
+import type { useCloudTasks } from "../../lib/tasks/client";
 import { useEffect, useRef, useState } from "react";
 import { PARTNER_ROLE_ID, validateAIASKOutput, type PartnerRole, type AIASKWorkspaceContextOptions } from "../../lib/ai/contracts";
 import { type AIConversation, isPartnerResponse } from "../../lib/ai/conversations";
@@ -9,8 +12,8 @@ import { selectedOfficeText } from "../../lib/documents/client";
 import { isOfficeDocumentMimeType, type DocumentRecord } from "../../lib/documents/types";
 
 export type Source = File | DocumentRecord;
-type Message = { role: "user" | "assistant"; content: string; detail?: string; receipt?: string };
-type Thread = { id: string; role: PartnerRole; original: string; perspective: string };
+type Message = { role: "user" | "assistant"; content: string; detail?: string; receipt?: string; plan?: DraftPlan };
+type Thread = { lastFile?: { id: string; title: string }; id: string; role: PartnerRole; original: string; perspective: string };
 type Turn = {
   text: string; requestId: string; options: AIASKWorkspaceContextOptions;
   source?: Source; thread?: Thread; retryId?: string; role: PartnerRole;
@@ -73,7 +76,7 @@ export function useConversation(owner: string | null) {
       const officeText = doc && isOfficeDocumentMimeType(doc.mime_type) ? await selectedOfficeText(owner, doc.id) : undefined;
       if (signal.aborted) return;
       const response = await fetch("/api/ai/run", {
-        method: "POST", signal, headers: { "Content-Type": "application/json" },
+        method: "POST", signal, headers: { "X-AIASK-Zone": Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", "X-AIASK-Home": "1", "Content-Type": "application/json" },
         body: JSON.stringify({
           expectedUserId: owner, partnerRole: turn.role, userMessage: turn.text,
           requestId: turn.retryId ?? turn.requestId, retryMessageId: turn.retryId,
@@ -105,9 +108,14 @@ export function useConversation(owner: string | null) {
         throw new Error("The reply was incomplete. Please retry.");
       }
       const id = result.conversationId;
-      setThread({ id, role: turn.role, original: turn.thread?.original || turn.text,
+      // A reference can be linked without sending the original file again.
+      const linked = doc ?? (/this (?:letter|document|file)|这(?:封信|份文件)|dies(?:en|em|es) (?:brief|dokument)/i.test(turn.text) ? turn.thread?.lastFile : undefined);
+      setThread({ id, lastFile: doc ? { id: doc.id, title: doc.title } : undefined, role: turn.role, original: turn.thread?.original || turn.text,
         perspective: result.result ? JSON.stringify(result.result) : turn.thread?.perspective ?? "" });
-      setMessages(previous => [...previous, { role: "assistant", content: result.answer || result.result!.perspective,
+      const proposal = payload.proposal;
+      const plan: DraftPlan | undefined = proposal && ["event", "task", "reminder"].includes(proposal.kind) ?
+        { ...proposal, id: turn.requestId, conversation: id, documentId: linked?.id, documentName: linked?.title } : undefined;
+      setMessages(previous => [...previous, { role: "assistant", plan, content: result.answer || result.result!.perspective,
         receipt: receiptText(payload.contextReceipt), detail: result.result ? result.response.content : undefined }]);
       if (result.saved === false) {
         const body = JSON.stringify({ action: "retry_save", userMessageId: result.userMessageId,
@@ -158,11 +166,50 @@ export function useConversation(owner: string | null) {
       if (!signal.aborted) setFailure({ message: "Could not open this conversation.", retry: () => resume(id) });
     } finally { finish(signal); }
   }
+  // Keep the lock and the exact retry identity above route changes.
+  const saving = useRef(new Set<string>());
+  function updatePlan(id: string, plan?: DraftPlan) {
+    setMessages(list => list.map(m => m.plan?.id === id ? { ...m, plan } : m));
+  }
+  async function savePlan(plan: DraftPlan, tasks: ReturnType<typeof useCloudTasks>) {
+    if (!owner || plan.status === "saved" || saving.current.has(plan.id)) return;
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+    const { error, instant } = checkPlan(plan, zone);
+    if (error) { updatePlan(plan.id, { ...plan, error }); return; }
+    const duplicate = messages.some(({ plan: other }) => other && other.id !== plan.id &&
+      (other.status === "saving" || other.status === "saved") && other.kind === plan.kind &&
+      other.date === plan.date && other.time === plan.time && other.title.trim().toLowerCase() === plan.title.trim().toLowerCase());
+    if (duplicate) {
+      updatePlan(plan.id, { ...plan, error: "Already confirmed in this conversation. Check Planner." });
+      return;
+    }
+    saving.current.add(plan.id);
+    updatePlan(plan.id, { ...plan, status: "saving", error: undefined });
+    const base = { title: plan.title.trim(), description: plan.description.trim(), priority: "onTrack" as const,
+      ideaId: null, sourceDocumentId: plan.documentId ?? null };
+    try {
+      if (plan.kind === "event") {
+        const saved = await createClientCalendarEvent(plan.id, owner, { ...base, taskId: null, scheduledDate: plan.date,
+          scheduledTime: plan.time || null, timezoneName: zone });
+        // The RPC generates its own row ID. The supplied ID is an idempotency key.
+        if (!saved.id) throw new Error();
+      } else {
+        const saved = await tasks.create(plan.id, { ...base, status: "open", dueDate: plan.kind === "reminder" ? plan.deadline || null : plan.date,
+          remindAt: plan.kind === "reminder" ? instant : null, remindedAt: null, reminderPending: false,
+          completedAt: null, originConversationId: plan.conversation });
+        if (!saved.id) throw new Error();
+      }
+      updatePlan(plan.id, { ...plan, status: "saved" });
+    } catch {
+      updatePlan(plan.id, { ...plan, status: "failed", error: "Save not confirmed. Check Planner or retry this suggestion." });
+      saving.current.delete(plan.id);
+    }
+  }
   function reset() {
     if (request.current) return;
     setMessages([]);
     setThread(undefined);
     setFailure(undefined);
   }
-  return { messages, send, resume, busy, failure, reset, dismissFailure: () => setFailure(undefined), limit: thread ? 1200 : 4000 };
+  return { messages, updatePlan, savePlan, send, resume, busy, failure, reset, dismissFailure: () => setFailure(undefined), limit: thread ? 1200 : 4000 };
 }

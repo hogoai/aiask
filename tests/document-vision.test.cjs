@@ -224,3 +224,21 @@ test("Responses API uses bounded chat and planner budgets, only max_output_token
   await assert.rejects(ask(false), /content filter/);
   assert.deepEqual(requests.map(r => r.max_output_tokens), [2048, 4096, 4096, 2048]);
 });
+
+test("synthetic German letter and Home follow-up share the local clock and preview rules", async t => {
+  const parts = await visualSource(card("Frist: 14 Tage nach Erhalt").toBuffer("image/png"), "image/png", "");
+  const context = { serverZone: "Europe/Berlin", homePreview: true };
+  const question = "Wann endet die Frist?";
+  const answer = "Wann hast du den Brief erhalten?";
+  const { requests } = mockDeepSeek(t, [choice(answer), { status: "completed", output: [
+    { type: "message", content: [{ type: "output_text", text: answer }] },
+  ] }]);
+  await analyzeParts(parts, question, context, [], true);
+  await runPartnerFollowUpWithOpenAI({ partnerRole: "guide", userMessage: question, context }, question, "",
+    [{ role: "user", content: question }], false);
+  for (const prompt of [requests[0].messages[0].content, requests[1].instructions]) {
+    assert.match(prompt, /Server clock: \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \(Europe\/Berlin\)/);
+    assert.match(prompt, /AIASK_PLAN/);
+    assert.match(prompt, /ask when it was received/);
+  }
+});
