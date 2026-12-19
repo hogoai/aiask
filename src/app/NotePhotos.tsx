@@ -1,6 +1,6 @@
 "use client";
 
-import { Camera, ImageIcon, Trash2 } from "lucide-react";
+import { Camera, Paperclip, ImageIcon, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { createClient } from "../lib/supabase/client";
 import { DOCUMENT_BUCKET } from "../lib/documents/types";
@@ -34,7 +34,7 @@ function PhotoPreview({ image }: { image: Blob }) {
   return <img ref={ref} alt="Note photo" />;
 }
 
-export function PhotoPicker({ file, busy, onChange }: { file?: File; busy: boolean; onChange: (file?: File) => void }) {
+export function PhotoPicker({ file, busy, onChange, onDocument }: { onDocument?: (file: File) => void; file?: File; busy: boolean; onChange: (file?: File) => void }) {
   const [error, setError] = useState("");
   const [checking, setChecking] = useState(false);
   async function pick(image?: File) {
@@ -52,6 +52,15 @@ export function PhotoPicker({ file, busy, onChange }: { file?: File; busy: boole
         <input type="file" aria-label={label} accept="image/jpeg,image/png,image/webp" capture={label === "Photo" ? "environment" : undefined}
           disabled={busy || checking} onChange={event => { void pick(event.target.files?.[0]); event.target.value = ""; }}/>
       </label>)}
+    {!file && onDocument && <label><Paperclip size={17}/>File
+      <input type="file" aria-label="File" accept=".pdf,.doc,.docx,.xls,.xlsx" disabled={busy || checking} onChange={event => {
+        const selected = event.target.files?.[0];
+        event.target.value = "";
+        if (!selected) return;
+        if (!/\.(pdf|docx?|xlsx?)$/i.test(selected.name)) { setError("Use Gallery for photos, or choose a PDF or Office document."); return; }
+        onDocument(selected);
+      }}/>
+    </label>}
     <small>Private · No AI analysis on save</small>
     {error && <span role="alert">{error}</span>}
   </div>;

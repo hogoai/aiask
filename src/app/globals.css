@@ -443,3 +443,11 @@ footer.preview-build {
 .note-photo [role=alert]{color:#9e342b}
 .idea-quick-capture textarea{scroll-margin-block:90px}
 .note-photo-consent{display:flex;align-items:flex-start;gap:8px;padding:10px 16px;font-size:var(--text-xs);line-height:1.55;color:var(--muted)}.note-photo-consent input{accent-color:var(--brand);min-width:18px;height:18px}
+
+.capture-modal:has(.idea-quick-capture) { padding: 14px; max-height: 90dvh; overflow-y: auto; }
+.capture-modal .idea-quick-capture { margin: 0; border: 0; padding: 10px; box-shadow: none; }
+.idea-quick-capture .note-photo span { overflow-wrap: anywhere; min-width: 0; }
+.idea-quick-capture .note-photo label { padding-inline: 9px; font-size: 13px; margin: 0; }
+.idea-quick-capture .note-photo small { width: 100%; }
+.idea-quick-capture .idea-quick-capture-footer button { white-space: nowrap; }
+.idea-quick-capture textarea { font-size: 16px; }

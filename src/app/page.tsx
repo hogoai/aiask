@@ -6,6 +6,7 @@ import TaskCreationBridge from "./workspace/TaskCreationBridge";
 import { TASK_CREATED_EVENT } from "../lib/proactive/creation";
 import PlannerAIChat from "./PlannerAIChat";
 import { PhotoPicker, SavedPhoto, useNotePhotos } from "./NotePhotos";
+import { savePrivateCapture } from "../lib/documents/capture";
 import { uploadPhoto } from "../lib/workspace/note-photo";
 import NotesAIChat from "./NotesAIChat";
 import { applyPlannerChange, buildCalendarPlannerContext, buildTodoPlannerContext } from "../lib/planner/ai-planner";
@@ -13,7 +14,7 @@ import { applyPlannerChange, buildCalendarPlannerContext, buildTodoPlannerContex
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ArrowLeft, ArrowRight, ArrowUpRight, Bell, BookOpen, CalendarDays, Check, Clock3, Compass, FileText, Lightbulb, MessageCircleQuestion, MoreHorizontal, Pencil, Plus, Send, Sparkles, Trash2, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, ArrowUpRight, Bell, BookOpen, CalendarDays, Check, Clock3, Compass, Lightbulb, MessageCircleQuestion, MoreHorizontal, Pencil, Plus, Send, Sparkles, Trash2, X } from "lucide-react";
 import { getTaskPriority, PriorityControl, type TaskPriority } from "./PriorityControl";
 import { useApplication } from "./ApplicationShell";
 import { ReminderBanner } from "./Reminder";
@@ -435,7 +436,7 @@ function HomeContent() {
   }
   const [idea, setIdea] = useState("");
   const [ideaTypeDraft, setIdeaTypeDraft] = useState<NoteType>("Quick Note");
-  const [saved, setSaved] = useState(false);
+  const [documentSaved, setDocumentSaved] = useState(false);
   const [storedIdeas, setStoredIdeas] = useState<IdeaRecord[]>([]);
   const [notesFailedOwnerId, setNotesFailedOwnerId] = useState<string | null | undefined>();
   const [ideasOwnerId, setIdeasOwnerId] = useState<string | null | undefined>();
@@ -547,8 +548,8 @@ function HomeContent() {
   const [openIdeaMenuId, setOpenIdeaMenuId] = useState<string | null>(null);
   const [editingIdeaId, setEditingIdeaId] = useState<string | null>(null);
   const photos = useNotePhotos(view === "inbox" ? workflowOwnerId : null, notesReloadKey);
-  const [photoDraft, setPhotoDraft] = useState<{ owner: string; file: File; id: string; saved?: boolean }>();
-  const photo = photoDraft?.owner === workflowOwnerId && view === "inbox" ? photoDraft : undefined;
+  const [photoDraft, setPhotoDraft] = useState<{ owner: string; file: File; id: string; document?: boolean; saved?: boolean }>();
+  const photo = photoDraft?.owner === workflowOwnerId && (view === "inbox" || captureOpen) ? photoDraft : undefined;
   const captureLock = useRef(false);
   const [uploading, setUploading] = useState(false);
   const [homeIdea, setHomeIdea] = useState("");
@@ -1042,20 +1043,27 @@ function HomeContent() {
     if (selectedIdea?.id === item.id) setSelectedIdea(null);
   }
 
-  async function saveIdea(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!idea.trim() || !storageReady) return;
-    const record: IdeaRecord = { id: crypto.randomUUID(), text: idea.trim(), createdAt: new Date().toISOString(), status: "Saved", type: ideaTypeDraft };
-    if (!await persistIdeas([record, ...ideas])) return;
-    if (!editingIdeaId && view === "inbox") setSelectedNoteDate(toDateInputValue(new Date(record.createdAt)));
-    setEditingIdeaId(null);
-    setSaved(true);
-  }
-
   async function captureFromHome(event: React.FormEvent<HTMLFormElement>, type: NoteType = "Idea") {
     event.preventDefault();
-    if ((!homeIdea.trim() && !photo) || !storageReady || captureLock.current || ideasSaving) return;
+    if ((!homeIdea.trim() && !photo) || (!photo?.document && !storageReady) || captureLock.current || ideasSaving) return;
     captureLock.current = true;
+    if (photo?.document) {
+      setUploading(true);
+      try {
+        const result = await savePrivateCapture(photo.owner, photo.file, "Document", "", homeIdea);
+        if (!result?.id) throw new Error();
+        setPhotoDraft(undefined);
+        setHomeIdea("");
+        setStorageError("");
+        setDocumentSaved(true);
+      } catch {
+        setStorageError("Document save not confirmed. Check Files and retry with a valid PDF or Office file up to 10 MB.");
+      } finally {
+        setUploading(false);
+        captureLock.current = false;
+      }
+      return;
+    }
     const record: IdeaRecord = { id: photo?.id ?? crypto.randomUUID(), text: homeIdea.trim() || "Photo note",
       createdAt: new Date().toISOString(), status: "Saved", type };
     try {
@@ -1914,9 +1922,12 @@ function HomeContent() {
   }
 
   function closeCapture() {
+    if (captureLock.current) return;
+    if (!editingIdeaId && (homeIdea.trim() || photo) && !window.confirm("Discard this unsaved capture?")) return;
+    if (!editingIdeaId) { setHomeIdea(""); setHomeIdeaSaved(false); setPhotoDraft(undefined); }
     if (workflowOwnerId && view === "home" && searchParams.get("capture") === "1") router.replace("/home");
     setCaptureOpen(false);
-    setSaved(false);
+    setDocumentSaved(false);
     setIdea("");
     setIdeaTypeDraft("Quick Note");
     setEditingIdeaId(null);
@@ -1929,7 +1940,7 @@ function HomeContent() {
     if (await persistIdeas(next)) { setSelectedIdea(next.find(item => item.id === editingIdeaId) ?? null); closeCapture(); }
   }
 
-  function openEditor(item: IdeaRecord) { setIdea(item.text); setIdeaTypeDraft(noteType(item)); setEditingIdeaId(item.id); setSaved(false); setCaptureOpen(true); }
+  function openEditor(item: IdeaRecord) { setIdea(item.text); setIdeaTypeDraft(noteType(item)); setEditingIdeaId(item.id); setDocumentSaved(false); setCaptureOpen(true); }
   async function changeIdeaType(item: IdeaRecord, type: NoteType) {
     if (noteType(item) === type) return;
     const next = ideas.map(record => record.id === item.id ? { ...record, type } : record);
@@ -2025,6 +2036,39 @@ function HomeContent() {
   function formatDate(date: string) { return new Intl.DateTimeFormat(defaultLocale, { dateStyle: "medium", timeStyle: "short" }).format(new Date(date)); }
   function formatScheduleDate(date: string) { return new Intl.DateTimeFormat(defaultLocale, { dateStyle: "long" }).format(new Date(`${date}T00:00:00`)); }
 
+  const quickCapture = <form className="idea-quick-capture" onSubmit={event => captureFromHome(event, "Quick Note")}>
+          <div className="idea-quick-capture-heading">
+            <button type="button" className="quick-capture-icon" aria-label="Focus quick note text box" onClick={() => homeIdeaInputRef.current?.focus()}><Plus size={15}/></button>
+            <div><b id="capture-title">Quick Capture</b></div>
+          </div>
+          <label className="sr-only" htmlFor="idea-inbox-capture">Capture a note, thought, or idea</label>
+          <textarea ref={homeIdeaInputRef} id="idea-inbox-capture" disabled={ideasSaving || uploading || !!photo?.saved} value={homeIdea} onChange={event => { setHomeIdea(event.target.value); setHomeIdeaSaved(false); setDocumentSaved(false); }} placeholder="What's on your mind? Capture a note, thought, or idea…" rows={2}/>
+          {photo?.document ? <div className="note-photo">
+            <span>{photo.file.name} · {Math.ceil(photo.file.size / 1024)} KB</span>
+            <button type="button" disabled={uploading} onClick={() => { setPhotoDraft(undefined); setStorageError(""); }}>Remove file</button>
+          </div> : workflowOwnerId ? <PhotoPicker key={workflowOwnerId} file={photo?.file} busy={ideasSaving || uploading}
+            onDocument={file => {
+              setPhotoDraft({ owner: workflowOwnerId, file, document: true, id: crypto.randomUUID() });
+              setHomeIdeaSaved(false);
+              setDocumentSaved(false);
+              setStorageError("");
+            }}
+            onChange={file => {
+              if (photo?.saved) setHomeIdea("");
+              setPhotoDraft(file ? { owner: workflowOwnerId, file, id: crypto.randomUUID() } : undefined);
+              setHomeIdeaSaved(false); setDocumentSaved(false);
+              setStorageError("");
+            }}/> : <small>Demo Mode saves text on this device only. Sign in to save photos across devices.</small>}
+          {photo?.saved && <small role="status">{uploading ? "Uploading private photo…" : "Note saved. Retry the photo upload before leaving."}</small>}
+          <div className="idea-quick-capture-footer">
+            <span>{photo?.document ? "Letters & Documents" : "Notes & Ideas"}</span>
+            <button className="button button-dark" type="submit" disabled={(!homeIdea.trim() && !photo) || (!photo?.document && (!storageReady || notesReadFailed || ideasIncomplete)) || ideasSaving || uploading}>{uploading ? "Uploading…" : ideasSaving ? "Saving…" : photo?.document ? "Save file" : photo?.saved ? "Retry upload" : "Save note"} <ArrowUpRight size={15}/></button>
+          </div>
+          {captureOpen && storageError && <p role="alert" className="storage-error">{storageError}</p>}
+          {captureOpen && homeIdeaSaved && <small role="status">Note saved.</small>}
+          {documentSaved && <small role="status">Document saved to Files.</small>}
+        </form>;
+
   return <main>
     {!cloudTaskMode && activeReminder && <ReminderBanner key={activeReminder.id} title={activeReminder.title}
       start={startReminder} done={() => { togglePlannerTodo(activeReminder.id); dismissReminder(); }} schedule={rescheduleLocalReminder}/>}
@@ -2058,26 +2102,7 @@ function HomeContent() {
           : workflowOwnerId && <button type="button" onClick={() => setNotesReloadKey(value => value + 1)}>Retry</button>}</div>}
         {noteWorkflowNotice && <div className={`planner-sync-notice note-workflow-notice${noteWorkflowNotice.error ? " error" : ""}`} role={noteWorkflowNotice.error ? "alert" : "status"} aria-live="polite">{noteWorkflowNotice.error ? <X size={15}/> : <Check size={15}/>}<span>{noteWorkflowNotice.message}</span>{noteWorkflowNotice.undoTodoId && <button type="button" className="note-workflow-undo" onClick={undoNoteToDo}>Undo</button>}<button type="button" onClick={() => setNoteWorkflowNotice(null)} aria-label="Dismiss notification"><X size={14}/></button></div>}
 
-        <form className="idea-quick-capture" onSubmit={event => captureFromHome(event, "Quick Note")}>
-          <div className="idea-quick-capture-heading">
-            <button type="button" className="quick-capture-icon" aria-label="Focus quick note text box" onClick={() => homeIdeaInputRef.current?.focus()}><Plus size={15}/></button>
-            <div><b>Quick Capture</b><small>Start with a note. Organize it later.</small></div>
-          </div>
-          <label className="sr-only" htmlFor="idea-inbox-capture">Capture a note, thought, or idea</label>
-          <textarea ref={homeIdeaInputRef} id="idea-inbox-capture" disabled={ideasSaving || uploading || !!photo?.saved} value={homeIdea} onChange={event => { setHomeIdea(event.target.value); setHomeIdeaSaved(false); }} placeholder="What's on your mind? Capture a note, thought, or idea…" rows={2}/>
-          {workflowOwnerId ? <PhotoPicker key={workflowOwnerId} file={photo?.file} busy={ideasSaving || uploading}
-            onChange={file => {
-              if (photo?.saved) setHomeIdea("");
-              setPhotoDraft(file ? { owner: workflowOwnerId, file, id: crypto.randomUUID() } : undefined);
-              setHomeIdeaSaved(false);
-              setStorageError("");
-            }}/> : <small>Demo Mode saves text on this device only. Sign in to save photos across devices.</small>}
-          {photo?.saved && <small role="status">{uploading ? "Uploading private photo…" : "Note saved. Retry the photo upload before leaving."}</small>}
-          <div className="idea-quick-capture-footer">
-            <span>Saved as a Quick Note. You can change its type later.</span>
-            <button className="button button-dark" type="submit" disabled={(!homeIdea.trim() && !photo) || !storageReady || notesReadFailed || ideasIncomplete || ideasSaving || uploading}>{uploading ? "Uploading…" : ideasSaving ? "Saving…" : photo?.saved ? "Retry upload" : "Save note"} <ArrowUpRight size={15}/></button>
-          </div>
-        </form>
+        {!captureOpen && quickCapture}
         {photos.failed && <p role="alert">Photos could not be loaded. <button type="button" onClick={photos.refresh}>Retry</button></p>}
         {homeIdeaSaved && <div className="idea-capture-confirm" role="status"><Check size={15}/> Note saved.</div>}
 
@@ -2364,7 +2389,12 @@ function HomeContent() {
       </div>;
     })()}
 
-    {captureOpen && <div className="modal-backdrop" onClick={closeCapture}><section className="capture-modal" role="dialog" aria-modal="true" aria-labelledby="capture-title" onClick={e => e.stopPropagation()}><button className="modal-close" onClick={closeCapture} aria-label="Close"><X size={18}/></button>{saved ? <div className="saved-state"><div className="saved-check"><Check size={23}/></div><div className="section-kicker">NOTE SAVED</div><h2>There. It’s out of your head.</h2><p>Your note is saved in Notes &amp; Ideas and will be here when you return.</p><button className="button button-dark" onClick={() => { closeCapture(); setView("inbox"); }}>Open Notes &amp; Ideas <ArrowRight size={15}/></button></div> : <><div className="modal-symbol"><Sparkles size={20}/></div><div className="section-kicker">QUICK CAPTURE</div><h2 id="capture-title">{editingIdeaId ? "Edit your note." : "What’s on your mind?"}</h2><p className="modal-copy">Capture it first. Choose a record type when you are ready.</p><form onSubmit={editingIdeaId ? saveEdit : saveIdea}><label htmlFor="idea-input">NOTE</label><textarea autoFocus id="idea-input" value={idea} onChange={e => setIdea(e.target.value)} placeholder="What's on your mind? Capture a note, thought, or idea…" rows={4}/><label className="note-type-control" htmlFor="idea-type-draft">Record type<select id="idea-type-draft" value={ideaTypeDraft} disabled={ideasIncomplete} onChange={event => setIdeaTypeDraft(event.target.value as NoteType)}>{(["Quick Note", "Idea", "Reflection", "Action Item"] as NoteType[]).map(type => <option key={type} value={type}>{type}</option>)}</select></label>{storageError && <p className="storage-error" role="alert">{storageError}</p>}<div className="form-foot"><span>New notes start as Quick Notes. You can change this later.</span><button className="button button-dark" type="submit" disabled={!idea.trim() || !storageReady || ideasIncomplete}>{editingIdeaId ? "Save changes" : "Save note"} <Send size={14}/></button></div></form></>}{!saved && !editingIdeaId && <button type="button" className="capture-document-link" onClick={() => { setCaptureOpen(false); router.push("/?view=documents&captureDocument=1"); }}><FileText size={14}/> Capture a letter, photo, or PDF</button>}</section></div>}
+    {captureOpen && <div className="modal-backdrop" onClick={closeCapture}><section className="capture-modal" role="dialog" aria-modal="true" aria-labelledby="capture-title" onClick={e => e.stopPropagation()}><button className="modal-close" onClick={closeCapture} aria-label="Close"><X size={18}/></button>{!editingIdeaId ? quickCapture : <>
+      <h2 id="capture-title">Edit your note</h2>
+      <form onSubmit={saveEdit}><label htmlFor="idea-input">Note</label>
+      <textarea autoFocus id="idea-input" value={idea} onChange={e => setIdea(e.target.value)} rows={4}/>
+      <label className="note-type-control" htmlFor="idea-type-draft">Record type<select id="idea-type-draft" value={ideaTypeDraft} disabled={ideasIncomplete} onChange={event => setIdeaTypeDraft(event.target.value as NoteType)}>{(["Quick Note", "Idea", "Reflection", "Action Item"] as NoteType[]).map(type => <option key={type} value={type}>{type}</option>)}</select></label>{storageError && <p className="storage-error" role="alert">{storageError}</p>}<div className="form-foot"><button className="button button-dark" type="submit" disabled={!idea.trim() || !storageReady || ideasIncomplete}>Save changes <Send size={14}/></button></div>
+      </form></>}</section></div>}
 
     {proactiveOpen && <div className="modal-backdrop proactive-backdrop" onClick={() => setProactiveOpen(false)}><section className="proactive-modal checkin-modal checkin-modal-v2" role="dialog" aria-modal="true" aria-label="Idea progress check-in" onClick={event => event.stopPropagation()}>
       <button type="button" className="modal-close checkin-modal-close" onClick={() => setProactiveOpen(false)} aria-label="Close"><X size={18}/></button>

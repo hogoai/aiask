@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { ArrowUp, CalendarDays, Camera, CheckSquare, ChevronRight, MessageCircle, Paperclip, SlidersHorizontal, Sparkles, StickyNote, X } from "lucide-react";
 import { useApplication, useHomeDraft } from "../ApplicationShell";
@@ -57,6 +57,21 @@ export default function Home() {
   useEffect(() => {
     if (feed.current) feed.current.scrollTop = feed.current.scrollHeight;
   }, [chat.messages, chat.failure, chat.busy]);
+
+  useLayoutEffect(() => {
+    const field = input.current;
+    const list = feed.current;
+    if (!field) return;
+    const resize = () => {
+      const pinned = list && list.scrollHeight - list.scrollTop - list.clientHeight < 48;
+      field.style.height = "auto";
+      field.style.height = field.scrollHeight + "px";
+      if (pinned) list.scrollTop = list.scrollHeight;
+    };
+    resize();
+    window.addEventListener("resize", resize);
+    return () => window.removeEventListener("resize", resize);
+  }, [text, talking, source]);
 
   function open(next: keyof typeof panels) {
     setPanel(next);
@@ -121,7 +136,7 @@ export default function Home() {
       {notice && <div role="alert" className="ch-alert">{notice}<button onClick={() => setNotice("")}>Dismiss</button></div>}
       <div className="ch-box">
         {source && <button className="ch-file" onClick={() => setSource(undefined)}><Paperclip size={15}/><span>{name}</span><X size={15}/></button>}
-        <textarea aria-label="Message" ref={input} rows={talking ? 2 : 3} maxLength={chat.limit} value={text}
+        <textarea aria-label="Message" ref={input} rows={talking ? 1 : 2} maxLength={chat.limit} value={text}
           placeholder="Ask, capture, or share something…" disabled={loading || chat.busy}
           onChange={event => setText(event.target.value)}
           onKeyDown={event => {

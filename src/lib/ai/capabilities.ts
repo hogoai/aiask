@@ -23,13 +23,28 @@ type Definition = {
 
 // Confirmation describes writes. Access refers to evidence available in this request,
 // never a substitute for the API's workspace, RLS or document authorization checks.
+export const productOverview = /\b(?:how (?:do|can|should) i use (?:you|aiask)|what can (?:you|aiask) do|how can (?:you|aiask) help|who are you|was kannst du|wie (?:nutze ich|kannst du mir helfen)|wer bist du)\b|aiask\s*(?:features|capabilities|能做什么|功能)|你是谁|(?:怎么|如何)(?:使用|用)(?:你|aiask)|你(?:能|可以)(?:帮助我|帮我)?做什么|你(?:能|可以)怎么帮我/i;
+
+// Only drop prior context for a standalone introduction, never a compound request.
+export function isStandaloneHelp(message: string) {
+  const question = message.trim().replace(/[?？!！.。]+$/, "").replace(/^我应该/, "");
+  const match = productOverview.exec(question);
+  return !!match && /^(?: for me| für mich tun| tun| me)?$/i.test(question.replace(match[0], "")) && match.index === 0;
+}
+
 export const capabilities: Record<string, Definition> = {
+  "AI Partner": { match: /ai partner|对话|conversation|聊天/i, aiSuggestions: true, confirmation: false, inApp: true,
+    description: "Ask a question on Home in your language, draft or translate text, plan and follow up. Context is optional. Only use explicitly shared records." },
+  "Vision-First": { match: /\b(?:photos?|pictures?|images?|camera|gallery|vision|foto|bild|brief)\b|照片|图片|拍照|相机/i, aiSuggestions: true, confirmation: true, inApp: true,
+    description: "Home → Camera or Attach file → ask to read, explain or translate a visible letter (including German) → confirm sharing with DeepSeek. Check unclear text and dates. Capture saves privately without analysis." },
+  "Conversation history": { match: /history|conversations?|历史|记录|verlauf/i, aiSuggestions: false, confirmation: false, inApp: true,
+    description: "Resume saved chats from Continue working on Home, or review history via Menu → Conversations in Workspace." },
   Calendar: { match: eventIntent, source: "calendar", aiSuggestions: true, confirmation: true, inApp: true,
     description: "Events can stand alone. For a new event select Create a linked To-do and Remind me. Only the task stores a reminder." },
   "To-do": { match: taskIntent, source: "tasks", aiSuggestions: true, confirmation: true, inApp: true,
     description: "Open To-do, edit an open task, choose a future Reminder time and save. Use an existing linked task instead of creating a duplicate." },
   "Notes & Ideas": { match: /notes?|ideas?|笔记|想法|灵感/i, source: "notes", aiSuggestions: true, confirmation: true, inApp: false,
-    description: "Save text and photos privately in signed-in Quick Capture. Only the selected note photo can be shared by explicit opt-in. Demo saves text locally." },
+    description: "Save text and photos privately in signed-in Quick Capture. Only the selected note photo can be shared by explicit opt-in. Use File for private Letters & Documents. Demo saves text locally." },
   Workspace: { match: /workspace|overview|工作区|工作空间/i, aiSuggestions: true, confirmation: true, inApp: false,
     description: "Overview of ideas, tasks, calendar and progress in the personal Workspace." },
   "Letters & Documents": { match: /documents?|letters?|信件|文档|文件/i, source: "document", aiSuggestions: true, confirmation: true, inApp: false,
@@ -41,9 +56,9 @@ export const capabilities: Record<string, Definition> = {
   "Check-in": { match: /check[ -]?in|进度|签到/i, source: "notes", aiSuggestions: true, confirmation: true, inApp: false,
     description: "Review idea progress and a possible next step. The user saves changes." },
   "Reminder Settings": { match: reminderIntent, source: "tasks", aiSuggestions: true, confirmation: true, inApp: true,
-    description: "Per-task reminders, not a global switch. When due, the running planner can offer Start now, snooze or reschedule. AI can recommend a time but cannot write reminder settings." },
+    description: "Per-task reminders, not a global switch. When due, the running app can offer Start now, Done, Snooze 15 min or Change time. AI can recommend a time but cannot write reminder settings." },
   "Notification Channels": { match: reminderIntent, aiSuggestions: false, confirmation: true, inApp: true,
-    description: "In-app reminders require the planner page running. To-do → Enable browser notifications allows best-effort desktop alerts while the page is hidden, if supported and granted. No closed-app push, SMS or email reminders." },
+    description: "In-app reminders require AIASK running. To-do → Enable browser notifications allows best-effort desktop alerts while the page is hidden, if supported and granted. No closed-app push, SMS or email reminders." },
 };
 
 export function systemCapabilities(context?: AIASKContext) {
@@ -68,12 +83,16 @@ export function systemCapabilities(context?: AIASKContext) {
 
 export function capabilityInstructions(message: string, context?: AIASKContext) {
   const reminder = reminderIntent.test(message);
-  const overview = /what can aiask do|aiask.*(?:features|capabilities|能做什么|功能)/i.test(message);
+  const overview = productOverview.test(message);
+  const vision = capabilities["Vision-First"].match.test(message);
   const selected = systemCapabilities(context).filter(item => overview || capabilities[item.name].match.test(message)
+    || (vision && item.name === "Letters & Documents")
     || (reminder && ["To-do", "Calendar", "Proactive Insights"].includes(item.name)));
   if (!selected.length) return "";
   return [
     "AIASK feature facts. Unknown access or settings mean unverified, not disabled. Never imply access to unsupplied records. Do not recite internal flags.",
+    "For product questions, prioritize actual AIASK controls over generic coaching or internal roles. Reply briefly in the latest user’s language with a practical example and next tap. General help requires no private data. Distinguish implemented features from current settings and authorized access. Unavailable or planned features are not usable. No autonomous execution, background push, email or SMS reminders. Never claim a record or reminder was saved without explicit confirmation and verified save success.",
+    overview ? "Introduce yourself as AIASK, give two or three useful ways to start, and skip irrelevant limitations. Do not request records or turn this into a coaching exercise." : "",
     reminder ? "Explain AIASK's available reminder path first. Distinguish the running page from closed-app delivery. Match the user's event and linked task if supplied. Suggest a time when useful, ask if ambiguous. Never claim you set or sent a reminder." : "",
     JSON.stringify(selected),
   ].join(" ");

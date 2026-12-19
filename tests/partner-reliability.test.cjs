@@ -26,7 +26,7 @@ const snapshot = (message, prior) => plannerSnapshot(message, "Asia/Shanghai", n
 
 test("capability facts respect authorized coverage and avoid unrelated features", () => {
   const registry = systemCapabilities({ userPreferences: { notificationPermission: "denied" }, verifiedPlannerSources: ["tasks"] });
-  assert.equal(registry.length, 10);
+  assert.equal(registry.length, 13);
   assert.ok(registry.every(item => !item.backgroundPush));
   assert.equal(registry.find(item => item.name === "Notification Channels").browserPermission, "denied");
   assert.equal(registry.find(item => item.name === "Reminder Settings").access, true);
@@ -92,6 +92,11 @@ test("planner asks for prose in conversation and JSON only for explicit edits", 
   assert.equal((await ask("What is Shenzhen known for?")).answer, "Useful answer");
   assert.equal(body.text.format.type, "text");
   assert.match(JSON.stringify(body.input), /Shenzhen Tour/);
+  await ask("What can you do?");
+  assert.match(body.instructions, /Vision-First/);
+  assert.deepEqual(body.input, [{ role: "user", content: "What can you do?" }]);
+  await ask("How can you help me with this trip?");
+  assert.match(JSON.stringify(body.input), /Shenzhen Tour/);
   await ask("Can you remind me?");
   assert.match(body.instructions, /Enable browser notifications/);
   assert.doesNotMatch(body.instructions, /targetId/);
@@ -106,4 +111,27 @@ test("shared Markdown renders line breaks, paragraphs, emphasis and lists withou
   assert.match(html, /<ol><li>Item<\/li><li>More<\/li><\/ol>/);
   assert.match(html, /<ul><li>Bullet/);
   assert.doesNotMatch(html, /<script|href=|\*\*/);
+});
+
+test("general product guidance is multilingual and needs no private context", () => {
+  for (const question of ["How do I use AIASK?", "What can you do?", "How can you help me?",
+    "你是谁？", "我应该怎么使用你？", "你能帮助我做什么？", "Was kannst du für mich tun?"]) {
+    const prompt = capabilityInstructions(question);
+    for (const feature of ["AI Partner", "Vision-First", "Conversation history", "Notes & Ideas",
+      "Letters & Documents", "Calendar", "To-do", "Workspace", "Proactive Insights", "Reminder Settings"]) {
+      assert.ok(prompt.includes(feature), question + " missing " + feature);
+    }
+    assert.match(prompt, /no private data/);
+    assert.match(prompt, /verified save success/);
+    assert.match(prompt, /latest user’s language/);
+    assert.doesNotMatch(prompt, /"access":true/);
+  }
+  for (const question of ["Can you remind me about an appointment?", "如果我关闭 AIASK，你还能提醒我吗？"]) {
+    const facts = capabilityInstructions(question);
+    assert.match(facts, /No closed-app push, SMS or email/);
+    assert.match(facts, /linked To-do/);
+  }
+  const vision = capabilityInstructions("Can you read a photo of a German letter?");
+  assert.match(vision, /confirm sharing with DeepSeek/);
+  assert.match(vision, /Letters & Documents/);
 });

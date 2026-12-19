@@ -1,4 +1,6 @@
 "use client";
+import { Suspense } from "react";
+import { useSearchParams } from "next/navigation";
 
 import { SIMPLE_MODE } from "../../lib/ai/simple-mode";
 import { Fragment, useEffect, useMemo, useState, type FormEvent } from "react";
@@ -70,6 +72,15 @@ function formatDateOnly(value: string) {
 function ideaStatus(idea: IdeaRecord): IdeaStatus { return idea.status ?? "Saved"; }
 
 export default function WorkspacePage() {
+  return <Suspense fallback={null}><WorkspaceRoute/></Suspense>;
+}
+
+function WorkspaceRoute() {
+  const history = useSearchParams().get("tab") === "conversations";
+  return <WorkspaceContent key={String(history)} historyTab={history}/>;
+}
+
+function WorkspaceContent({ historyTab }: { historyTab: boolean }) {
   const ui = useTranslations("simple");
   const { account, tasks: cloudTasks } = useApplication();
   const ownerId = account.status === "ready" ? account.userId : null;
@@ -101,7 +112,7 @@ export default function WorkspacePage() {
             : { status: "loading" };
   const visibleDocumentSummaryError = visibleDocumentSummary.status === "error" ? visibleDocumentSummary.message : undefined;
   const ready = records !== null && account.status !== "loading" && recordsOwnerId === ownerId;
-  const [tab, setTab] = useState<WorkspaceTab>("Overview");
+  const [tab, setTab] = useState<WorkspaceTab>(historyTab ? "Conversations" : "Overview");
   const [ideaFilter, setIdeaFilter] = useState<IdeaFilter>("All");
   const [search, setSearch] = useState("");
   const [error, setError] = useState("");

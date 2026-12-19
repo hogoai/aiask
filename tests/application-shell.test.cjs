@@ -30,3 +30,17 @@ test("reminder time input preserves local minutes and rejects past or invalid va
   assert.equal(isFutureReminderTime("2000-01-01T08:30"), false);
   assert.equal(isFutureReminderTime(new Date(Date.now() + 60000).toISOString()), true);
 });
+
+test("acknowledging, snoozing and finishing a reminder do not retrigger it early", () => {
+  const now = Date.parse("2030-07-12T10:00:00+02:00");
+  const task = { status: "open", remindAt: new Date(now).toISOString(), remindedAt: null, reminderPending: false };
+  assert.equal(nextReminder([task], now), task);
+  task.remindedAt = task.remindAt;
+  assert.equal(nextReminder([task], now), undefined);
+  task.remindedAt = null;
+  task.remindAt = new Date(now + 900000).toISOString();
+  assert.equal(nextReminder([task], now + 899999), undefined);
+  assert.equal(nextReminder([task], now + 900000), task);
+  task.status = "done";
+  assert.equal(nextReminder([task], now + 900001), undefined);
+});

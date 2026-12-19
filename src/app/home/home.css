@@ -89,6 +89,9 @@
 .ch .ch-recent:disabled { opacity: .58; }
 .ch-chat .ch-feed article:last-child { margin-bottom: 0; }
 .ch-chat .ch-answer li { margin-block: 4px; }
-@media (max-height: 510px) {
-  .ch-chat textarea { height: 32px; }
-}
+.ch textarea { display: block; max-height: min(132px, 24dvh); }
+.ch-chat .ch-box { padding: 9px 10px 6px; border-radius: 20px; }
+.ch-chat main { padding-bottom: 8px; }
+.ch-chat .ch-feed { padding-block: 10px; }
+.ch-chat .ch-feed article { margin-bottom: 14px; }
+.app-shell[data-keyboard] .ch textarea { max-height: min(88px, calc(var(--app-height) * .2)); }

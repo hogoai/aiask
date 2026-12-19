@@ -1,0 +1,297 @@
+"""Optional Playwright Chromium smoke test. Run against a local build on port 3173
+with NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:3161 and a dummy publishable key.
+Only simulated responses. Screenshots go in mock-screenshots in the working directory.
+"""
+from zoneinfo import ZoneInfo
+from playwright.sync_api import sync_playwright
+import time, threading, base64, json, datetime, os, uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+os.makedirs('mock-screenshots', exist_ok=True)
+os.chdir('mock-screenshots')
+url = 'http://127.0.0.1:3173'
+owner = str(uuid.uuid4())
+user = {'id': owner, 'email': 'sample@example.invalid', 'role': 'authenticated', 'aud': 'authenticated', 'user_metadata': {}, 'app_metadata': {}}
+
+class Mock(BaseHTTPRequestHandler):
+
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header('Content-type', 'application/json')
+        self.end_headers()
+        self.wfile.write(json.dumps(user).encode())
+
+    def log_message(self, *a):
+        pass
+server = ThreadingHTTPServer(('127.0.0.1', 3161), Mock)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+
+def encode(x):
+    return base64.urlsafe_b64encode(json.dumps(x).encode()).decode().rstrip('=')
+expiry = int(time.time()) + 3600
+session = {'access_token': encode({'alg': 'HS256', 'typ': 'JWT'}) + '.' + encode({'exp': expiry, 'sub': owner, 'role': 'authenticated'}) + '.dGVzdA', 'refresh_token': 'local-fixture', 'expires_at': expiry, 'user': user, 'token_type': 'bearer'}
+now = datetime.datetime.now(datetime.timezone.utc)
+stamp = now.isoformat()
+today = stamp[:10]
+cid = str(uuid.uuid4())
+
+def record(title):
+    return dict(id=str(uuid.uuid4()), workspaceId=owner, createdAt=stamp, updatedAt=stamp, version=1, title=title, priority='onTrack', description='')
+tasks = [dict(**record(t), status='open', dueDate=today if i == 0 else None) for i, t in enumerate(['Send the revised proposal', 'Outline agenda', 'Prepare slides', 'Review notes'])]
+events = [dict(**record(t), scheduledDate=today, scheduledTime=h, timezoneName=None, taskId=None, sourceDocumentId=None, ideaId=None, startsAt=None, sourceLocalDate=None, sourceLocalTime=None, scheduleResolutionStatus='resolved') for t, h in [('Team meeting', '10:00'), ('Supplier call', '14:00')]]
+notes = [dict(id=str(uuid.uuid4()), text=t, createdAt=stamp) for t in ['Call recap', 'Budget', 'Launch timeline']]
+recent = [dict(id=cid, title=t, updatedAt=stamp, partnerRole='planner') for t in ['Prepare for the project review', 'Outline the workshop agenda', 'Compare supplier proposals']]
+calls = []
+patches = []
+
+def mock(r):
+    path = r.request.url.split('?')[0].split('/api/')[-1]
+    if 'auth/v1/logout' in path:
+        return r.fulfill(json={})
+    if '/storage/v1/object/list/' in path:
+        return r.fulfill(json=[])
+    if 'auth/v1/user' in path:
+        return r.fulfill(json=user)
+    if '/storage/v1/object/' in path:
+        return r.fulfill(json={'Key': 'sample'})
+    if 'rest/v1/documents' in path:
+        return r.fulfill(json=r.request.post_data_json if r.request.method == 'POST' else [])
+    if r.request.method == 'POST' and path.startswith('ai/conversations/'):
+        assert r.request.post_data_json['action'] == 'retry_save'
+        return r.fulfill(json={'saved': True})
+    if '/api/' not in r.request.url:
+        return r.continue_()
+    if path.startswith('workspace/tasks/') and r.request.method == 'PATCH':
+        req = r.request.post_data_json
+        item = next((t for t in tasks if t['id'] == path.split('/')[-1]))
+        assert item['version'] == req['expectedVersion']
+        item.update(req['changes'])
+        item['version'] += 1
+        patches.append(req['changes'])
+        return r.fulfill(json={'task': item})
+    if path == 'workspace/tasks' and r.request.method == 'POST':
+        task = r.request.post_data_json['task']
+        item = {**record(task['title']), **task}
+        tasks.append(item)
+        return r.fulfill(json={'task': item})
+    if path == 'workspace/ideas' and r.request.method == 'POST':
+        note = r.request.post_data_json['note']
+        notes.append(note)
+        return r.fulfill(json={'note': note})
+    if path == 'ai/run':
+        data = r.request.post_data_json
+        calls.append(data)
+        if data['userMessage'] == 'Retry test' and sum((x['userMessage'] == 'Retry test' for x in calls)) == 1:
+            return r.fulfill(status=503, json={})
+        if data.get('mode'):
+            answer = 'Start with the **decision** you need. Then add a short note on cost, timing and the trade-off for each option.'
+        else:
+            answer = 'Here’s a **30-minute plan** for your review.\n\n1. **5 min** — Agree on the decision you need.\n2. **15 min** — Compare the two proposals.\n3. **10 min** — Confirm the owner and next step.\n\nRead back the decision.'
+        body = dict(partnerRole=data['partnerRole'], conversationId=cid, userMessageId=data['requestId'], saved=data['userMessage'] != 'Save test', response=dict(content=answer, summary=answer))
+        if data.get('mode'):
+            body.update(answer=answer)
+        else:
+            body.update(result=dict(perspective=answer, questions=['Which option?'], risks=['Timing'], opportunities=['Clarity'], nextStep='Prepare a brief.', uncertainty=['Attendance']))
+        return r.fulfill(json=body)
+    if path == 'ai/conversations/' + cid:
+        return r.fulfill(json={'conversation': dict(recent[0], messages=[dict(kind='idea', role='user', content='Original message', metadata={}), dict(kind='structured_response', role='assistant', content='Restored reply', metadata={})])})
+    fixtures = {'workspace/tasks': dict(tasks=tasks), 'workspace/calendar': dict(events=events), 'workspace/ideas': dict(notes=notes, userId=owner, complete=True), 'ai/conversations': dict(conversations=recent)}
+    return r.fulfill(json=fixtures.get(path, {}), status=200 if path in fixtures else 503)
+with sync_playwright() as pw:
+    b = pw.chromium.launch(executable_path='/usr/bin/chromium', args=['--no-sandbox'])
+    for width, height in [(390, 844), (820, 1080), (1440, 1000)]:
+        tasks[0].update(status='open', remindAt=None, remindedAt=None, reminderPending=False)
+        ctx = b.new_context(viewport={'width': width, 'height': height}, locale='zh-CN', timezone_id='Europe/Berlin', permissions=['notifications'])
+        ctx.add_cookies([dict(name='sb-127-auth-token', value='base64-' + encode(session), url=url)])
+        ctx.add_init_script('window.notified = 0;\n    window.Notification = new Proxy(Notification, {construct(target, args) {\n      const notification = new target(...args);\n      window.notified++;\n      return notification;\n    }});')
+        p = ctx.new_page()
+        p.set_default_timeout(12000)
+        errors = []
+        p.on('pageerror', lambda e: errors.append(str(e)))
+        p.route('**/*', mock)
+
+        def button(n):
+            return p.get_by_role('button', name=n, exact=True)
+
+        def link(n):
+            return p.get_by_role('link', name=n, exact=True)
+
+        def nav(n):
+            return p.locator('.app-nav').get_by_text(n, exact=True)
+
+        def snap(name):
+            p.evaluate('document.fonts.ready')
+            assert p.locator('.app-nav').count() == 1
+            assert p.locator('.app-header').count() == 1
+            p.evaluate('window.scrollTo({top:0,behavior:"instant"})')
+            p.screenshot(animations='disabled', path=f'sample-{name}-{width}.png')
+            assert p.evaluate('document.documentElement.scrollWidth <= innerWidth'), (name, p.evaluate('document.documentElement.scrollWidth'))
+
+        def back(logo=False):
+            if logo:
+                link('AIASK home').click()
+            else:
+                nav('Home').click()
+            p.wait_for_url(url + '/home')
+            p.locator('.ch-box').wait_for()
+        p.goto(url + '/home')
+        p.locator('.ch-recent').first.wait_for()
+        assert link('AIASK home').get_attribute('href') == '/home'
+        snap('home')
+        for module, heading in [('Notes', 'Notes & Ideas'), ('Files', 'Letters & Documents'), ('Calendar', 'Calendar'), ('To-do', 'To-do'), ('Workspace', 'My Workspace')]:
+            print(width, module, flush=True)
+            if module in ['Calendar', 'To-do']:
+                nav('Planner').click()
+                p.locator('dialog[open]').get_by_text(module, exact=True).click()
+            else:
+                nav(module).click()
+            p.locator('h1').filter(has_text=heading).first.wait_for()
+            if module == 'Notes':
+                p.locator('#idea-inbox-capture').wait_for()
+            if module == 'Workspace':
+                p.locator('.workspace-rail-nav').get_by_text('Conversations', exact=True).click()
+            if module == 'Workspace':
+                p.locator('.conversation-record').first.wait_for()
+            if module == 'Notes':
+                assert not p.get_by_text('Photos could not be loaded.').count()
+            if module == 'To-do':
+                future = (now + datetime.timedelta(days=1)).astimezone(ZoneInfo('Europe/Berlin')).strftime('%Y-%m-%dT%H:%M')
+                p.locator('#todo-title').fill('Review letter')
+                p.locator('#todo-reminder').fill(future)
+                button('Add to-do').click()
+                p.get_by_text('Review letter', exact=True).first.wait_for()
+                assert tasks[-1]['remindAt'].startswith((now + datetime.timedelta(days=1)).strftime('%Y-%m-%dT%H:%M'))
+            snap(module.lower())
+            back(module in ['Notes', 'Workspace'])
+        button('Menu').click()
+        snap('menu')
+        link('Conversations').click()
+        p.locator('.conversation-record').first.wait_for()
+        back()
+        for item in ['Settings · Data & Privacy']:
+            button('Menu').click()
+            link(item).click()
+            p.wait_for_url(url + '/settings')
+            back()
+        button('Capture').click()
+        link('Quick Capture').click()
+        p.locator('.capture-modal').wait_for()
+        modal = p.locator('.capture-modal')
+        modal.locator('textarea').fill('Keep the original letter')
+        assert not modal.locator('select').count()
+        snap('capture')
+        count = len(calls)
+        modal.locator('input[aria-label="Gallery"]').set_input_files(f'sample-home-{width}.png')
+        modal.locator('img').wait_for()
+        snap('photo')
+        button('Remove image').click()
+        modal.locator('input[aria-label="File"]').set_input_files(dict(name='letter.pdf', mimeType='application/pdf', buffer=b'bad'))
+        button('Save file').click()
+        modal.get_by_role('alert').wait_for()
+        assert not modal.get_by_text('Document saved to Files.').count()
+        button('Remove file').click()
+        modal.locator('input[aria-label="File"]').set_input_files(dict(name='letter.pdf', mimeType='application/pdf', buffer=b'%PDF-1.7 sample'))
+        button('Save file').click()
+        modal.get_by_text('Document saved to Files.').wait_for()
+        for text, photo in [('A short note', False), ('', True), ('Both', True)]:
+            modal.locator('textarea').fill(text)
+            if photo:
+                modal.locator('input[aria-label="Photo"]').set_input_files(f'sample-home-{width}.png')
+                modal.locator('img').wait_for()
+            modal.get_by_role('button', name='Save note').click()
+            modal.get_by_text('Note saved.', exact=True).wait_for()
+            assert notes[-1]['text'] == (text or 'Photo note')
+        assert len(calls) == count
+        p.locator('.capture-modal .modal-close').click()
+        p.wait_for_url(url + '/home')
+        p.locator('.ch-box textarea').fill('Help me plan a project review.')
+        button('Send').click()
+        p.locator('.ch-answer').wait_for()
+        snap('conversation')
+        field = p.locator('.ch-box textarea')
+        short = field.bounding_box()['height']
+        field.fill('line\n' * 15)
+        assert short < field.bounding_box()['height'] <= 132
+        field.fill('Draft for review 明天')
+        assert field.bounding_box()['height'] == short
+        with p.expect_file_chooser() as f:
+            button('Attach file').click()
+        f.value.set_files(f'sample-home-{width}.png')
+        p.locator('.ch-file').wait_for()
+        n = len(calls)
+        nav('Notes').click()
+        p.locator('#idea-inbox-capture').wait_for()
+        back()
+        assert p.locator('.ch-box textarea').input_value() == 'Draft for review 明天'
+        assert p.locator('.ch-file').is_visible() and p.locator('.ch-answer').is_visible() and (len(calls) == n)
+        snap('resume')
+        if width < 1000:
+            p.locator('.ch-box textarea').focus()
+            p.set_viewport_size(dict(width=width, height=430))
+            assert button('Send').bounding_box()['y'] + 40 <= 430
+            assert p.locator('.app-nav').bounding_box()['y'] >= button('Send').bounding_box()['y'] + 40
+            p.screenshot(animations='disabled', path=f'sample-small-viewport-{width}.png')
+            p.set_viewport_size(dict(width=width, height=height))
+            p.evaluate("() => { Object.defineProperty(visualViewport,'height',{configurable:true,value:390}); visualViewport.dispatchEvent(new Event('resize')); }")
+            assert not p.locator('.app-nav').is_visible()
+            assert button('Send').bounding_box()['y'] + 40 <= 390
+            p.evaluate("() => { delete visualViewport.height; visualViewport.dispatchEvent(new Event('resize')); }")
+            assert p.locator('.app-nav').is_visible()
+        p.locator('.ch-file').click()
+        button('Send').click()
+        p.locator('.ch-answer').nth(1).wait_for()
+        assert calls[-1]['conversationId'] == cid and calls[-1]['mode'] == 'follow_up'
+        button('New conversation').click()
+        for action in ['Start now', 'Snooze 15 min', 'Change time', 'Done']:
+            print(width, action, flush=True)
+            patches.clear()
+            tasks[0].update(remindAt=stamp, remindedAt=None, reminderPending=False, status='open')
+            if action == 'Start now':
+                p.add_init_script("Object.defineProperty(document,'hidden',{value:true})")
+            p.goto(url + '/home')
+            button(action).wait_for()
+            assert len(patches) == 1 and patches[0]['reminderPending']
+            if action == 'Start now':
+                p.locator('.ch-recent').first.wait_for()
+                assert p.evaluate('window.notified') == 1
+                snap('reminder')
+                nav('Notes').click()
+                p.locator('#idea-inbox-capture').wait_for()
+                back()
+                assert p.locator('.reminder-nudge').count() == 1 and len(patches) == 1 and (p.evaluate('window.notified') == 1)
+            button(action).click()
+            if action == 'Change time':
+                p.locator('#reminder-time').fill((now + datetime.timedelta(days=2)).astimezone(ZoneInfo('Europe/Berlin')).strftime('%Y-%m-%dT%H:%M'))
+                button('Save time').click()
+            p.locator('.reminder-nudge').wait_for(state='hidden')
+            assert len(patches) == 2 and (not patches[-1]['reminderPending'])
+            if action == 'Start now':
+                p.wait_for_url('**/?view=todos')
+            if action == 'Done':
+                assert tasks[0]['status'] == 'done'
+            if action == 'Snooze 15 min':
+                assert abs(datetime.datetime.fromisoformat(tasks[0]['remindAt'].replace('Z', '+00:00')).timestamp() - time.time() - 900) < 10
+            if action == 'Change time':
+                assert tasks[0]['remindAt'].startswith((now + datetime.timedelta(days=2)).strftime('%Y-%m-%dT%H:%M'))
+        assert not errors, errors
+        p.locator('.ch-box textarea').fill('Private draft')
+        with p.expect_file_chooser() as f:
+            button('Attach file').click()
+        f.value.set_files(f'sample-home-{width}.png')
+        p.locator('.ch-file').wait_for()
+        button('Account').click()
+        button('Sign out').click()
+        p.wait_for_url(url + '/')
+        assert not p.locator('.ch-file').count()
+        assert not p.evaluate('JSON.stringify(localStorage)+JSON.stringify(sessionStorage)').__contains__('Private draft')
+        assert not [c for c in ctx.cookies() if c['name'].startswith('sb-127-auth-token')]
+        ctx.clear_cookies()
+        p.goto(url + '/')
+        p.locator('.shared-site-nav .brand').wait_for()
+        assert p.locator('.shared-site-nav .brand').get_attribute('href') == '/'
+        assert not p.locator('.app-nav').count()
+        for route in ['/home', '/workspace', '/settings', '/?view=inbox', '/?view=documents', '/?view=calendar', '/?view=todos']:
+            p.goto(url + route)
+            assert p.url.startswith(url + '/login?next='), p.url
+        print(width, 'PASS', flush=True)
+        ctx.close()
+    b.close()

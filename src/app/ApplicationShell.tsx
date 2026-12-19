@@ -3,7 +3,7 @@
 import { createContext, Suspense, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
-import { ArrowLeft, CalendarDays, CheckSquare, CircleUserRound, Files, House, LayoutGrid, Menu, Plus, Sparkles, StickyNote, X } from "lucide-react";
+import { CalendarDays, CheckSquare, CircleUserRound, Files, House, LayoutGrid, Menu, Plus, Sparkles, StickyNote, X } from "lucide-react";
 import { getHomeView } from "../lib/home-navigation";
 import { useCloudTasks } from "../lib/tasks/client";
 import { useWorkspaceAccount } from "./workspace/useWorkspaceAccount";
@@ -57,11 +57,12 @@ function Session({ children }: { children: ReactNode }) {
   const draft = useDraft(owner);
   const home = path === "/home";
   function reset() {
-    if (draft.chat.busy) return;
-    if ((draft.text.trim() || draft.source || draft.chat.failure) && !window.confirm("Discard your draft or unsaved reply and start a new conversation?")) return;
+    if (draft.chat.busy) return false;
+    if ((draft.text.trim() || draft.source || draft.chat.failure) && !window.confirm("Discard your draft or unsaved reply and start a new conversation?")) return false;
     draft.setText("");
     draft.setSource(undefined);
     draft.chat.reset();
+    return true;
   }
   const chat = home && draft.chat.messages.length > 0;
   const application = path !== "/login" && (Boolean(owner) || home);
@@ -92,7 +93,7 @@ function Session({ children }: { children: ReactNode }) {
   </Draft.Provider>;
 }
 
-function AppHeader({ chat, reset }: { chat: boolean; reset: () => void }) {
+function AppHeader({ chat, reset }: { chat: boolean; reset: () => boolean }) {
   const { owner } = useApplication();
   const { chat: conversation } = useHomeDraft();
   const [account, setAccount] = useState(false);
@@ -109,12 +110,14 @@ function AppHeader({ chat, reset }: { chat: boolean; reset: () => void }) {
     <dialog ref={dialog} className="app-dialog" aria-label={account ? "Account" : "Menu"}>
       <div><strong>{account ? "Account" : "Menu"}</strong><button aria-label="Close" onClick={() => dialog.current?.close()}><X/></button></div>
       {account ? <AccountControl/> : <>
-        <Link href="/home" onClick={() => dialog.current?.close()}><ArrowLeft size={16}/>Home</Link>
-        <Link href="/partners" onClick={() => dialog.current?.close()}>AI Partner</Link>
-        <Link href="/?capture=1" onClick={() => dialog.current?.close()}>Quick Capture</Link>
-        <Link href="/about" onClick={() => dialog.current?.close()}>About AIASK</Link>
+        <Link href="/home" aria-disabled={conversation.busy} onClick={event => {
+          if (!reset()) { event.preventDefault(); return; }
+          dialog.current?.close();
+        }}>New conversation</Link>
+        <Link href="/workspace?tab=conversations" onClick={() => dialog.current?.close()}>Conversations</Link>
       </>}
       <Link href="/settings" onClick={() => dialog.current?.close()}>Settings · Data &amp; Privacy</Link>
+      {!account && <Link href="/about" onClick={() => dialog.current?.close()}>Help &amp; About</Link>}
     </dialog>
   </header>;
 }

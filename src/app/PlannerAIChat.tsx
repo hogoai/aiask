@@ -6,7 +6,7 @@ import { Check, LoaderCircle, MessageCircle, Send, X } from "lucide-react";
 
 import { PARTNER_ROLE_ID, validateAIASKOutput, validatePlannerChange, type AIASKContext, type PlannerChange } from "../lib/ai/contracts";
 
-import { browserReminderPreferences } from "../lib/ai/capabilities";
+import { browserReminderPreferences, isStandaloneHelp } from "../lib/ai/capabilities";
 import MarkdownContent from "./partners/MarkdownContent";
 import { followUpScope, lookupKind } from "../lib/planner/lookup";
 import { queryCalendar } from "../lib/calendar/query";
@@ -206,7 +206,7 @@ export default function PlannerAIChat({ scope, context, userId, onConfirm, calen
     const source = followUpScope(userMessage, previous, scope);
     const lookup = lookupKind(userMessage, currentDate, source);
     const calendarTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-    const requestContext: AIASKContext = lookup ? {
+    const requestContext: AIASKContext = isStandaloneHelp(userMessage) ? { currentDate } : lookup ? {
       currentDate, calendarTimeZone,
       userPreferences: { scope: source, ...browserReminderPreferences(userMessage) },
     } : { ...context, currentDate };
