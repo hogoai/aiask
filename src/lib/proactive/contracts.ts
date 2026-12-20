@@ -12,7 +12,7 @@ export const WORKFLOW_STATUSES = [
 export type WorkflowStatus = typeof WORKFLOW_STATUSES[number];
 export const TRIGGER_TYPES = [
   "task_needs_clarification", "task_deadline_near", "blocker_followup", "followup_due", "source_updated",
-  "source_linked", "calendar_prepare", "calendar_review",
+  "source_linked", "calendar_prepare", "calendar_review", "calendar_conflict", "idea_opportunity",
 ] as const;
 export type TriggerType = typeof TRIGGER_TYPES[number];
 

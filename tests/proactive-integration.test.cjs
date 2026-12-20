@@ -13,6 +13,7 @@ require.extensions[".css"] = () => {};
 const { createProactiveController } = require("../src/lib/proactive/controller.ts");
 const { workflowStorageKey } = require("../src/lib/proactive/storage.ts");
 const { createWorkflowState, advanceWorkflows } = require("../src/lib/proactive/engine.ts");
+const { selectInsightCards, selectInsightPreview } = require("../src/lib/proactive/presentation.ts");
 const { isWorkflowState } = require("../src/lib/proactive/validation.ts");
 const { workflowCoachContext } = require("../src/lib/proactive/coach.ts");
 const { localFollowUpInstant, formatWorkflowTime } = require("../src/lib/proactive/time.ts");
@@ -122,6 +123,92 @@ test("cloud task follow-up requires explicit review and detects changes from the
   assert.deepEqual(controller.reviewCloudTasks(accountB.token), []);
 });
 
+test("authenticated Cloud Calendar, To-do and Notes automatically create bounded insight cards", async () => {
+  const ownerId = "synthetic-intelligence-owner";
+  let time = new Date("2026-12-20T12:00:00.000Z");
+  let state = createWorkflowState(ownerId, "Europe/Berlin");
+  const token = { ownerId, generation: 1 };
+  const session = {
+    setAccount() {},
+    read() { return { status: "ready", state, token, changed: false }; },
+    async update(requestToken, reduce) {
+      assert.deepEqual(requestToken, token);
+      const next = reduce(state);
+      const changed = JSON.stringify(next) !== JSON.stringify(state);
+      state = next;
+      return { status: "ready", state, token, changed };
+    },
+  };
+  const storage = memoryStorage([]);
+  const taskRecord = (id, title, dueDate, status = "open") => ({ id, workspaceId: ownerId, title, description: "", status,
+    priority: "onTrack", dueDate, remindAt: null, remindedAt: null, reminderPending: false, completedAt: status === "done" ? "2026-12-18T10:00:00.000Z" : null,
+    ideaId: null, sourceDocumentId: null, originConversationId: null, createdAt: "2026-12-19T10:00:00.000Z", updatedAt: "2026-12-19T10:00:00.000Z", version: 1 });
+  const eventRecord = (id, title, day, time = null, status = "resolved", taskId = null) => ({ id, workspaceId: ownerId, title,
+    description: title, scheduledDate: `2026-12-${day}`, scheduledTime: time, timezoneName: "Europe/Berlin", scheduleResolutionStatus: status,
+    startsAt: null, sourceLocalDate: `2026-12-${day}`, sourceLocalTime: time, taskId, ideaId: null, sourceDocumentId: null,
+    createdAt: "2026-12-19T10:00:00.000Z", updatedAt: "2026-12-19T10:00:00.000Z", version: 1 });
+  let events = [eventRecord("berlin-trip", "Berlin trip", "22", null, "needs_review"),
+    eventRecord("prague-trip", "Prague trip", "26"), eventRecord("overlap-a", "Workshop A", "23", "10:00"),
+    eventRecord("overlap-b", "Workshop B", "23", "10:00")];
+  const buildData = () => composeUnifiedWorkspaceData({
+    ownerId, cloudEnabled: true, localRecords: readWorkspaceRecords({ getItem: () => null }),
+    tasks: { ownerId, records: [taskRecord("store-payment", "Store payment", "2026-12-21"), taskRecord("overdue", "Past due report", "2026-12-10"),
+      taskRecord("done", "Completed task", "2026-12-21", "done"), taskRecord("linked", "Linked preparation", "2026-12-22")], loading: false },
+    calendarEvents: { ownerId, records: [...events, eventRecord("linked-event", "Linked preparation", "22", "09:00", "resolved", "linked")], loading: false },
+    ideas: { ownerId, records: [
+      { id: "idea-next-step", text: "Plan the winter workshop", status: "In progress", createdAt: "2026-12-01T10:00:00.000Z", updatedAt: "2026-12-01T10:00:00.000Z" },
+      { id: "ordinary-note", text: "A note without an action", status: "Saved", createdAt: "2026-12-01T10:00:00.000Z" },
+    ], loading: false },
+  });
+  const controller = createProactiveController(storage, { session, now: () => new Date(time) });
+  controller.setWorkspaceData(buildData());
+  const initial = controller.snapshot();
+  assert.equal(initial.state.cases.length, 0);
+  await controller.refresh(token);
+  let view = controller.snapshot();
+  let cards = selectInsightCards(view.state, view.sourceViews, time);
+  assert.equal(view.state.cases.filter(item => item.currentQuestion).length, 0);
+  assert.ok(cards.some(item => item.title === "Berlin trip" && item.trigger === "calendar_prepare"));
+  assert.ok(cards.some(item => item.title === "Past due report" && item.trigger === "task_deadline_near"));
+  assert.ok(cards.some(item => item.title === "Store payment" && item.source === "To-do"));
+  assert.ok(cards.some(item => item.trigger === "calendar_conflict"));
+  assert.ok(cards.some(item => item.trigger === "idea_opportunity"));
+  assert.ok(!cards.some(item => item.title === "Prague trip" || item.title === "Completed task" || item.title === "A note without an action"));
+  assert.ok(cards.length <= 6);
+  const homePreview = selectInsightPreview(view.state, view.sourceViews, time);
+  assert.equal(homePreview.cards.length, 3);
+  assert.equal(homePreview.hasMore, true);
+  assert.equal(selectInsightPreview(view.state, view.sourceViews.slice(0, 1), time).hasMore, false);
+  assert.equal(cards.filter(item => item.title === "Linked preparation").length, 1, "linked task and Calendar record should not create duplicate deadline cards");
+
+  const berlin = cards.find(item => item.title === "Berlin trip");
+  await controller.dispatch(token, { type: "dismiss", caseId: berlin.caseId });
+  await controller.refresh(token);
+  view = controller.snapshot();
+  assert.ok(!selectInsightCards(view.state, view.sourceViews, time).some(item => item.title === "Berlin trip"));
+  events = events.map(event => event.id === "berlin-trip" ? { ...event, title: "Berlin trip details updated", version: 2, updatedAt: "2026-12-20T13:00:00.000Z" } : event);
+  controller.setWorkspaceData(buildData());
+  await controller.refresh(token);
+  view = controller.snapshot();
+  const changed = selectInsightCards(view.state, view.sourceViews, time);
+  assert.ok(changed.some(item => item.title === "Berlin trip details updated"));
+
+  const updated = changed.find(item => item.title === "Berlin trip details updated");
+  await controller.dispatch(token, { type: "snooze", caseId: updated.caseId, until: new Date(time.getTime() + 60 * 60 * 1000).toISOString() });
+  await controller.refresh(token);
+  assert.ok(!selectInsightCards(controller.snapshot().state, controller.snapshot().sourceViews, time).some(item => item.title === updated.title));
+  time = new Date(time.getTime() + 61 * 60 * 1000);
+  await controller.refresh(token);
+  assert.ok(selectInsightCards(controller.snapshot().state, controller.snapshot().sourceViews, time).some(item => item.title === updated.title));
+
+  events = events.filter(event => event.id !== "berlin-trip");
+  controller.setWorkspaceData(buildData());
+  await controller.refresh(token);
+  view = controller.snapshot();
+  assert.equal(view.sourceViews.find(item => item.sourceId === "berlin-trip")?.status, "missing");
+  assert.ok(!selectInsightCards(view.state, view.sourceViews, time).some(item => item.title === updated.title));
+});
+
 test("Calendar connection is explicit and follow-up only observes the chosen event", async () => {
   const storage = memoryStorage([]);
   const planner = JSON.parse(storage.original);
@@ -205,11 +292,15 @@ test("cloud proactive state preserves calendar workflows while authenticated Wor
     const cloud = createProactiveController(browserStorage, { session, now: () => new Date(clock) });
     cloud.setWorkspaceData(workspaceData);
     const before = cloud.snapshot();
-    assert.equal(before.sourceViews.find(view => view.sourceId === "calendar-loading-event")?.status, "unavailable");
+    const source = before.sourceViews.find(view => view.sourceId === "calendar-loading-event");
+    assert.equal(source?.status, workspaceData?.mode === "cloud" && workspaceData.collections.calendarEvents.status === "ready" ? "missing" : "unavailable");
     assert.equal(before.insights.length, 0);
     const refreshed = await cloud.refresh(token);
     assert.equal(refreshed.status, "ready");
-    assert.deepEqual(remoteState, cloudState);
+    if (workspaceData?.mode === "cloud" && workspaceData.collections.calendarEvents.status === "ready") {
+      assert.equal(cloud.snapshot().sourceViews.find(view => view.sourceId === "calendar-loading-event")?.status, "missing");
+      assert.equal(cloud.snapshot().insights.length, 0);
+    } else assert.deepEqual(remoteState, cloudState);
     assert.ok(!browserStorage.reads.includes("aiask-planner"));
     assert.equal(browserStorage.writes.length, 0);
   }

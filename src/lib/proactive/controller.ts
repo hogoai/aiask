@@ -1,7 +1,7 @@
 import type { WorkflowSession, WorkflowSessionToken, WorkflowStorageResult, SessionOptions } from "./storage";
 import { createWorkflowSession, workflowStorageKey } from "./storage";
 import { advanceWorkflows, applyWorkflowCommand, createWorkflowState, holdQuestionsForSourceReview, requestTaskCheckIn, setWorkflowSettings } from "./engine";
-import type { WorkflowCommand, WorkflowSettings, WorkflowState } from "./contracts";
+import type { OwnedSourceObservation, WorkflowCommand, WorkflowSettings, WorkflowState } from "./contracts";
 import { isObject, PLANNER_KEY, readWorkspaceRecords, type PlannerEvent, type PlannerTodo } from "../workspace/browser-records";
 import { buildWorkspaceCoachHandoff, selectProactiveInsights } from "./interfaces";
 import { adoptPlannerItem, approveTaskSnapshot, connectTeamSource as applyTeamSource, inspectTaskSources, ownedTaskObservation, plannerObservations, readBrowserTasksForReview, teamSourceFromConversation, transferTeamCasesToTasks, type TaskReview } from "./sources";
@@ -23,31 +23,40 @@ export function createProactiveController(storage: StorageAccess, options: Optio
   const preserveLegacyPreferences = options.preserveLegacyPreferences ?? !options.session;
   const now = options.now ?? (() => new Date());
   let workspaceData: UnifiedWorkspaceData | null = null;
+  const reviewedCloudTaskIds = (state: WorkflowState) => new Set((state.taskSources ?? [])
+    .filter(source => source.sourceOrigin === "authenticated_cloud").map(source => source.record.id));
   const readPlannerRecords = () => readWorkspaceRecords({
     getItem: key => key === PLANNER_KEY ? storage.getItem(key) : null,
   });
-  const calendarObservations = (state: WorkflowState) => {
+  const calendarObservations = (state: WorkflowState): OwnedSourceObservation[] => {
     const trackedIds = new Set(state.cases.filter(item => item.sourceType === "calendar").map(item => item.sourceId));
     const snapshot = workspaceData;
-    if (cloudBackedSession && trackedIds.size && snapshot?.mode !== "cloud") throw new WorkflowError("planner_unavailable");
     if (snapshot?.mode === "cloud") {
-      if (!trackedIds.size) return [];
-      if (snapshot.ownerId !== state.ownerId || snapshot.collections.calendarEvents.ownerId !== state.ownerId
-        || snapshot.collections.calendarEvents.status !== "ready"
-        || snapshot.collections.tasks.ownerId !== state.ownerId || snapshot.collections.tasks.status !== "ready") {
-        throw new WorkflowError("planner_unavailable");
-      }
-      const tasks = snapshot.collections.tasks.records;
-      return snapshot.collections.calendarEvents.records.filter(event => trackedIds.has(event.id)).map(event => ({
+      if (snapshot.ownerId !== state.ownerId) throw new WorkflowError("planner_unavailable");
+      const current: OwnedSourceObservation[] = [];
+      const calendar = snapshot.collections.calendarEvents;
+      if (calendar.ownerId === state.ownerId && calendar.status === "ready") current.push(...calendar.records
+        .filter(event => event.ownerId === state.ownerId)
+        .map(event => ({
         ownerId: state.ownerId,
         ownership: "verified_owner" as const,
-        source: { type: "calendar" as const, record: {
-          ...event,
-          completed: tasks.some(todo => todo.id === event.todoId && todo.status === "Done"),
-        } },
-      }));
+        source: { type: "calendar" as const, record: { ...event, completed: event.completed === true } },
+      })));
+      const tasks = snapshot.collections.tasks;
+      if (tasks.ownerId === state.ownerId && tasks.status === "ready") current.push(...tasks.records
+        .filter(task => task.ownerId === state.ownerId)
+        .map(task => ({ ownerId: state.ownerId, ownership: "verified_owner" as const, source: { type: "task" as const, record: { ...task } } })));
+      const ideas = snapshot.collections.ideas;
+      if (ideas.ownerId === state.ownerId && ideas.status === "ready") current.push(...ideas.records
+        .map(idea => ({
+          ownerId: state.ownerId,
+          ownership: "verified_owner" as const,
+          source: { type: "idea" as const, record: { ...idea } },
+        })));
+      return current;
     }
     if (snapshot?.mode === "signed_out") return [];
+    if (cloudBackedSession && trackedIds.size) throw new WorkflowError("planner_unavailable");
     return trackedIds.size ? plannerObservations(state.ownerId, readPlannerRecords(), trackedIds) : [];
   };
 
@@ -110,7 +119,7 @@ export function createProactiveController(storage: StorageAccess, options: Optio
     let observations = inspected.observations;
     try {
       const currentSources = calendarObservations(state);
-      const reviewedIds = new Set((state.taskSources ?? []).map(source => source.record.id));
+      const reviewedIds = reviewedCloudTaskIds(state);
       const unreviewedSources = currentSources.filter(entry => entry.source.type !== "task" || !reviewedIds.has(entry.source.record.id));
       observations = [...observations, ...unreviewedSources, ...(state.teamSources ?? []).map(source => ({ ownerId: state.ownerId, ownership: "verified_owner" as const, source }))];
       views.push(...unreviewedSources.map(entry => ({
@@ -125,6 +134,16 @@ export function createProactiveController(storage: StorageAccess, options: Optio
       // The refresh path reports storage failures; keep cached source labels visible but unusable.
       views.push(...state.cases.filter(item => item.sourceType !== "task").map(item => ({ sourceId: item.sourceId, title: item.sourceSnapshot.title, status: "unavailable" as const, type: item.sourceType })));
     }
+    for (const item of state.cases) {
+      if (!views.some(view => view.type === item.sourceType && view.sourceId === item.sourceId)) {
+        const collectionReady = workspaceData?.mode === "cloud" && workspaceData.ownerId === state.ownerId &&
+          (item.sourceType === "calendar" ? workspaceData.collections.calendarEvents.status === "ready" && workspaceData.collections.calendarEvents.ownerId === state.ownerId
+            : item.sourceType === "task" ? workspaceData.collections.tasks.status === "ready" && workspaceData.collections.tasks.ownerId === state.ownerId
+              : item.sourceType === "idea" ? workspaceData.collections.ideas.status === "ready" && workspaceData.collections.ideas.ownerId === state.ownerId : true);
+        views.push({ sourceId: item.sourceId, title: item.sourceSnapshot.title,
+          status: cloudBackedSession && !collectionReady ? "unavailable" : "missing", type: item.sourceType });
+      }
+    }
     const currentIds = new Set(observations.map(entry => JSON.stringify([entry.source.type, entry.source.record.id])));
     const completedIds = new Set(views.filter(view => view.status === "completed").map(view => JSON.stringify([view.type ?? "task", view.sourceId])));
     return { ...result, state, sourceViews: views,
@@ -138,13 +157,21 @@ export function createProactiveController(storage: StorageAccess, options: Optio
     // Missing cloud collections are not evidence that a source was deleted. Keep the
     // last accepted workflow intact until the authenticated Workspace snapshot is ready.
     if (cloudBackedSession && inspected.views.some(view => view.status === "unavailable")) return state;
+    const data = workspaceData;
+    if (data?.mode === "cloud" && data.ownerId === state.ownerId) {
+      const unavailableForExistingCase = state.cases.some(item => !["resolved", "dismissed"].includes(item.workflowStatus) &&
+        (item.sourceType === "calendar" ? data.collections.calendarEvents.status !== "ready" || data.collections.calendarEvents.ownerId !== state.ownerId
+          : item.sourceType === "task" ? data.collections.tasks.status !== "ready" || data.collections.tasks.ownerId !== state.ownerId
+            : item.sourceType === "idea" ? data.collections.ideas.status !== "ready" || data.collections.ideas.ownerId !== state.ownerId : false));
+      if (unavailableForExistingCase) return state;
+    }
     let currentSources: ReturnType<typeof plannerObservations>;
     try { currentSources = calendarObservations(state); }
     catch (error) {
       if (cloudBackedSession && error instanceof WorkflowError && error.code === "planner_unavailable") return state;
       throw error;
     }
-    const reviewedIds = new Set((state.taskSources ?? []).map(source => source.record.id));
+    const reviewedIds = reviewedCloudTaskIds(state);
     const unreviewedSources = currentSources.filter(entry => entry.source.type !== "task" || !reviewedIds.has(entry.source.record.id));
     const observations = [...inspected.observations, ...unreviewedSources,
       ...(state.teamSources ?? []).map(source => ({ ownerId: state.ownerId, ownership: "verified_owner" as const, source }))];
@@ -228,7 +255,7 @@ export function createProactiveController(storage: StorageAccess, options: Optio
       const item = state.cases.find(entry => entry.id === command.caseId);
       if (!item) throw new WorkflowError("case_unavailable");
       const currentSources = calendarObservations(state);
-      const reviewedIds = new Set((state.taskSources ?? []).map(source => source.record.id));
+      const reviewedIds = reviewedCloudTaskIds(state);
       const observations = [...inspectTaskSources(state, storage, workspaceData).observations,
         ...currentSources.filter(entry => entry.source.type !== "task" || !reviewedIds.has(entry.source.record.id)),
         ...(state.teamSources ?? []).map(source => ({ ownerId: state.ownerId, ownership: "verified_owner" as const, source }))];
@@ -263,7 +290,7 @@ export function createProactiveController(storage: StorageAccess, options: Optio
     const { state } = assertToken(token);
     const item = state.cases.find(entry => entry.id === caseId);
     const currentSources = calendarObservations(state);
-    const reviewedIds = new Set((state.taskSources ?? []).map(source => source.record.id));
+    const reviewedIds = reviewedCloudTaskIds(state);
     const observations = [...inspectTaskSources(state, storage, workspaceData).observations,
       ...currentSources.filter(entry => entry.source.type !== "task" || !reviewedIds.has(entry.source.record.id)),
       ...(state.teamSources ?? []).map(source => ({ ownerId: state.ownerId, ownership: "verified_owner" as const, source }))];

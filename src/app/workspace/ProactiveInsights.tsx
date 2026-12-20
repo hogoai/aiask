@@ -8,6 +8,8 @@ import type { WorkflowAccountScope } from "../../lib/proactive/storage";
 import type { LegacyWorkflowReview } from "../../lib/proactive/controller";
 import type { TaskReview } from "../../lib/proactive/sources";
 import { workflowSuggestion } from "../../lib/proactive/interfaces";
+import { selectInsightCards, selectSnoozedCases } from "../../lib/proactive/presentation";
+import InsightCard from "./InsightCard";
 import { type WorkflowCoachRequest, type WorkflowConversationLink } from "../../lib/proactive/coach";
 import { formatWorkflowTime, localFollowUpInstant } from "../../lib/proactive/time";
 import { isTimeZone } from "../../lib/proactive/rules";
@@ -27,7 +29,7 @@ const statusText: Record<ProactiveCase["workflowStatus"], string> = {
 };
 const categoryLabels: Record<ProactiveCategory, string> = {
   deadlines: "Task deadlines and next steps",
-  calendar: "Calendar events",
+  calendar: "Calendar preparation and conflicts",
   followups: "Agreed follow-ups",
 };
 
@@ -88,6 +90,9 @@ function ScopedInsights({ ownerId, onDiscuss, conversationLink, workspaceData }:
   const [legacyConfirmed, setLegacyConfirmed] = useState(false);
   const ready = view?.status === "ready";
   const state = ready ? view.state : null;
+  const now = new Date();
+  const cards = state && ready ? selectInsightCards(state, view.sourceViews, now) : [];
+  const snoozed = state && ready ? selectSnoozedCases(state, view.sourceViews, now) : [];
   const selectedReview = reviews?.find(review => review.record.id === selectedId);
   const pilotMetrics = state ? {
     asked: state.cases.reduce((count, item) => count + item.memory.questions.length, 0),
@@ -122,18 +127,21 @@ function ScopedInsights({ ownerId, onDiscuss, conversationLink, workspaceData }:
     try { setReviews([...controller.reviewCloudTasks(view.token), ...controller.reviewTasks(view.token, acknowledged)]); setNotice(""); }
     catch { setNotice("Browser tasks could not be read. No data was imported or changed."); }
   }
-  function discuss(item: ProactiveCase) {
+  function discuss(item: ProactiveCase, draft?: string) {
     if (view?.status !== "ready") return;
     try {
       onDiscuss({ requestId: crypto.randomUUID(), ownerId, handoff: controller.coachHandoff(view.token, item.id),
-        draft: item.blocker ? "Help me list the questions to clarify this blocker and choose a next step." : "Help me work out the next step for this task." });
+        draft: draft ?? (item.blocker ? "Help me list the questions to clarify this blocker and choose a next step."
+          : item.triggerType === "calendar_prepare" ? "Help me prepare for this Calendar event. Suggest any useful task or reminder, but wait for my confirmation before saving anything."
+            : item.triggerType === "calendar_conflict" ? "Help me review these overlapping Calendar events and suggest a practical next step."
+              : item.triggerType === "idea_opportunity" ? "Help me develop this in-progress idea into one practical next step."
+                : "Help me review this item and work out a practical next step.") });
     } catch { setNotice("Review the latest task snapshot before discussing it with AI Partner."); void refresh(); }
   }
 
   return <section className="workspace-panel proactive-panel" aria-labelledby="proactive-insights-title">
     <div className="proactive-heading"><div><span className="panel-kicker"><Sparkles size={13} /> YOUR AI PARTNER, FOLLOWING THROUGH</span>
-      <h2 id="proactive-insights-title">Proactive Insights</h2><p>Keep one useful question moving, at your pace.</p></div>
-      {ready && <button type="button" onClick={() => openReview()} disabled={busy}>Connect a task</button>}</div>
+      <h2 id="proactive-insights-title">Proactive Insights</h2><p>Useful issues, preparation and follow-up from your workspace.</p></div></div>
     {!view && <p role="status">Loading your workflow...</p>}
     {view && !ready && (view.status === "loading"
       ? <p role="status">Loading your signed-in cloud workflow…</p>
@@ -143,6 +151,25 @@ function ScopedInsights({ ownerId, onDiscuss, conversationLink, workspaceData }:
           : view.status === "size_limit" ? "Cloud workflow storage is full for now. Nothing already saved was removed; the latest change was not confirmed."
             : "Your cloud workflow is temporarily unavailable. No browser workflow was substituted."}</p><button type="button" onClick={() => void refresh()}>Try again</button></div>)}
     {ready && state && <>
+      {workspaceData.mode === "cloud" && [workspaceData.collections.calendarEvents, workspaceData.collections.tasks, workspaceData.collections.ideas]
+        .some(collection => collection.status === "error" || collection.status === "unavailable") &&
+        <p className="proactive-data-status" role="status">Some workspace records could not be refreshed. Insights from those sources are paused.</p>}
+      {cards.length ? <div className="proactive-insight-list" aria-label="Current insights">{cards.map(card => {
+        const item = state.cases.find(entry => entry.id === card.caseId)!;
+        return <InsightCard key={card.caseId} insight={card} onDiscuss={() => discuss(item)}
+          onAddTask={card.trigger === "calendar_prepare" ? () => discuss(item,
+            `Suggest one preparation task for “${card.title}”${card.date ? ` on ${card.date}` : ""}. Show it for my confirmation before saving.`) : undefined}
+          onLater={() => void run(token => controller.dispatch(token, { type: "snooze", caseId: item.id,
+            until: new Date(Date.now() + 4 * 60 * 60 * 1000).toISOString() }), "We’ll bring this insight back later today.")}
+          onDismiss={() => void run(token => controller.dispatch(token, { type: "dismiss", caseId: item.id }), "Insight dismissed.")} />;
+      })}</div> : <p className="proactive-empty-line">No new insights right now.</p>}
+      {snoozed.length > 0 && <details className="proactive-snoozed"><summary>Later ({snoozed.length})</summary>
+        <ul>{snoozed.map(item => <li key={item.id}><span>{item.sourceSnapshot.title}</span><small>Returns {new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeStyle: "short" }).format(new Date(item.nextFollowUpAt!))}</small>
+          <button type="button" disabled={busy} onClick={() => void run(token => controller.dispatch(token, { type: "dismiss", caseId: item.id }), "Insight dismissed.")}>Dismiss</button></li>)}</ul>
+      </details>}
+      <details className="proactive-secondary">
+        <summary>Follow-up history and settings</summary>
+      <button type="button" className="proactive-connect-task" onClick={() => openReview()} disabled={busy}>Connect a task for manual follow-up</button>
       <div className="proactive-settings">
         <label><input type="checkbox" checked={state.settings.enabled} disabled={busy} onChange={event => {
           const enabled = event.target.checked; void run(token => controller.settings(token, { enabled }), enabled ? "Proactive questions enabled." : "Proactive questions paused.");
@@ -152,7 +179,7 @@ function ScopedInsights({ ownerId, onDiscuss, conversationLink, workspaceData }:
           <option value={1}>1</option><option value={2}>2</option><option value={3}>3</option>
         </select></label>
         <span className="proactive-daily-limit">New-question limits use the UTC calendar day for consistent cross-device enforcement. Reminder scheduling uses {state.settings.timeZone}; at most {state.settings.maxVisibleQuestions} questions can be open at once.</span>
-        <fieldset className="proactive-category-settings"><legend>Reminder categories</legend>
+        <fieldset className="proactive-category-settings"><legend>Insight categories</legend>
           {PROACTIVE_CATEGORIES.map(category => <label key={category}><input type="checkbox" checked={(state.settings.notificationCategories ?? [...PROACTIVE_CATEGORIES]).includes(category)} disabled={busy}
             onChange={event => {
               const categories = state.settings.notificationCategories ?? [...PROACTIVE_CATEGORIES];
@@ -229,6 +256,7 @@ function ScopedInsights({ ownerId, onDiscuss, conversationLink, workspaceData }:
           command={command => run(token => controller.dispatch(token, command))} />;
       })}</div>
       <p className="proactive-privacy">Workflow answers and preferences are saved to your signed-in account. Any older browser workflow stays separate unless you review and explicitly copy it; the browser copy is retained. Changed task details need review. Follow-up is checked when the app opens or is active; no background notifications or external actions are sent.</p>
+      </details>
     </>}
     {notice && <p className="proactive-notice" role="status">{notice}</p>}
   </section>;

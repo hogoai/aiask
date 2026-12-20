@@ -116,7 +116,9 @@ function applyTrigger(state: WorkflowState, trigger: WorkflowTrigger, at: string
     };
     return { ...state, cases: [...state.cases, item] };
   }
-  if (isTerminal(existing) || existing.handledTriggers.includes(trigger.key)) return state;
+  const manuallyConnected = existing.memory.history.some(entry => entry.event === "source_linked");
+  const materialReopen = isTerminal(existing) && trigger.type === "source_updated" && !manuallyConnected;
+  if ((isTerminal(existing) && !materialReopen) || existing.handledTriggers.includes(trigger.key)) return state;
   let item = trigger.type === "source_updated" ? invalidateQuestion(existing, at) : { ...existing, currentQuestion: null };
   item = {
     ...item, sourceSnapshot: trigger.snapshot, sourceVersion: existing.sourceVersion + (trigger.type === "source_updated" ? 1 : 0),
@@ -153,6 +155,10 @@ export function advanceWorkflows(state: WorkflowState, observations: readonly Ow
   let available = Math.min(Math.max(0, dailyQuestionLimit(next.settings) - askedToday),
     Math.max(0, next.settings.maxVisibleQuestions - visibleCount));
   const queue = next.cases.filter(item => item.workflowStatus === "pending" &&
+    // Calendar, deadline, conflict and idea signals are cards first. They do not consume
+    // the small conversational check-in quota unless the user explicitly connects or schedules a follow-up.
+    (["source_linked", "task_needs_clarification", "blocker_followup", "followup_due"].includes(item.triggerType) ||
+      (item.memory.questions.length > 0 && ["source_updated", "task_deadline_near", "calendar_prepare"].includes(item.triggerType))) &&
     isWorkflowCategoryEnabled(next.settings, triggerCategory(item.triggerType, item.sourceType)))
     .map(item => ({ item, score: scoreWorkflowCase(item, today).score }))
     .sort((a, b) => b.score - a.score || a.item.id.localeCompare(b.item.id));

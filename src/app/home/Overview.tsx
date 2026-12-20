@@ -1,44 +1,61 @@
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
-import { CalendarDays, CheckSquare, ChevronRight, MessageSquare, Sparkles, StickyNote, X } from "lucide-react";
+import { CalendarDays, CheckSquare, ChevronRight, MessageSquare, StickyNote } from "lucide-react";
 import { useApplication } from "../ApplicationShell";
 import { useCloudCalendarEvents } from "../../lib/calendar/client";
 import { emptyIdeas, emptyPlanner, localDateKey, type IdeaRecord } from "../../lib/workspace/browser-records";
 import { composeUnifiedWorkspaceData, type UnifiedWorkspaceData } from "../../lib/workspace/unified-data";
-import { buildDailyCheckIn } from "../../lib/workspace/daily-check-in";
 import { useProactiveController } from "../workspace/useProactiveController";
+import { selectInsightPreview } from "../../lib/proactive/presentation";
+import InsightCard from "../workspace/InsightCard";
+import "../workspace/proactive-insights.css";
 import type { ConversationListItem } from "../../lib/ai/conversations";
 
-function Insights({ owner, data, now }: { owner: string; data: UnifiedWorkspaceData; now: Date }) {
-  const { view } = useProactiveController(owner, data);
-  const [ignored, setIgnored] = useState<string[]>([]);
-  const briefing = buildDailyCheckIn(data.records, now);
-  const prompts = view?.status === "ready" ? view.insights.map(item => ({
-    key: item.caseId, title: item.sourceTitle, detail: item.question.text, href: "/workspace",
-  })) : [];
-  const daily = briefing.candidates.map(item => ({
-    key: item.key, title: item.title, href: "/?view=" + item.source,
-    detail: item.family === "calendar" ? "Upcoming event" + (item.time ? " · " + item.time : "")
-      : item.kind === "overdue" ? "Past due" : item.kind === "dueToday" ? "Due today"
-      : item.kind === "dueSoon" ? "Due " + item.date : "Follow-up needed",
-  }));
-  const items = [...prompts, ...daily].filter((item, index, all) =>
-    all.findIndex(other => other.title === item.title) === index && !ignored.includes(item.key)).slice(0, 3);
-  if (!items.length) return null;
-  return <section><h2>Proactive insights</h2>
-    {items.map(item => <div key={item.key} className="ch-insight">
-      <Sparkles size={19}/><Link href={item.href}><strong>{item.title}</strong><small>{item.detail}</small></Link>
-      <button aria-label={"Dismiss for now: " + item.title} onClick={() => setIgnored(old => [...old, item.key])}><X size={16}/></button>
-    </div>)}
+function Insights({ owner, data, now, discuss }: { owner: string; data: UnifiedWorkspaceData; now: Date; discuss: (prompt: string) => void }) {
+  const { controller, view, busy, run } = useProactiveController(owner, data);
+  if (view?.status !== "ready") return null;
+  const { cards, hasMore } = selectInsightPreview(view.state, view.sourceViews, now, 3);
+  if (!cards.length) return null;
+  return <section className="ch-for-you" aria-labelledby="ch-for-you-title">
+    <div className="ch-for-you-heading"><h2 id="ch-for-you-title">For you</h2>{hasMore && <Link href="/workspace">View all insights</Link>}</div>
+    <div className="proactive-insight-list">{cards.map(card => {
+      const item = view.state.cases.find(entry => entry.id === card.caseId)!;
+      const addTask = () => discuss(`Suggest one preparation task for “${card.title}”${card.date ? ` on ${card.date}` : ""}. Show it for my confirmation before saving.`);
+      const prompt = card.trigger === "calendar_prepare"
+        ? `Help me prepare for “${card.title}”${card.date ? ` on ${card.date}` : ""}. Suggest useful tasks or a reminder, but wait for my confirmation before saving anything.`
+        : card.trigger === "calendar_conflict" ? `Help me review the Calendar conflict for “${card.title}” and suggest a practical next step.`
+          : card.trigger === "idea_opportunity" ? `Help me develop “${card.title}” into one practical next step.`
+            : `Help me review “${card.title}” and work out a practical next step.`;
+      return <InsightCard key={card.caseId} insight={card} compact onDiscuss={() => discuss(prompt)}
+        onAddTask={card.trigger === "calendar_prepare" ? addTask : undefined}
+        onLater={() => void run(token => controller.dispatch(token, { type: "snooze", caseId: item.id,
+          until: new Date(now.getTime() + 4 * 60 * 60 * 1000).toISOString() }), "We’ll bring this insight back later today.")}
+        onDismiss={() => void run(token => controller.dispatch(token, { type: "dismiss", caseId: item.id }), "Insight dismissed.")} />;
+    })}</div>
+    {busy && <small role="status">Saving insight update…</small>}
   </section>;
 }
 
-export default function Overview({ owner, now, notes, resume, busy }: {
+export default function Overview({ owner, now, notes, resume, busy, discuss }: {
   owner: string | null; now: Date; notes: IdeaRecord[] | null | undefined;
-  resume: (id: string) => void; busy: boolean;
+  resume: (id: string) => void; busy: boolean; discuss: (prompt: string) => void;
 }) {
   const { tasks } = useApplication();
   const calendar = useCloudCalendarEvents(owner, Boolean(owner));
+  const reloadTasks = tasks.reload;
+  const reloadCalendar = calendar.reload;
+  useEffect(() => {
+    if (!owner) return;
+    const refresh = () => {
+      if (document.hidden) return;
+      void reloadTasks();
+      void reloadCalendar();
+    };
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    const timer = window.setInterval(refresh, 60_000);
+    return () => { window.removeEventListener("focus", refresh); document.removeEventListener("visibilitychange", refresh); window.clearInterval(timer); };
+  }, [owner, reloadCalendar, reloadTasks]);
   const [recent, setRecent] = useState<ConversationListItem[] | null>();
   useEffect(() => {
     if (!owner) return;
@@ -79,7 +96,7 @@ export default function Overview({ owner, now, notes, resume, busy }: {
           {label}
         </Link>)}</div>
     </section>
-    {owner && <Insights owner={owner} data={data} now={now}/>}
+    {owner && <Insights owner={owner} data={data} now={now} discuss={discuss}/>}
     <section><h2>Continue working</h2>
       {!owner || recent === null ? <p>Conversation history unavailable.</p> : !recent ? <p>Loading conversations…</p>
         : !recent.length ? <p>Your recent conversations will appear here.</p>

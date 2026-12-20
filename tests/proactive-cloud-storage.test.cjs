@@ -144,6 +144,7 @@ test("two devices cannot persist separate proactive questions from the same dail
     ownerId: ownerA,
     ownership: "verified_owner",
     taskCreated: true,
+    trackingRequested: true,
     source: { type: "task", record: {
       id: taskId, title: "Synthetic task with a near deadline", description: "", status: "Open",
       dueDate: "2026-11-20", ideaId: null, eventId: null,

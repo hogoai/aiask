@@ -16,6 +16,7 @@ user = {'id': owner, 'email': 'sample@example.invalid', 'role': 'authenticated',
 
 conversations = {}
 live = []
+workflow = {'version': 0, 'state': None}
 calendar_question = "这个月我还有哪些日程？"
 analysis_question = "Help me plan this month with my calendar and tasks"
 
@@ -119,6 +120,19 @@ def mock(r):
         return r.fulfill(json={'saved': True})
     if '/api/' not in r.request.url:
         return r.continue_()
+    if path == 'workspace/proactive-state':
+        assert r.request.headers.get('x-aiask-account') in [None, owner]
+        if r.request.method == 'GET':
+            return r.fulfill(json=workflow)
+        if r.request.method == 'PUT':
+            payload = r.request.post_data_json
+            assert payload['expectedUserId'] == owner
+            if payload['expectedVersion'] != workflow['version']:
+                return r.fulfill(status=409, json={'error': {'code': 'workflow_version_conflict'}})
+            workflow['version'] += 1
+            workflow['state'] = payload['state']
+            return r.fulfill(json=workflow)
+        return r.fulfill(status=405, json={})
     if os.getenv('BRIEFING_SMOKE') and path in ['workspace/calendar', 'workspace/tasks']:
         assert r.request.headers['x-aiask-account'] == owner
         if path == 'workspace/calendar' and calendar_failed:
@@ -185,6 +199,11 @@ def mock(r):
             body['proposal'] = dict(kind=kind, title='Workshop appointment' if kind == 'event' else 'Review the letter',
                 date=day, time='' if kind == 'task' else '10:30', basis='source' if kind == 'event' else 'proposed',
                 issue='', receipt='', relative='', deadline='', description='Prepare the requested documents.')
+        if data['userMessage'].startswith('Suggest one preparation task for'):
+            body['response'] = dict(content='Check the train times and confirm the departure plan before the Berlin trip.', summary='Review the departure plan.')
+            body['result']['perspective'] = body['response']['content']
+            body['proposal'] = dict(kind='task', title='Check train times', date='2026-12-21', time='', basis='proposed',
+                issue='', receipt='', relative='', deadline='', description='Confirm the departure plan before the Berlin trip.')
         return r.fulfill(json=body)
     if path == 'ai/conversations/' + cid:
         return r.fulfill(json={'conversation': dict(recent[0], messages=[dict(kind='idea', role='user', content='Original message', metadata={}), dict(kind='structured_response', role='assistant', content='Restored reply', metadata={})])})
@@ -227,6 +246,115 @@ with sync_playwright() as pw:
                 nav('Home').click()
             p.wait_for_url(url + '/home')
             p.locator('.ch-box').wait_for()
+        if os.getenv('PROACTIVE_SMOKE'):
+            user['user_metadata'].clear()
+            user['user_metadata']['aiask_workspace_access_v1'] = True
+            workflow.update(version=0, state=None)
+            p.clock.set_fixed_time(datetime.datetime(2026, 12, 20, 12, tzinfo=ZoneInfo('Europe/Berlin')))
+            tasks[:] = [
+                {**record('Past due report'), 'status': 'open', 'priority': 'urgent', 'dueDate': '2026-12-10', 'remindAt': None, 'remindedAt': None, 'reminderPending': False, 'completedAt': None, 'ideaId': None, 'sourceDocumentId': None, 'originConversationId': None},
+                {**record('Store payment'), 'status': 'open', 'priority': 'onTrack', 'dueDate': '2026-12-21', 'remindAt': None, 'remindedAt': None, 'reminderPending': False, 'completedAt': None, 'ideaId': None, 'sourceDocumentId': None, 'originConversationId': None},
+                {**record('Completed expense report'), 'status': 'done', 'priority': 'onTrack', 'dueDate': '2026-12-10', 'remindAt': None, 'remindedAt': None, 'reminderPending': False, 'completedAt': stamp, 'ideaId': None, 'sourceDocumentId': None, 'originConversationId': None},
+                {**record('Linked preparation'), 'status': 'open', 'priority': 'onTrack', 'dueDate': '2026-12-22', 'remindAt': None, 'remindedAt': None, 'reminderPending': False, 'completedAt': None, 'ideaId': None, 'sourceDocumentId': None, 'originConversationId': None},
+            ]
+            def proactive_event(identifier, title, day, hour=None, resolution='resolved', priority='onTrack', task_id=None):
+                date = '2026-12-' + str(day).zfill(2)
+                return dict(id=identifier, workspaceId=owner, title=title, description=title, scheduledDate=date, scheduledTime=hour,
+                    timezoneName='Europe/Berlin', scheduleResolutionStatus=resolution, taskId=task_id, ideaId=None, sourceDocumentId=None,
+                    createdAt=stamp, updatedAt=stamp, version=1, priority=priority, startsAt=None, sourceLocalDate=date, sourceLocalTime=hour)
+            events[:] = [
+                proactive_event('berlin-trip', 'Berlin trip', 22, resolution='needs_review', priority='urgent'),
+                proactive_event('linked-event', 'Linked preparation', 22, '09:00', task_id=tasks[3]['id']),
+                proactive_event('workshop-a', 'Workshop A', 23, '10:00'),
+                proactive_event('workshop-b', 'Workshop B', 23, '10:00'),
+                proactive_event('prague-trip', 'Prague trip', 26, '09:00'),
+            ]
+            notes[:] = [
+                dict(id='idea-follow-up', text='Plan the winter workshop', status='In progress', type='Idea', nextStep='', createdAt='2026-12-01T10:00:00.000Z', updatedAt='2026-12-01T10:00:00.000Z'),
+                dict(id='ordinary-note', text='A note without a next step', status='Saved', type='Quick Note', createdAt='2026-12-19T10:00:00.000Z', updatedAt='2026-12-19T10:00:00.000Z'),
+            ]
+            def proactive_snap(name, full_page=False, selector=None):
+                p.evaluate("""(selector) => {
+                  if (!document.querySelector('#mock-data-ribbon-style')) {
+                    const style = document.createElement('style'); style.id = 'mock-data-ribbon-style';
+                    style.textContent = '.mock-data-ribbon{position:fixed;right:10px;bottom:10px;z-index:99999;background:#3e337c;color:#fff;border-radius:999px;padding:6px 10px;font:600 10px/1.2 Arial,sans-serif;letter-spacing:.04em;box-shadow:0 2px 8px #0003}.mock-data-crop-label{display:inline-block;margin:0 0 8px;background:#3e337c;color:#fff;border-radius:999px;padding:5px 9px;font:600 10px/1.2 Arial,sans-serif;letter-spacing:.04em}';
+                    document.head.append(style);
+                  }
+                  if (selector) {
+                    const root = document.querySelector(selector);
+                    if (root && !root.querySelector('.mock-data-crop-label')) {
+                      const label = document.createElement('span'); label.className = 'mock-data-crop-label';
+                      label.textContent = 'MOCK DATA · SYNTHETIC ACCOUNT'; root.prepend(label);
+                    }
+                  } else if (!document.querySelector('.mock-data-ribbon')) {
+                    const label = document.createElement('div'); label.className = 'mock-data-ribbon';
+                    label.textContent = 'MOCK DATA · SYNTHETIC ACCOUNT'; document.body.append(label);
+                  }
+                }""", selector)
+                if selector:
+                    if p.locator('.app-nav').count():
+                        p.locator('.app-nav').evaluate('(nav) => nav.remove()')
+                    p.locator(selector).first.screenshot(animations='disabled', path=f'proactive-{name}-{width}.png')
+                else:
+                    p.evaluate('window.scrollTo({top:0,behavior:"instant"})')
+                    p.screenshot(animations='disabled', full_page=full_page, path=f'proactive-{name}-{width}.png')
+                assert p.evaluate('document.documentElement.scrollWidth <= innerWidth'), (name, p.evaluate('document.documentElement.scrollWidth'))
+            p.goto(url + '/home')
+            if os.getenv('PROACTIVE_SMOKE'):
+                p.wait_for_timeout(1000)
+            p.locator('.ch-for-you').wait_for()
+            p.locator('.proactive-insight-card').filter(has_text='Berlin trip').wait_for()
+            p.locator('.ch-for-you').wait_for()
+            assert p.locator('.ch-for-you .proactive-insight-card').count() <= 3
+            proactive_snap('home-first-screen')
+            proactive_snap('home-for-you', selector='.ch-for-you')
+            if width == 390:
+                berlin = p.locator('.ch-for-you .proactive-insight-card').filter(has_text='Berlin trip')
+                berlin.get_by_role('button', name='Add preparation task').click()
+                p.locator('.ch-plan').wait_for()
+                p.locator('.ch-plan').get_by_text('Check train times', exact=False).wait_for()
+                proactive_snap('suggested-preparation-task', selector='.ch-plan')
+                p.get_by_role('button', name='New conversation').click()
+                p.locator('.ch-for-you').wait_for()
+                p.locator('.ch-for-you .proactive-insight-card').filter(has_text='Berlin trip').get_by_role('button', name='Discuss').click()
+                p.locator('.ch-answer').last.wait_for()
+                proactive_snap('ai-partner-discussion')
+            p.goto(url + '/workspace')
+            p.locator('.proactive-panel').wait_for()
+            p.locator('.proactive-insight-card').filter(has_text='Berlin trip').wait_for()
+            assert p.locator('.proactive-insight-card').filter(has_text='Past due report').count() == 1
+            assert p.locator('.proactive-insight-card').filter(has_text='Completed expense report').count() == 0
+            assert p.locator('.proactive-insight-card').filter(has_text='ordinary-note').count() == 0
+            proactive_snap('workspace-insights', selector='.proactive-panel')
+            if width == 390:
+                p.locator('.daily-check-in').scroll_into_view_if_needed()
+                soon = p.locator('.daily-check-in-group').filter(has_text='Next three days')
+                assert soon.get_by_text('Store payment', exact=False).count() == 1
+                assert soon.get_by_text('Berlin trip', exact=False).count() == 1
+                assert soon.get_by_text('Linked preparation', exact=False).count() == 1, 'linked task and Calendar event must appear once'
+                assert soon.get_by_text('Prague trip', exact=False).count() == 0
+                proactive_snap('daily-briefing-calendar-and-todo', selector='.daily-check-in')
+                p.locator('.proactive-insight-card').filter(has_text='Berlin trip').get_by_role('button', name='Snooze insight: Berlin trip').click()
+                later = p.locator('.proactive-snoozed')
+                later.locator('summary').click()
+                later.get_by_text('Berlin trip', exact=False).wait_for()
+                proactive_snap('snoozed-insight', selector='.proactive-panel')
+                p.locator('.proactive-insight-card').filter(has_text='Past due report').get_by_role('button', name='Dismiss insight: Past due report').click()
+                p.locator('.proactive-insight-card').filter(has_text='Past due report').wait_for(state='hidden')
+                assert p.locator('.proactive-insight-card').filter(has_text='Past due report').count() == 0
+                proactive_snap('dismissed-insight', selector='.proactive-panel')
+            tasks[:] = [dict(tasks[0], status='done', completedAt=stamp), dict(tasks[2])]
+            events[:] = [proactive_event('prague-trip', 'Prague trip', 26, '09:00')]
+            notes[:] = [dict(notes[1])]
+            p.goto(url + '/home')
+            p.locator('.ch-box').wait_for()
+            p.wait_for_timeout(600)
+            assert p.locator('.ch-for-you').count() == 0
+            proactive_snap('home-no-insights')
+            assert not errors, errors
+            ctx.close()
+            print(width, 'Proactive insights PASS (mock account)', flush=True)
+            continue
         if os.getenv('BRIEFING_SMOKE'):
             user['user_metadata']['aiask_workspace_access_v1'] = False
             calendar_failed = False

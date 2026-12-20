@@ -16,13 +16,15 @@ export type SignalScoreInput = {
 
 const base: Record<SignalKind, number> = {
   overdue: 120, calendarConflict: 118, calendar_review: 110, blocker_followup: 105, followup_due: 100,
-  dueToday: 98, task_deadline_near: 90, importantEvent: 88, calendar_prepare: 82,
+  dueToday: 98, task_deadline_near: 90, importantEvent: 88, calendar_conflict: 115, calendar_prepare: 82,
+  idea_opportunity: 45,
   task_needs_clarification: 75, source_updated: 70, source_linked: 65, dueSoon: 62,
   calendarFollowUp: 60, staleTodo: 48, ideaPlanNoProgress: 44, staleIdea: 36, missingNextStep: 34,
 };
 
 const label: Record<SignalKind, string> = {
   overdue: "Task is overdue", calendarConflict: "Calendar events share a start time", calendar_review: "Event follow-up is due",
+  calendar_conflict: "Calendar events share a start time", idea_opportunity: "In-progress idea may need a next step",
   blocker_followup: "Agreed blocker follow-up is due", followup_due: "User-selected follow-up time is due",
   dueToday: "Task is due today", task_deadline_near: "Task deadline is near", importantEvent: "Important event is upcoming",
   calendar_prepare: "Event preparation is due", task_needs_clarification: "New task needs a next step",

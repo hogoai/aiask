@@ -159,7 +159,7 @@ export default function Home() {
         </div>
         {now && !loading && <Overview owner={owner} now={now} notes={notes} busy={blocked || Boolean(text.trim() || source)} resume={id => {
           setSource(undefined); setText(""); void chat.resume(id);
-        }}/>}
+        }} discuss={prompt => { if (blocked || !owner) return; setSource(undefined); setText(""); setNotice(""); chat.send(prompt); }} />}
       </>}
     </main>
     <dialog ref={modal} aria-labelledby="ch-panel-title">

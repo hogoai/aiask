@@ -11,8 +11,9 @@ const loadTs = (module, path) => module._compile(ts.transpileModule(readFileSync
 require.extensions[".ts"] = loadTs;
 const { readWorkspaceRecords, toggleStoredTodo } = require("../src/lib/workspace/browser-records.ts");
 const {
-  activeQuestion, advanceDailyState, buildDailyCheckIn, decodeDailyState, emptyDailyState, recordedDailyAnswers, saveDailyAnswer,
+  activeQuestion, advanceDailyState, buildDailyCheckIn, buildWorkspaceBriefing, decodeDailyState, emptyDailyState, recordedDailyAnswers, saveDailyAnswer,
 } = require("../src/lib/workspace/daily-check-in.ts");
+const { composeUnifiedWorkspaceData } = require("../src/lib/workspace/unified-data.ts");
 if (previousTsLoader) require.extensions[".ts"] = previousTsLoader;
 else delete require.extensions[".ts"];
 
@@ -48,6 +49,36 @@ test("only identical future start times produce one possible calendar conflict w
   assert.deepEqual([conflicts[0].title, ...conflicts[0].relatedTitles].sort(), ["Call", "Clinic"]);
   assert.equal(briefing.candidates[0].kind, "calendarConflict");
   assert.equal(summarize({ events: [...events].reverse() }).followUps[0].key, conflicts[0].key);
+});
+
+test("authenticated Daily Briefing includes all records in the next three Berlin calendar days", () => {
+  const previousZone = process.env.TZ;
+  process.env.TZ = "Europe/Berlin";
+  try {
+    const now = new Date("2026-12-20T12:00:00.000Z");
+    const ownerId = "synthetic-berlin-user";
+    const tasks = [
+      { id: "store-payment", workspaceId: ownerId, title: "Store payment", description: "", status: "open", priority: "attention", dueDate: "2026-12-21", remindAt: null, remindedAt: null, reminderPending: false, completedAt: null, ideaId: null, sourceDocumentId: null, originConversationId: null, createdAt: "2026-12-19T10:00:00.000Z", updatedAt: "2026-12-19T10:00:00.000Z", version: 1 },
+      { id: "completed", workspaceId: ownerId, title: "Already done", description: "", status: "done", priority: "onTrack", dueDate: "2026-12-22", remindAt: null, remindedAt: null, reminderPending: false, completedAt: "2026-12-19T10:00:00.000Z", ideaId: null, sourceDocumentId: null, originConversationId: null, createdAt: "2026-12-18T10:00:00.000Z", updatedAt: "2026-12-19T10:00:00.000Z", version: 1 },
+    ];
+    const eventRecord = (id, title, day, extra = {}) => ({ id, workspaceId: ownerId, title, description: title, scheduledDate: `2026-12-${day}`, scheduledTime: null, timezoneName: "Europe/Berlin", scheduleResolutionStatus: "needs_review", startsAt: null, sourceLocalDate: `2026-12-${day}`, sourceLocalTime: null, taskId: null, ideaId: null, sourceDocumentId: null, createdAt: "2026-12-19T10:00:00.000Z", updatedAt: "2026-12-19T10:00:00.000Z", version: 1, ...extra });
+    const data = composeUnifiedWorkspaceData({
+      ownerId, cloudEnabled: true,
+      localRecords: readWorkspaceRecords({ getItem: () => null }),
+      tasks: { ownerId, records: tasks, loading: false },
+      calendarEvents: { ownerId, records: [eventRecord("berlin", "Berlin trip", "22"), eventRecord("prague", "Prague trip", "26")], loading: false },
+      ideas: { ownerId, records: [], loading: false },
+    });
+    const briefing = buildWorkspaceBriefing(data, now);
+    assert.equal(data.mode, "cloud");
+    assert.deepEqual(briefing.dueSoon.map(item => item.title), ["Store payment", "Berlin trip"]);
+    assert.deepEqual(briefing.dueSoon.map(item => item.source), ["todos", "calendar"]);
+    assert.ok(!briefing.dueSoon.some(item => item.title === "Prague trip" || item.title === "Already done"));
+    assert.equal(briefing.scheduled.length, 0);
+  } finally {
+    if (previousZone === undefined) delete process.env.TZ;
+    else process.env.TZ = previousZone;
+  }
 });
 
 test("prior-day follow-up excludes deadline mirrors, unresolved legacy all-day links, and today's events", () => {

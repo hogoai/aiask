@@ -152,6 +152,7 @@ export function calendarEventForPlanner(event: ClientCalendarEvent): PlannerEven
     cloudTaskId: event.taskId ?? undefined,
     cloudBacked: true,
     version: event.version,
+    updatedAt: event.updatedAt,
     timezoneName: event.timezoneName,
     scheduleResolutionStatus: event.scheduleResolutionStatus,
     createdAt: event.createdAt,

@@ -12,6 +12,7 @@ const { detectTriggers } = require("../src/lib/proactive/rules.ts");
 const { buildQuestionInput, generateRuleQuestion } = require("../src/lib/proactive/interfaces.ts");
 const { isWorkflowState } = require("../src/lib/proactive/validation.ts");
 const { scoreProactiveSignal, scoreWorkflowCase } = require("../src/lib/proactive/scoring.ts");
+const { selectInsightCards } = require("../src/lib/proactive/presentation.ts");
 if (previousLoader) require.extensions[".ts"] = previousLoader;
 else delete require.extensions[".ts"];
 
@@ -70,24 +71,20 @@ test("category preferences filter new triggers while source ownership stays expl
   assert.equal(found.triggers[0].type, "task_deadline_near");
 });
 
-test("priority ordering and configurable daily frequency ask the highest-ranked items without exceeding visible capacity", () => {
+test("priority ordering presents multiple independent insights without generating unnecessary questions", () => {
   const sameDay = task("due-today", "2026-12-11", "onTrack");
   const urgentSoon = task("urgent-soon", "2026-12-14", "urgent");
   let state = setWorkflowSettings(createWorkflowState(ownerId, "UTC"), { maxQuestionsPerDay: 2 });
   state = advanceWorkflows(state, [sameDay, urgentSoon], now);
-  let active = state.cases.find(item => item.workflowStatus === "waiting_for_answer");
-  assert.equal(active.sourceId, "urgent-soon");
-  assert.equal(state.cases.filter(item => item.workflowStatus === "waiting_for_answer").length, 1);
-  state = applyWorkflowCommand(state, { type: "answer", caseId: active.id, questionId: active.currentQuestion.id, text: "I have a next step." }, now);
-  state = advanceWorkflows(state, [sameDay, urgentSoon], new Date(now.getTime() + 60_000));
-  active = state.cases.find(item => item.workflowStatus === "waiting_for_answer");
-  assert.equal(active.sourceId, "due-today");
-  assert.equal(state.cases.reduce((count, item) => count + item.memory.questions.length, 0), 2);
+  const views = state.cases.map(item => ({ sourceId: item.sourceId, title: item.sourceSnapshot.title, status: "current", type: "task" }));
+  const cards = selectInsightCards(state, views, now);
+  assert.deepEqual(cards.map(item => item.title), ["Synthetic urgent-soon", "Synthetic due-today"]);
+  assert.ok(state.cases.every(item => item.workflowStatus === "pending" && item.memory.questions.length === 0));
   assert.ok(isWorkflowState(state, ownerId));
 });
 
 test("daily question limits count every question, including repeat questions stored on one workflow", () => {
-  const sources = [task("one", "2026-12-11"), task("two", "2026-12-11")];
+  const sources = [task("one", "2026-12-11"), task("two", "2026-12-11")].map(source => ({ ...source, trackingRequested: true }));
   let state = setWorkflowSettings(createWorkflowState(ownerId, "UTC"), { maxQuestionsPerDay: 2 });
   state = advanceWorkflows(state, sources, now);
   const active = state.cases.find(item => item.workflowStatus === "waiting_for_answer");

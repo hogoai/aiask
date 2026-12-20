@@ -19,19 +19,29 @@ export function useProactiveController(ownerId: string, workspaceData: UnifiedWo
   const lifetime = useRef(false);
   const pending = useRef(false);
   const refreshing = useRef(false);
+  const refreshRequested = useRef(false);
   const epoch = useRef(0);
 
   const refresh = useCallback(async () => {
-    if (!lifetime.current || pending.current || refreshing.current) return;
+    if (!lifetime.current) return;
+    if (pending.current || refreshing.current) { refreshRequested.current = true; return; }
     const requestEpoch = epoch.current;
     refreshing.current = true;
     try {
-      const loaded = await controller.load();
-      if (!lifetime.current || epoch.current !== requestEpoch) return;
-      if (loaded.status !== "ready") { setView(loaded); return; }
-      const result = await controller.refresh(loaded.token);
-      if (lifetime.current && epoch.current === requestEpoch) setView(result.status === "ready" || result.status === "version_conflict" ? controller.snapshot() : result);
-    } finally { if (epoch.current === requestEpoch) refreshing.current = false; }
+      do {
+        refreshRequested.current = false;
+        const loaded = await controller.load();
+        if (!lifetime.current || epoch.current !== requestEpoch) return;
+        if (loaded.status !== "ready") { setView(loaded); break; }
+        const result = await controller.refresh(loaded.token);
+        if (lifetime.current && epoch.current === requestEpoch) setView(result.status === "ready" || result.status === "version_conflict" ? controller.snapshot() : result);
+      } while (refreshRequested.current && lifetime.current && epoch.current === requestEpoch && !pending.current);
+    } finally {
+      if (epoch.current === requestEpoch) {
+        refreshing.current = false;
+        if (refreshRequested.current && !pending.current && lifetime.current) void refresh();
+      }
+    }
   }, [controller]);
 
   useEffect(() => {
@@ -39,6 +49,7 @@ export function useProactiveController(ownerId: string, workspaceData: UnifiedWo
     epoch.current++;
     pending.current = false;
     refreshing.current = false;
+    refreshRequested.current = false;
     controller.setAccount({ status: "ready", userId: ownerId });
     const onStorage = (event: StorageEvent) => {
       if (event.key === null || event.key === PLANNER_KEY) void refresh();
@@ -52,6 +63,7 @@ export function useProactiveController(ownerId: string, workspaceData: UnifiedWo
     void refresh();
     return () => {
       lifetime.current = false;
+      refreshRequested.current = false;
       controller.setWorkspaceData(null);
       controller.setAccount({ status: "unavailable" });
       window.removeEventListener("storage", onStorage);
