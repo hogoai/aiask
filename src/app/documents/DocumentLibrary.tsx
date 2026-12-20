@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ChangeEvent, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { createPortal } from "react-dom";
-import { ArrowLeft, ArrowRight, CalendarDays, Camera, Check, Download, FileText, ImagePlus, LoaderCircle, Search, Sparkles, Trash2, UploadCloud, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, CalendarDays, Camera, Check, Download, FileText, ImageIcon, ImagePlus, LoaderCircle, Search, Sparkles, Trash2, UploadCloud, X } from "lucide-react";
 import { createClient } from "../../lib/supabase/client";
 import { isSupabaseConfigured } from "../../lib/supabase/config";
 import { hasValidSignature } from "../../lib/documents/signature";
@@ -80,16 +80,22 @@ export default function DocumentLibrary({
   const router = useRouter();
   const fileInput = useRef<HTMLInputElement>(null);
   const cameraInput = useRef<HTMLInputElement>(null);
+  const galleryInput = useRef<HTMLInputElement>(null);
+  const captureRequestId = useRef<string | null>(null);
+  const selectedFileIdentity = useRef<string | null>(null);
+  const captureAutoTitle = useRef<string | null>(null);
+  const capturePreviewObjectUrl = useRef<string | null>(null);
   const supabaseConfigured = isSupabaseConfigured();
   const [accountReady, setAccountReady] = useState(!supabaseConfigured || (!ownerId && authState !== "loading"));
   const [userId, setUserId] = useState<string | null>(null);
   const [documents, setDocuments] = useState<DocumentRecord[]>([]);
   const [loading, setLoading] = useState(supabaseConfigured && (Boolean(ownerId) || authState === "loading"));
   const [captureOpen, setCaptureOpen] = useState(openCapture);
-  const [classification, setClassification] = useState<DocumentClassification | "">("");
+  const [classification, setClassification] = useState<DocumentClassification>("Document");
   const [title, setTitle] = useState("");
   const [noteText, setNoteText] = useState("");
   const [file, setFile] = useState<File | null>(null);
+  const [filePreviewUrl, setFilePreviewUrl] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [busyMessage, setBusyMessage] = useState("");
   const [error, setError] = useState("");
@@ -135,6 +141,7 @@ export default function DocumentLibrary({
   useEffect(() => () => {
     previewRequestId.current += 1;
     clearPreviewObjectUrl();
+    if (capturePreviewObjectUrl.current) URL.revokeObjectURL(capturePreviewObjectUrl.current);
   }, [clearPreviewObjectUrl]);
 
   const openPreview = useCallback(async (document: DocumentRecord) => {
@@ -245,9 +252,8 @@ export default function DocumentLibrary({
     setError("");
     setNotice("");
     const mimeType = file ? documentMimeType(file) : null;
-    if (!classification) { setError("Choose a classification before saving."); return; }
     if (!file && (classification !== "Note & Idea" || !noteText.trim())) {
-      setError("Add a photo, PDF, Excel or Word file. Text-only captures can be saved as Note & Idea.");
+      setError("Choose a photo or file. To save text only, choose Note & Idea and add a note.");
       return;
     }
     if (!userId || userId !== ownerId || !isSupabaseConfigured()) { setError("Sign in and connect Supabase to save private documents."); return; }
@@ -257,15 +263,24 @@ export default function DocumentLibrary({
     }
     setSaving(true);
     setBusyMessage(file ? "Saving to your private library…" : "Saving your note…");
+    const requestId = captureRequestId.current ?? crypto.randomUUID();
+    captureRequestId.current = requestId;
     try {
-      const data = await savePrivateCapture(userId, file, classification, title, noteText);
+      const data = await savePrivateCapture(userId, file, classification, title, noteText, requestId);
       setDocuments(previous => [data as DocumentRecord, ...previous]);
       setTitle("");
+      captureAutoTitle.current = null;
       setNoteText("");
       setFile(null);
-      setClassification("");
+      if (capturePreviewObjectUrl.current) URL.revokeObjectURL(capturePreviewObjectUrl.current);
+      capturePreviewObjectUrl.current = null;
+      setFilePreviewUrl(null);
+      setClassification("Document");
+      captureRequestId.current = null;
+      selectedFileIdentity.current = null;
       if (fileInput.current) fileInput.current.value = "";
       if (cameraInput.current) cameraInput.current.value = "";
+      if (galleryInput.current) galleryInput.current.value = "";
       setCaptureOpen(false);
       setNotice("Saved to your private Letters & Documents library.");
     } catch (saveError) {
@@ -279,14 +294,36 @@ export default function DocumentLibrary({
   function handleFileSelection(event: ChangeEvent<HTMLInputElement>) {
     const selected = event.target.files?.[0] ?? null;
     event.currentTarget.value = "";
+    if (!selected) return;
+    const mimeType = documentMimeType(selected);
+    if (!mimeType) { setError("Choose a PDF, image, Excel (.xls or .xlsx), or Word (.doc or .docx) file."); return; }
+    if (selected.size < 1 || selected.size > MAX_DOCUMENT_BYTES) { setError("Choose a file larger than 0 bytes and no larger than 10 MB."); return; }
+    const identity = `${selected.name}\u0000${selected.size}\u0000${selected.lastModified}\u0000${selected.type}`;
+    if (selectedFileIdentity.current !== identity) captureRequestId.current = null;
+    selectedFileIdentity.current = identity;
+    if (capturePreviewObjectUrl.current) URL.revokeObjectURL(capturePreviewObjectUrl.current);
+    capturePreviewObjectUrl.current = selected.type.startsWith("image/") ? URL.createObjectURL(selected) : null;
+    setFilePreviewUrl(capturePreviewObjectUrl.current);
     setFile(selected);
-    if (selected && !title.trim()) setTitle(selected.name.replace(/\.[^.]+$/, "").slice(0, 180));
-    const mimeType = selected ? documentMimeType(selected) : null;
-    setError(selected && !mimeType
-      ? "Choose a PDF, image, Excel (.xls or .xlsx), or Word (.doc or .docx) file."
-      : selected && (selected.size < 1 || selected.size > MAX_DOCUMENT_BYTES)
-        ? "Choose a file larger than 0 bytes and no larger than 10 MB."
-        : "");
+    const suggestedTitle = selected.name.replace(/\.[^.]+$/, "").slice(0, 180);
+    if (!title.trim() || title.trim() === captureAutoTitle.current) {
+      setTitle(suggestedTitle);
+      captureAutoTitle.current = suggestedTitle;
+    }
+    setError("");
+  }
+
+  function removeCaptureFile() {
+    setFile(null);
+    if (capturePreviewObjectUrl.current) URL.revokeObjectURL(capturePreviewObjectUrl.current);
+    capturePreviewObjectUrl.current = null;
+    setFilePreviewUrl(null);
+    selectedFileIdentity.current = null;
+    captureRequestId.current = null;
+    if (fileInput.current) fileInput.current.value = "";
+    if (cameraInput.current) cameraInput.current.value = "";
+    if (galleryInput.current) galleryInput.current.value = "";
+    setError("");
   }
 
   async function deleteDocument(document: DocumentRecord) {
@@ -451,8 +488,10 @@ export default function DocumentLibrary({
             </button>
             <div className="document-actions">
               {document.storage_path && needsWordConversion && <p className="document-extraction-hint" role="note">Legacy .doc files can’t be extracted here. Save as .docx or PDF to use text extraction and AI explanation.</p>}
+              {document.storage_path && <button type="button" onClick={() => void openPreview(document)}><ImageIcon size={13}/><span>View original</span></button>}
               {document.storage_path && canExtract && <button type="button" onClick={() => void extractText(document)} disabled={extractionStatus?.id === document.id || explainBusyId === document.id}><Search size={13}/><span>{extractionStatus?.id === document.id ? extractionStatus.message : extraction ? "Text extracted" : "Extract text"}</span></button>}
               {document.storage_path && canExtract && <button type="button" onClick={() => void explainDocument(document)} disabled={explainBusyId === document.id || extractionStatus?.id === document.id}>{explainBusyId === document.id ? <LoaderCircle className="documents-spinner" size={13}/> : <Sparkles size={13}/>}<span>Explain with AI</span></button>}
+              {document.storage_path && canExtract && <button type="button" onClick={() => discussWithTeam(document)}><Sparkles size={13}/><span>Discuss in AI Partner</span></button>}
               <button type="button" className="document-delete" onClick={() => void deleteDocument(document)}><Trash2 size={13}/><span>Delete</span></button>
             </div>
             {document.storage_path && canExtract && <small className="document-sharing">Explain with AI sends this file’s images, up to four PDF pages with text, or extracted Office text to DeepSeek, a third-party AI service. Only share content you may disclose.</small>}
@@ -461,7 +500,7 @@ export default function DocumentLibrary({
               {Object.keys(explanation.fields).length > 0 && <dl className="document-fields">{Object.entries(explanation.fields).map(([field, value]) => <div key={field}><dt>{field}</dt><dd>{value}</dd></div>)}</dl>}
               {explanation.questions.length > 0 && <div><strong>Questions to check</strong><ul>{explanation.questions.map((item, index) => <li key={`${index}-${item}`}>{item}</li>)}</ul></div>}
               {explanation.risks.length > 0 && <div><strong>Uncertainties</strong><ul>{explanation.risks.map((item, index) => <li key={`${index}-${item}`}>{item}</li>)}</ul></div>}
-              <div className="document-next-step"><strong>AI Partner</strong><p>Ask about this file. Each question shares the selected source with DeepSeek. For later PDF pages, specify a page number.</p><div><button type="button" onClick={() => discussWithTeam(document)}>Discuss in AI Partner</button></div></div>
+              <div className="document-next-step"><strong>AI Partner</strong><p>Ask about this file. Each question shares the selected source with DeepSeek. For later PDF pages, specify a page number.</p></div>
               {explanation.hasSuggestion && explanation.nextStep && !dismissedSuggestions.includes(suggestionKey(document.id, explanation.nextStep)) && <div className="document-next-step"><strong>Suggested next step</strong><p>{explanation.nextStep}</p><div><button type="button" onClick={() => sendToPlanner(document, explanation.nextStep, "todos")}>Create To-do</button><button type="button" onClick={() => sendToPlanner(document, explanation.nextStep, "calendar")}><CalendarDays size={13}/>Add to Calendar</button><button type="button" onClick={() => sendToPlanner(document, explanation.nextStep, "link")}>Link existing task</button><button type="button" onClick={() => dismissSuggestion(document, explanation.nextStep)}>Dismiss suggestion</button></div><small>Review and edit the details in the planner. Nothing is created until you submit the form. Dates and reminders are left for you to choose.</small></div>}
             </div>}
           </article>;
@@ -470,24 +509,39 @@ export default function DocumentLibrary({
 
     {clientMounted && captureOpen && userId === ownerId && createPortal(<div className="modal-backdrop documents-modal-backdrop" onClick={() => !saving && setCaptureOpen(false)}><section className="documents-capture-modal" role="dialog" aria-modal="true" aria-labelledby="documents-capture-title" onClick={event => event.stopPropagation()}>
       <button type="button" className="modal-close" onClick={() => !saving && setCaptureOpen(false)} aria-label="Close"><X size={18}/></button>
-      <span className="modal-symbol"><UploadCloud size={20}/></span><div className="section-kicker">QUICK CAPTURE</div><h2 id="documents-capture-title">Save it for when you need it.</h2><p className="modal-copy">Choose a photo, PDF, Excel, or Word file, then confirm how you want it classified.</p>
+      <span className="modal-symbol"><UploadCloud size={20}/></span><div className="section-kicker">QUICK CAPTURE · FILES</div><h2 id="documents-capture-title">Save it for when you need it.</h2><p className="modal-copy">Take a photo, choose an image, or upload a file. You can explain it with AI later.</p>
       <form id="document-capture-form" onSubmit={saveCapture}>
-        <label htmlFor="document-classification">Classification</label><select id="document-classification" required value={classification} onChange={event => setClassification(event.target.value as DocumentClassification | "")}><option value="" disabled>Choose one</option>{DOCUMENT_CLASSIFICATIONS.map(value => <option key={value} value={value}>{value}</option>)}</select>
-        <label htmlFor="document-file">File <span>PDF, image, Excel, or Word · Optional for Note &amp; Idea</span></label>
-        <div className="documents-file-choices">
-          <button type="button" className="documents-camera-trigger" onClick={() => cameraInput.current?.click()}><Camera size={16}/>Take photo</button>
-          <input ref={fileInput} id="document-file" type="file" accept="application/pdf,image/jpeg,image/png,image/webp,.doc,.docx,.xls,.xlsx" onChange={handleFileSelection} />
-          <input ref={cameraInput} className="documents-camera-input" type="file" accept="image/*" capture="environment" onChange={handleFileSelection} tabIndex={-1} aria-hidden="true" />
-        </div>
-        {file && <p className="document-file-selected"><Check size={14}/>{safeFileName(file.name)} · {readableSize(file.size)}</p>}
-        <label htmlFor="document-title">Title <span>Optional</span></label><input id="document-title" maxLength={180} value={title} onChange={event => setTitle(event.target.value)} placeholder="Give this capture a useful name" />
+        {!file ? <>
+          <div className="documents-file-choices" role="group" aria-label="Choose a capture source">
+            <button type="button" onClick={() => cameraInput.current?.click()} disabled={saving}><Camera size={17}/>Camera</button>
+            <button type="button" onClick={() => galleryInput.current?.click()} disabled={saving}><ImageIcon size={17}/>Gallery</button>
+            <button type="button" onClick={() => fileInput.current?.click()} disabled={saving}><UploadCloud size={17}/>Upload file</button>
+          </div>
+          <small className="documents-capture-hint">Camera prefers the rear camera on mobile. If camera capture is unavailable, choose an image file.</small>
+        </> : <div className="documents-file-preview">
+          {file.type.startsWith("image/") && filePreviewUrl
+            ? <PrivateDocumentImage src={filePreviewUrl} alt={`Preview of ${safeFileName(file.name)}`} />
+            : <span className="documents-file-preview-icon"><FileText size={23}/></span>}
+          <div className="documents-file-preview-meta"><strong>{safeFileName(file.name)}</strong><small>{readableSize(file.size)}</small></div>
+          {file.type.startsWith("image/") && <button type="button" onClick={() => cameraInput.current?.click()} disabled={saving}><Camera size={15}/>Retake</button>}
+          <button type="button" onClick={() => file.type.startsWith("image/") ? galleryInput.current?.click() : fileInput.current?.click()} disabled={saving}><UploadCloud size={15}/>{file.type.startsWith("image/") ? "Replace" : "Replace file"}</button>
+          <button type="button" className="documents-remove-file" onClick={removeCaptureFile} disabled={saving}><X size={15}/>Remove</button>
+        </div>}
+        <input ref={fileInput} className="documents-picker-input" id="document-file" type="file" accept="application/pdf,image/jpeg,image/png,image/webp,.doc,.docx,.xls,.xlsx" onChange={handleFileSelection} tabIndex={-1} aria-hidden="true" disabled={saving} />
+        <input ref={galleryInput} className="documents-picker-input" id="document-gallery" type="file" accept="image/*" onChange={handleFileSelection} tabIndex={-1} aria-hidden="true" disabled={saving} />
+        <input ref={cameraInput} className="documents-picker-input" id="document-camera" type="file" accept="image/*" capture="environment" onChange={handleFileSelection} tabIndex={-1} aria-hidden="true" disabled={saving} />
+        <details className="documents-capture-classification"><summary>Classification · optional</summary>
+          <label htmlFor="document-classification">Document classification</label><select id="document-classification" value={classification} onChange={event => setClassification(event.target.value as DocumentClassification)}>{DOCUMENT_CLASSIFICATIONS.map(value => <option key={value} value={value}>{value}</option>)}</select>
+          <small>Saved to Files by default. Choose Note &amp; Idea to save text only.</small>
+        </details>
+        <label htmlFor="document-title">Title <span>Optional</span></label><input id="document-title" maxLength={180} value={title} onChange={event => { setTitle(event.target.value); if (event.target.value.trim() !== captureAutoTitle.current) captureAutoTitle.current = null; }} placeholder="Give this capture a useful name" />
         <label htmlFor="document-note">Note or context <span>Optional</span></label><textarea id="document-note" maxLength={4000} value={noteText} onChange={event => setNoteText(event.target.value)} placeholder="Add a short note for later…" rows={3}/>
         <p className="documents-privacy-note">Files stay in private storage. Text extraction runs on this device; AI analysis shares selected content with DeepSeek only when requested.</p>
         {!accountReady && <p className="documents-auth-help" role="status">Checking your sign-in…</p>}
         {accountReady && (!userId || userId !== ownerId) && !error && isSupabaseConfigured() && <div className="documents-auth-help" role="status"><p>Sign in to save this capture. After signing in, choose the file again.</p><button type="button" onClick={() => router.push(`/login?next=${encodeURIComponent("/?view=documents&captureDocument=1")}`)}>Sign in to continue <ArrowRight size={13}/></button></div>}
         {error && <p className="storage-error" role="alert">{error}</p>}
       </form>
-      <div className="form-foot"><span>Maximum file size: 10 MB.</span><button className="button button-dark" type="submit" form="document-capture-form" disabled={saving || !userId || userId !== ownerId || !classification || Boolean(file && (!documentMimeType(file) || file.size < 1 || file.size > MAX_DOCUMENT_BYTES))}>{saving ? busyMessage || "Saving…" : "Save capture"}<ArrowRight size={14}/></button></div>
+      <div className="form-foot"><span>Maximum file size: 10 MB.</span><button className="button button-dark" type="submit" form="document-capture-form" disabled={saving || !userId || userId !== ownerId || (!file && (classification !== "Note & Idea" || !noteText.trim())) || Boolean(file && (!documentMimeType(file) || file.size < 1 || file.size > MAX_DOCUMENT_BYTES))}>{saving ? busyMessage || "Saving…" : "Save capture"}<ArrowRight size={14}/></button></div>
     </section></div>, document.body)}
 
     {currentPreview && <div className="modal-backdrop" onClick={closePreview}><section className="document-preview-modal" role="dialog" aria-modal="true" aria-label={`Preview ${currentPreview.document.title}`} onClick={event => event.stopPropagation()}>
