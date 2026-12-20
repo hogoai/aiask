@@ -30,9 +30,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
-    const events = await listPersonalCalendarEvents();
+    const events = await listPersonalCalendarEvents(request.headers.get("X-AIASK-Account") ?? undefined);
     return NextResponse.json({ events }, { headers: NO_STORE });
   } catch (error) {
     return serviceError(error, "list");

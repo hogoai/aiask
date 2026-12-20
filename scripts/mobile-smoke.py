@@ -1,6 +1,7 @@
 """Optional Playwright Chromium smoke test. Run against a local build on port 3173
 with NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:3161 and a dummy publishable key.
 LIVE_SMOKE=1 exercises the local production routes with mocked persistence and provider for 20 December 2026 in Berlin.
+BRIEFING_SMOKE=1 checks the Workspace Daily Briefing with fixed Berlin dates.
 Only simulated responses. Screenshots go in mock-screenshots in the working directory.
 """
 from zoneinfo import ZoneInfo
@@ -118,6 +119,10 @@ def mock(r):
         return r.fulfill(json={'saved': True})
     if '/api/' not in r.request.url:
         return r.continue_()
+    if os.getenv('BRIEFING_SMOKE') and path in ['workspace/calendar', 'workspace/tasks']:
+        assert r.request.headers['x-aiask-account'] == owner
+        if path == 'workspace/calendar' and calendar_failed:
+            return r.fulfill(status=503, json={'error': {'message': 'Calendar unavailable.'}})
     if path.startswith('workspace/tasks/') and r.request.method == 'PATCH':
         req = r.request.post_data_json
         item = next((t for t in tasks if t['id'] == path.split('/')[-1]))
@@ -222,6 +227,58 @@ with sync_playwright() as pw:
                 nav('Home').click()
             p.wait_for_url(url + '/home')
             p.locator('.ch-box').wait_for()
+        if os.getenv('BRIEFING_SMOKE'):
+            user['user_metadata']['aiask_workspace_access_v1'] = False
+            calendar_failed = False
+            p.clock.set_fixed_time(datetime.datetime(2026, 12, 20, 12, tzinfo=ZoneInfo('Europe/Berlin')))
+            tasks[:] = [dict(**record('Store payment'), status='open', dueDate='2026-12-21'),
+                        dict(**record('Finished'), status='done', dueDate='2026-12-22')]
+            def trip(day, title, hour=None):
+                date = '2026-12-' + str(day)
+                return dict(**record(title), scheduledDate=date, scheduledTime=hour, timezoneName='Europe/Berlin',
+                            taskId=None, sourceDocumentId=None, ideaId=None, startsAt=None, sourceLocalDate=date,
+                            sourceLocalTime=hour, scheduleResolutionStatus='needs_review')
+            events[:] = [trip(20, 'Team meeting', '14:00'), trip(22, 'Berlin trip'), trip(26, 'Prague trip', '09:00')]
+            p.goto(url + '/workspace')
+            panel = p.locator('.daily-check-in')
+            soon = panel.locator('.daily-check-in-group').filter(has_text='Next three days')
+            def check(names, screenshot):
+                from playwright.sync_api import expect
+                expect(soon.locator('strong')).to_have_text(names)
+                expect(panel.get_by_text('Team meeting', exact=True).first).to_be_visible()
+                assert 'Cloud workspace' in panel.inner_text() and 'in this browser' not in panel.inner_text()
+                assert p.evaluate('document.documentElement.scrollWidth <= innerWidth')
+                panel.evaluate("node => node.scrollIntoView({block:'center',behavior:'instant'})")
+                panel.screenshot(animations='disabled', path=f'briefing-{screenshot}-{width}.png')
+            check(['Store payment', 'Berlin trip'], 'initial')
+            assert 'To-do' in soon.inner_text() and 'Calendar' in soon.inner_text()
+            def refresh():
+                with p.expect_response('**/api/workspace/calendar'):
+                    p.evaluate("window.dispatchEvent(new Event('focus'))")
+            events.append(trip(23, 'Museum visit', '15:00'))
+            refresh()
+            check(['Store payment', 'Berlin trip', 'Museum visit'], 'created')
+            events[-1].update(title='Updated visit',scheduledDate='2026-12-21',sourceLocalDate='2026-12-21')
+            refresh()
+            check(['Store payment','Updated visit','Berlin trip'], 'edited')
+            events.pop()
+            refresh()
+            check(['Store payment','Berlin trip'], 'deleted')
+            calendar_failed = True
+            refresh()
+            panel.get_by_text('Could not load Calendar.', exact=False).wait_for()
+            assert 'Store payment' in soon.inner_text() and 'Berlin trip' not in soon.inner_text()
+            panel.evaluate("node => node.scrollIntoView({block:'center',behavior:'instant'})")
+            panel.screenshot(path=f'briefing-failure-{width}.png')
+            calendar_failed = False
+            events.clear()
+            refresh()
+            panel.get_by_text('Could not load Calendar.',exact=False).wait_for(state='hidden')
+            panel.locator('.daily-check-in-group').filter(has_text='Calendar events today').get_by_text('None in the available records.').wait_for()
+            assert not calls and not errors, errors
+            ctx.close()
+            print(width, 'Daily Briefing PASS', flush=True)
+            continue
         user['user_metadata'].clear()
         p.goto(url + '/home')
         button('Allow access').wait_for()

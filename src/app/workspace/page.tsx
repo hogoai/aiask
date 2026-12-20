@@ -86,6 +86,26 @@ function WorkspaceContent({ historyTab }: { historyTab: boolean }) {
   const ownerId = account.status === "ready" ? account.userId : null;
   const cloudTaskMode = isSupabaseConfigured();
   const cloudCalendar = useCloudCalendarEvents(ownerId, cloudTaskMode && account.status === "ready" && Boolean(ownerId));
+  const reloadTasks = cloudTasks.reload;
+  const reloadCalendar = cloudCalendar.reload;
+  useEffect(() => {
+    if (!cloudTaskMode || !ownerId) return;
+    // Tasks live in the persistent shell. Calendar already fetches on mount.
+    void reloadTasks();
+    const refresh = () => {
+      if (document.hidden) return;
+      void reloadTasks();
+      void reloadCalendar();
+    };
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    const timer = window.setInterval(refresh, 60_000);
+    return () => {
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+      window.clearInterval(timer);
+    };
+  }, [cloudTaskMode, ownerId, reloadTasks, reloadCalendar]);
   const [coachRequest, setCoachRequest] = useState<WorkflowCoachRequest | undefined>();
   const workflowRequest = account.status === "ready" && coachRequest?.ownerId === ownerId ? coachRequest : undefined;
   const [conversationLinkState, setConversationLink] = useState<WorkflowConversationLink | null>(null);
@@ -491,7 +511,7 @@ function WorkspaceContent({ historyTab }: { historyTab: boolean }) {
           : <button type="button" onClick={() => setNotesRetryKey(value => value + 1)}>Retry Notes &amp; Ideas</button>}</p>}
         {!ready ? <div className="workspace-loading"><span className="workspace-loading-dot" /> Gathering your thoughts and plans…</div> : notesLoadError && tab === "Ideas" ? null : <>
           {tab === "Overview" && <>
-       {activeRecords && <DailyBriefing records={activeRecords} />}
+       {activeRecords && <DailyBriefing data={unifiedData} />}
       <section className="workspace-panel document-summary-card" aria-labelledby="workspace-documents-title">
         <div className="workspace-panel-heading"><div><span className="panel-kicker">PRIVATE LIBRARY</span><h2 id="workspace-documents-title">Letters &amp; Documents{visibleDocumentSummary.status === "ready" && <small className="document-summary-count">{visibleDocumentSummary.documents.length}</small>}</h2></div><Link className="panel-link" href="/?view=documents">Open document library <ArrowRight size={13} /></Link></div>
         {visibleDocumentSummary.status === "loading" ? <p className="workspace-panel-empty" role="status">Loading your saved documents…</p>

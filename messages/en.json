@@ -264,7 +264,7 @@
     "storageError": "This browser couldn’t save or read check-in preferences. Changes aren’t confirmed.",
     "groups": {
       "dueToday": "To-dos due today",
-      "important": "Important events today",
+      "important": "Calendar events today",
       "dueSoon": "Next three days",
       "overdueTasks": "Overdue tasks",
       "followUps": "Smart follow-up"

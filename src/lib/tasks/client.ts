@@ -80,8 +80,9 @@ async function requestJson(path: string, init?: RequestInit): Promise<unknown> {
   return payload;
 }
 
-export async function listClientTasks(signal?: AbortSignal): Promise<ClientTask[]> {
-  const payload = await requestJson("/api/workspace/tasks", { method: "GET", signal });
+export async function listClientTasks(signal?: AbortSignal, expectedUserId?: string): Promise<ClientTask[]> {
+  const payload = await requestJson("/api/workspace/tasks", { method: "GET", signal,
+    headers: expectedUserId ? { "X-AIASK-Account": expectedUserId } : undefined });
   if (!isRecord(payload) || !Array.isArray(payload.tasks)) throw new TaskClientError("The task service returned an invalid response.", 502);
   return payload.tasks.map(parseTask);
 }
@@ -136,11 +137,11 @@ export function useCloudTasks(ownerId: string | null, enabled: boolean, localSou
 
   const reload = useCallback(async () => {
     const requestedOwner = scopeRef.current;
-    if (!requestedOwner) return;
+    if (!requestedOwner || (pendingMutation.current && pendingMutationOwner.current === requestedOwner)) return;
     const requestId = ++generation.current;
     setState(current => current.ownerId === requestedOwner ? { ...current, loading: true, error: "" } : emptyState(requestedOwner, true));
     try {
-      const tasks = await listClientTasks();
+      const tasks = await listClientTasks(undefined, requestedOwner);
       if (requestId === generation.current && scopeRef.current === requestedOwner) setState({ ownerId: requestedOwner, tasks, loading: false, mutating: false, error: "" });
     } catch (error) {
       if (requestId === generation.current && scopeRef.current === requestedOwner) setState(current => ({ ...emptyState(requestedOwner), tasks: current.ownerId === requestedOwner ? current.tasks : [], error: error instanceof Error ? error.message : "Cloud tasks could not be loaded." }));
@@ -153,7 +154,7 @@ export function useCloudTasks(ownerId: string | null, enabled: boolean, localSou
     if (!requestedOwner) { setState(emptyState(null)); return; }
     const controller = new AbortController();
     setState(emptyState(requestedOwner, true));
-    void listClientTasks(controller.signal).then(tasks => {
+    void listClientTasks(controller.signal, requestedOwner).then(tasks => {
       if (requestId === generation.current && scopeRef.current === requestedOwner) setState({ ownerId: requestedOwner, tasks, loading: false, mutating: false, error: "" });
     }).catch(error => {
       if (controller.signal.aborted) return;

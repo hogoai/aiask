@@ -108,7 +108,7 @@ export const capabilities: Record<string, Definition> = {
     description: "Workspace → Proactive Insights → Connect a task. Proactive questions, daily question limits and Reminder categories are configurable. These are separate from timed reminders." },
   "Daily Briefing": { benefit: ["See today’s priorities at a glance.", "快速了解今天的重点。", "Die heutigen Prioritäten überblicken."],
     match: /daily briefing|daily summary|每日简报|每日摘要/i, aiSuggestions: false, confirmation: false, inApp: false,
-    description: "Workspace shows a daily overview subject to local data permission. No scheduled email delivery." },
+    description: "Workspace lists today and the next three local days from account Calendar and open To-dos. Demo uses browser records only. No scheduled email delivery." },
   "Check-in": { benefit: ["Review progress and choose a next step.", "复盘进展，决定下一步。", "Fortschritte prüfen und nächste Schritte wählen."],
     match: /check[ -]?in|进度|签到/i, source: "notes", aiSuggestions: true, confirmation: true, inApp: false,
     description: "Review idea progress and a possible next step. The user saves changes." },

@@ -27,6 +27,7 @@ test("Calendar APIs require server Workspace authorization and return no-store r
   has(collection + item + preview + importer, "Cache-Control");
   has(collection + item + preview + importer, 'runtime = "nodejs"');
   assert.doesNotMatch(collection + item + preview + importer + service, /service_role|serviceRole|access_token/i);
+  has(collection, 'listPersonalCalendarEvents(request.headers.get("X-AIASK-Account") ?? undefined)');
   has(collection, "CALENDAR_EVENT_WRITE_FIELDS.includes");
   has(collection, "const { id, ...eventInput } = payload.event");
   has(item, "expectedVersion");

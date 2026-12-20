@@ -4,6 +4,7 @@ const { test } = require("node:test");
 const ts = require("typescript");
 
 const previousTsLoader = require.extensions[".ts"];
+
 require.extensions[".ts"] = (module, path) => module._compile(ts.transpileModule(readFileSync(path, "utf8"), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
 }).outputText, path);
@@ -11,6 +12,7 @@ const {
   buildUnifiedWorkspaceAIContext,
   composeUnifiedWorkspaceData,
 } = require("../src/lib/workspace/unified-data.ts");
+const { buildWorkspaceBriefing } = require("../src/lib/workspace/daily-check-in.ts");
 if (previousTsLoader) require.extensions[".ts"] = previousTsLoader;
 else delete require.extensions[".ts"];
 
@@ -88,4 +90,83 @@ test("Workspace AI context is bounded and contains selected business summaries, 
   assert.ok(context.relevantCalendarItems.some(item => item.includes("event event-a")));
   assert.deepEqual(Object.keys(context).sort(), ["relevantCalendarItems", "relevantDecisions", "relevantNotes", "relevantTasks"]);
   assert.ok(context.relevantTasks.every(item => item.length < 500));
+});
+
+function briefingFixture(events, tasks, now = new Date(2026, 11, 20, 12), changes = {}) {
+  const collection = records => ({ ownerId: "account-a", records, loading: false });
+  return buildWorkspaceBriefing(compose({
+    calendarEvents: collection(events), tasks: collection(tasks), ...changes,
+  }), now);
+}
+
+test("Daily Briefing lists real cloud events and open deadlines across the next three civil days", () => {
+  const berlin = cloudEvent("Berlin trip", null, "2026-12-22");
+  const events = [
+    cloudEvent("Prague trip", null, "2026-12-26"),
+    cloudEvent("Today", null, "2026-12-20"),
+    berlin,
+  ];
+  const tasks = [
+    cloudTask("Store payment", { dueDate: "2026-12-21", priority: "onTrack" }),
+    cloudTask("Done", { dueDate: "2026-12-22", status: "done" }),
+  ];
+  const read = () => briefingFixture(events, tasks);
+  assert.deepEqual(read().dueSoon.map(item => [item.title, item.source]), [
+    ["cloud Store payment", "todos"], ["event Berlin trip", "calendar"],
+  ]);
+  assert.deepEqual(read().scheduled.map(item => item.title), ["event Today"]);
+  assert.equal(read().dueToday.length, 0);
+  assert.equal(read().candidates.some(item => item.title === berlin.title), false);
+  events.push({ ...cloudEvent("New", null, "2026-12-23"), priority: "urgent" });
+  assert.equal(read().dueSoon.at(-1).title, "event New");
+  events[3] = { ...cloudEvent("New", null, "2026-12-21"), title: "Edited", scheduledTime: "14:00" };
+  assert.deepEqual(read().dueSoon.map(i => i.title), ["cloud Store payment", "Edited", "event Berlin trip"]);
+  events.pop();
+  assert.equal(read().dueSoon.length, 2);
+  tasks[0].status = "done";
+  assert.deepEqual(read().dueSoon.map(i => i.title), ["event Berlin trip"]);
+});
+
+test("Daily Briefing ignores task mirrors and collapses same-day linked deadlines without losing other dates", () => {
+  const event = cloudEvent("All day", "linked", "2026-12-22");
+  const tasks = [cloudTask("linked", { dueDate: "2026-12-22" })];
+  const events = [event, event, ...["17:00", "09:00", "11:00"].map(time =>
+    ({ ...cloudEvent(time, null, "2026-12-22"), scheduledTime: time }))];
+  assert.deepEqual(briefingFixture(events, tasks).dueSoon.map(i => i.time), [undefined, "09:00", "11:00", "17:00"]);
+  tasks[0].dueDate = "2026-12-23";
+  assert.equal(briefingFixture(events, tasks).dueSoon.length, 5);
+});
+
+test("Daily Briefing uses local midnight, including DST and year boundaries", t => {
+  const old = process.env.TZ;
+  t.after(() => { if (old === undefined) delete process.env.TZ; else process.env.TZ = old; });
+  process.env.TZ = "Europe/Berlin";
+  const now = new Date("2026-12-19T23:30:00Z");
+  const events = [cloudEvent("Local", null, "2026-12-23")];
+  assert.equal(briefingFixture(events, [], now).dueSoon.length, 1);
+  for (const [start, last, outside] of [
+    ["2026-12-30", "2027-01-02", "2027-01-03"],
+    ["2026-03-27", "2026-03-30", "2026-03-31"],
+    ["2026-10-23", "2026-10-26", "2026-10-27"],
+  ]) {
+    const rows = [cloudEvent("in", null, last), cloudEvent("out", null, outside)];
+    assert.deepEqual(briefingFixture(rows, [], new Date(start + "T23:45:00")).dueSoon.map(i => i.date), [last]);
+  }
+  process.env.TZ = "America/New_York";
+  assert.equal(briefingFixture(events, [], now).dueSoon.length, 0);
+  assert.equal(briefingFixture(events, [], now).today, "2026-12-19");
+});
+
+test("Daily Briefing rejects failed and mismatched collections even with retained rows", () => {
+  const tasks = [cloudTask("Payment", { dueDate: "2026-12-21" })];
+  const events = [cloudEvent("Travel", null, "2026-12-22")];
+  for (const options of [{ error: "offline" }, { loading: true }, { ownerId: "account-b" }]) {
+    const collection = { ownerId: "account-a", loading: false, ...options };
+    const failed = briefingFixture(events, tasks, undefined, { calendarEvents: { ...collection, records: events } });
+    assert.deepEqual(failed.dueSoon.map(item => item.source), ["todos"]);
+    const partial = briefingFixture(events, tasks, undefined, { tasks: { ...collection, records: tasks } });
+    assert.deepEqual(partial.dueSoon.map(item => item.source), ["calendar"]);
+  }
+  assert.deepEqual(briefingFixture(events, tasks, undefined, { ownerId: "account-b" }).dueSoon, []);
+  assert.deepEqual(briefingFixture([], []).dueSoon, []);
 });

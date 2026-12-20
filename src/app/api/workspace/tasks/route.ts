@@ -14,9 +14,9 @@ export const runtime = "nodejs";
 const CREATE_KEYS = ["requestId", "task"] as const;
 const NO_STORE = { "Cache-Control": "no-store" };
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
-    const tasks = await taskServerService.list();
+    const tasks = await taskServerService.list(request.headers.get("X-AIASK-Account") ?? undefined);
     return NextResponse.json({ tasks }, { headers: NO_STORE });
   } catch (error) {
     return taskApiError(error, "list");

@@ -4,27 +4,37 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { CalendarDays } from "lucide-react";
 import { useLocale, useTranslations } from "next-intl";
-import type { WorkspaceRecords } from "../../lib/workspace/browser-records";
-import { buildDailyCheckIn, recordedDailyAnswers, type BriefingItem } from "../../lib/workspace/daily-check-in";
-import { useWorkspaceAccount } from "./useWorkspaceAccount";
+import type { UnifiedWorkspaceData } from "../../lib/workspace/unified-data";
+import { buildWorkspaceBriefing, recordedDailyAnswers, type BriefingItem } from "../../lib/workspace/daily-check-in";
 import { useDailyCheckInStore } from "./useDailyCheckInStore";
 import "./daily-check-in.css";
 
-export default function DailyBriefing({ records }: { records: WorkspaceRecords }) {
-  const scope = useWorkspaceAccount();
+export default function DailyBriefing({ data }: { data: UnifiedWorkspaceData }) {
   const t = useTranslations("dailyCheckIn");
-  if (scope.status === "ready") return <ScopedBriefing key={scope.userId ?? "demo"} userId={scope.userId} records={records} />;
-  return <section className="workspace-panel daily-check-in" aria-labelledby="daily-briefing-title"><h2 id="daily-briefing-title">{t("title")}</h2><p role="status">{t(scope.status === "loading" ? "loading" : "scopeUnavailable")}</p></section>;
+  if (data.mode === "signed_out") return <p role="alert">{t("scopeUnavailable")}</p>;
+  return <ScopedBriefing key={data.ownerId ?? "demo"} data={data}/>;
 }
 
-function ScopedBriefing({ records, userId }: { records: WorkspaceRecords; userId: string | null }) {
+function ScopedBriefing({ data }: { data: UnifiedWorkspaceData }) {
+  const { ownerId: userId, collections, mode } = data;
+  const { tasks, calendarEvents, ideas } = collections;
+  const cloud = mode === "cloud";
   const t = useTranslations("dailyCheckIn");
   const locale = useLocale();
   const { state, storageError, mutate } = useDailyCheckInStore(userId);
   const [now, setNow] = useState(() => new Date());
-  const briefing = useMemo(() => buildDailyCheckIn(records, now), [records, now]);
+  const briefing = useMemo(() => buildWorkspaceBriefing(data, now), [data, now]);
   const answers = useMemo(() => recordedDailyAnswers(state), [state]);
-  const allowed = state?.localDataAllowed ?? (userId === null);
+  const allowed = cloud || (state?.localDataAllowed ?? (userId === null));
+  const calendar = { label: "Calendar", status: calendarEvents.status };
+  const todos = { label: "To-do", status: tasks.status };
+  const sources = [calendar, todos, { label: "Notes", status: ideas.status }];
+  const failed = sources.filter(item => item.status !== "ready" && item.status !== "loading");
+  const loading = sources.filter(item => item.status === "loading");
+  function empty(relevant: Readonly<typeof sources>) {
+    if (relevant.some(source => failed.includes(source))) return "Records may be missing.";
+    return relevant.some(source => loading.includes(source)) ? t("loading") : t("emptyGroup");
+  }
   const onlyOverdueFollowUps = briefing.followUps.length > 0 && briefing.followUps.every(item => item.kind === "overdue");
   useEffect(() => {
     const refresh = () => { if (!document.hidden) setNow(new Date()); };
@@ -44,16 +54,21 @@ function ScopedBriefing({ records, userId }: { records: WorkspaceRecords; userId
         {item.sourceDocumentId && <small><Link href={`/?view=documents&documentId=${encodeURIComponent(item.sourceDocumentId)}`}>Open source document</Link></small>}</li>;
     })}</ul>;
   }
-  const groups = [{ id: "dueToday", items: briefing.dueToday }, { id: "important", items: briefing.scheduled }, { id: "dueSoon", items: briefing.dueSoon }, { id: "followUps", items: briefing.followUps }] as const;
+  const groups = [
+    { id: "dueToday", items: briefing.dueToday, sources: [todos] },
+    { id: "important", items: briefing.scheduled, sources: [calendar] },
+    { id: "dueSoon", items: briefing.dueSoon, sources: [calendar, todos] },
+    { id: "followUps", items: briefing.followUps, sources },
+  ] as const;
   return <section className="workspace-panel daily-check-in" aria-labelledby="daily-briefing-title">
-    <div className="daily-check-in-heading"><div className="daily-check-in-icon"><CalendarDays size={19} aria-hidden="true" /></div><div><h2 id="daily-briefing-title">{t("title")}</h2><p><time dateTime={briefing.today}>{formatDate(briefing.today)}</time> · {t("localBadge")}</p></div></div>
+    <div className="daily-check-in-heading"><div className="daily-check-in-icon"><CalendarDays size={19} aria-hidden="true" /></div><div><h2 id="daily-briefing-title">{t("title")}</h2><p><time dateTime={briefing.today}>{formatDate(briefing.today)}</time> · {cloud ? "Cloud workspace" : t("localBadge")}</p></div></div>
     {!allowed ? <div className="daily-check-in-access"><p>{t(!state && !storageError ? "loading" : "localAccess")}</p>
       {state && <button className="daily-action primary" type="button" onClick={() => void mutate(current => current.localDataAllowed ? current : { ...current, localDataAllowed: true })}>{t("allowLocal")}</button>}</div>
       : <>
-        {(records.planner.incomplete || records.ideas.incomplete) && <p className="daily-check-in-note" role="status">{t("incomplete")}</p>}
+        {loading.length > 0 && <p className="daily-check-in-note" role="status">Loading {loading.map(item => item.label).join(" and ")}…</p>}
+        {failed.length > 0 && <p className="daily-check-in-note" role="alert">Could not load {failed.map(item => item.label).join(" and ")}. This briefing is incomplete.</p>}
         <div className="daily-check-in-groups">{groups.map(group => <div className="daily-check-in-group" key={group.id}><h3>{group.id === "followUps" && onlyOverdueFollowUps ? t("groups.overdueTasks") : t(`groups.${group.id}`)}</h3>
-          {group.items.length ? list(group.items.slice(0, 3)) : <p>{t("emptyGroup")}</p>}
-          {group.items.length > 3 && <details className="daily-check-in-more"><summary>{t("more", { count: group.items.length - 3 })}</summary>{list(group.items.slice(3))}</details>}
+          {group.items.length ? list(group.items) : <p>{empty(group.sources)}</p>}
         </div>)}</div>
         {answers.length > 0 && <LegacyCheckInReplies answers={answers} locale={locale} />}
       </>}

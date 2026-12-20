@@ -12,7 +12,8 @@ const api = read("src/lib/tasks/api-response.ts");
 const contracts = read("src/lib/tasks/contracts.ts");
 
 test("Task API exposes only the five authorized CRUD operations", () => {
-  assert.match(collection, /export async function GET\(\)/);
+  assert.match(collection, /export async function GET\(request: Request\)/);
+  assert.ok(collection.includes('taskServerService.list(request.headers.get("X-AIASK-Account") ?? undefined)'));
   assert.match(collection, /export async function POST\(request: Request\)/);
   assert.match(item, /export async function GET\(/);
   assert.match(item, /export async function PATCH\(/);

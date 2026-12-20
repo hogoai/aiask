@@ -78,8 +78,9 @@ async function requestJson(path: string, init?: RequestInit): Promise<unknown> {
   return payload;
 }
 
-export async function listClientCalendarEvents(signal?: AbortSignal): Promise<ClientCalendarEvent[]> {
-  const payload = await requestJson("/api/workspace/calendar", { method: "GET", signal });
+export async function listClientCalendarEvents(signal?: AbortSignal, expectedUserId?: string): Promise<ClientCalendarEvent[]> {
+  const payload = await requestJson("/api/workspace/calendar", { method: "GET", signal,
+    headers: expectedUserId ? { "X-AIASK-Account": expectedUserId } : undefined });
   if (!isRecord(payload) || !Array.isArray(payload.events)) {
     throw new CalendarClientError("The Calendar service returned an invalid response.", 502);
   }
@@ -170,13 +171,13 @@ export function useCloudCalendarEvents(ownerId: string | null, enabled: boolean)
 
   const reload = useCallback(async () => {
     const requestedOwner = scopeRef.current;
-    if (!requestedOwner) return;
+    if (!requestedOwner || (pendingMutation.current && pendingOwner.current === requestedOwner)) return;
     const requestId = ++generation.current;
     setState(current => current.ownerId === requestedOwner
       ? { ...current, loading: true, error: "" }
       : emptyState(requestedOwner, true));
     try {
-      const events = await listClientCalendarEvents();
+      const events = await listClientCalendarEvents(undefined, requestedOwner);
       if (requestId === generation.current && scopeRef.current === requestedOwner) {
         setState({ ownerId: requestedOwner, events, loading: false, mutating: false, error: "" });
       }
@@ -196,7 +197,7 @@ export function useCloudCalendarEvents(ownerId: string | null, enabled: boolean)
     }
     const controller = new AbortController();
     setState(emptyState(requestedOwner, true));
-    void listClientCalendarEvents(controller.signal).then(events => {
+    void listClientCalendarEvents(controller.signal, requestedOwner).then(events => {
       if (requestId === generation.current && scopeRef.current === requestedOwner) {
         setState({ ownerId: requestedOwner, events, loading: false, mutating: false, error: "" });
       }
