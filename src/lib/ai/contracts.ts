@@ -68,6 +68,8 @@ export type PartnerResponse = {
   opportunities: string[];
   nextStep: string;
   uncertainty: string[];
+  /** Vision-derived, bounded document line items. These are extracted values, not verified accounting facts. */
+  lineItems?: Array<{ description: string; quantity?: string; unitPrice?: string; amount?: string }>;
 };
 
 export type ModelUsage = {
@@ -659,6 +661,20 @@ export function validatePartnerResponse(value: unknown): PartnerResponse | null 
     || !isNonEmptyString(value.nextStep, 1000)
     || !validateStringArray(value.uncertainty, 3)) return null;
 
+  let lineItems: PartnerResponse["lineItems"];
+  if (value.lineItems !== undefined) {
+    if (!Array.isArray(value.lineItems) || value.lineItems.length > 30) return null;
+    const parsed: NonNullable<PartnerResponse["lineItems"]> = [];
+    for (const item of value.lineItems) {
+      if (!isRecord(item) || !isNonEmptyString(item.description, 240)
+        || ["quantity", "unitPrice", "amount"].some(key => item[key] !== undefined && !isNonEmptyString(item[key], 80))) return null;
+      parsed.push({ description: item.description.trim(),
+        ...(typeof item.quantity === "string" ? { quantity: item.quantity.trim() } : {}),
+        ...(typeof item.unitPrice === "string" ? { unitPrice: item.unitPrice.trim() } : {}),
+        ...(typeof item.amount === "string" ? { amount: item.amount.trim() } : {}) });
+    }
+    lineItems = parsed;
+  }
   return {
     perspective: value.perspective.trim(),
     questions: value.questions.map(item => item.trim()),
@@ -666,6 +682,7 @@ export function validatePartnerResponse(value: unknown): PartnerResponse | null 
     opportunities: value.opportunities.map(item => item.trim()),
     nextStep: value.nextStep.trim(),
     uncertainty: value.uncertainty.map(item => item.trim()),
+    ...(lineItems ? { lineItems } : {}),
   };
 }
 

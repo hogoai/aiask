@@ -8,9 +8,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 import base64, datetime, io, json, os, threading, time, uuid, zipfile
 from PIL import Image, ImageDraw, ImageFont
+from zoneinfo import ZoneInfo
 
-BASE = "http://127.0.0.1:3173"
-API = "http://127.0.0.1:3161"
+BASE = os.environ.get("AIASK_SMOKE_BASE", "http://127.0.0.1:3173")
+API = os.environ.get("AIASK_SMOKE_API", "http://127.0.0.1:3161")
 OWNER = "123e4567-e89b-42d3-a456-426614174003"
 USER = {"id": OWNER, "email": "synthetic@example.invalid", "role": "authenticated", "aud": "authenticated", "user_metadata": {}, "app_metadata": {}}
 RECORDS = []
@@ -97,7 +98,7 @@ class Mock(BaseHTTPRequestHandler):
 
     def log_message(self, *_): pass
 
-server = ThreadingHTTPServer(("127.0.0.1", 3161), Mock)
+server = ThreadingHTTPServer(("127.0.0.1", urlparse(API).port or 3161), Mock)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 
 def encode(value): return base64.urlsafe_b64encode(json.dumps(value).encode()).decode().rstrip("=")
@@ -112,6 +113,19 @@ def handle_route(route):
         route.fulfill(json={"explanation": {"perspective": "Synthetic document summary.", "fields": {"document type": "Synthetic payment receipt"}, "questions": [], "risks": [], "hasSuggestion": False, "nextStep": ""}})
     elif path == "/api/ai/run":
         body = request.post_data_json
+        if "excel" in body.get("userMessage", "").lower() or "表格" in body.get("userMessage", "") or "tabelle" in body.get("userMessage", "").lower():
+            route.fulfill(json={
+                "partnerRole": body["partnerRole"], "role": body["partnerRole"],
+                "response": {"summary": "I prepared a spreadsheet preview from the saved document analysis.", "content": "I prepared a spreadsheet preview from the saved document analysis."},
+                "answer": "I prepared a spreadsheet preview from the saved document analysis. Review the extracted values before downloading.",
+                "spreadsheetPreview": {"fileName": "AIASK-invoice-summary-20261220.xlsx", "requestMessageId": body["requestId"],
+                    "columns": ["Document", "Invoice number", "Invoice date", "Issuer", "Gross amount", "Currency"],
+                    "rows": [["Synthetic transit invoice", "S-2026-17", "2026-12-19", "Example GmbH", "23.80", "EUR"]],
+                    "warnings": ["MOCK DATA: verify extracted values against the original."]},
+                "usage": {"inputTokens": 0, "outputTokens": 0, "totalTokens": 0}, "model": "mock-structured-export",
+                "conversationId": "123e4567-e89b-42d3-a456-426614174044", "userMessageId": body["requestId"], "saved": True,
+            })
+            return
         route.fulfill(json={
             "partnerRole": body["partnerRole"], "role": body["partnerRole"],
             "response": {"summary": "Synthetic letter review.", "content": "Synthetic letter review."},
@@ -135,6 +149,8 @@ def handle_route(route):
             }})
         else: route.fulfill(json={"events": []})
     elif path == "/api/ai/conversations": route.fulfill(json={"conversations": []})
+    elif path.startswith("/api/ai/conversations/") and path.endswith("/spreadsheet"):
+        route.fulfill(body=b"PK\x03\x04synthetic-xlsx-download", content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
     elif path == "/auth/v1/user": route.fulfill(json=USER)
     elif path == "/rest/v1/documents":
         if request.method == "POST":
@@ -205,9 +221,19 @@ with sync_playwright() as pw:
             "/api/documents/explain", "/api/ai/run", "/api/ai/access", "/api/workspace/tasks", "/api/workspace/ideas", "/api/workspace/calendar", "/api/ai/conversations"
         ]) else route.continue_())
         page.goto(BASE + "/home")
+        if page.locator(".ch-box").count() == 0:
+            print("Browser route:", page.url, page.locator("body").inner_text()[:700], flush=True)
         page.locator(".ch-box").wait_for()
         mark_synthetic(page)
         page.screenshot(path=f"mock-screenshots/home-{width}.png", animations="disabled")
+        page.get_by_role("textbox", name="Message").fill("Please turn this invoice into Excel")
+        page.get_by_role("button", name="Send").click()
+        page.get_by_role("region", name="Invoice spreadsheet preview").wait_for()
+        mark_synthetic(page)
+        page.screenshot(path=f"mock-screenshots/spreadsheet-preview-{width}.png", animations="disabled")
+        with page.expect_download() as download_info:
+            page.get_by_role("button", name="Download Excel (.xlsx)").click()
+        assert download_info.value.suggested_filename == "AIASK-invoice-summary-20261220.xlsx"
         page.goto(BASE + "/?view=documents&captureDocument=1")
         modal = page.get_by_role("dialog", name="Save it for when you need it.")
         modal.wait_for()
@@ -221,7 +247,7 @@ with sync_playwright() as pw:
         # Camera selection and cancellation retain the current image.
         camera.set_input_files({"name": "synthetic-letter.png", "mimeType": "image/png", "buffer": PNG})
         modal.get_by_role("img", name="Preview of synthetic-letter.png").wait_for()
-        assert modal.locator("#document-title").input_value() == "Photo · 2026-12-20"
+        assert modal.locator("#document-title").input_value() == "Photo · " + datetime.datetime.now(ZoneInfo("Europe/Berlin")).date().isoformat()
         modal.locator("#document-camera").evaluate("input => input.dispatchEvent(new Event('change', {bubbles:true}))")
         assert modal.get_by_role("img", name="Preview of synthetic-letter.png").count() == 1
         # Gallery replaces the image; retake and remove controls are available.

@@ -4,6 +4,7 @@ import AIDataAccess from "../AIDataAccess";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import PlanCard from "./PlanCard";
+import SpreadsheetExportCard from "./SpreadsheetExportCard";
 import Link from "next/link";
 import { ArrowUp, CalendarDays, Camera, CheckSquare, ChevronRight, MessageCircle, Paperclip, SlidersHorizontal, Sparkles, StickyNote, X } from "lucide-react";
 import { useApplication, useHomeDraft } from "../ApplicationShell";
@@ -154,6 +155,7 @@ export default function Home() {
           : <article key={i} className="ch-answer"><Sparkles size={19}/><div><MarkdownContent content={m.content}/>
             {m.plan && <PlanCard plan={m.plan} update={plan => chat.updatePlan(m.plan!.id, plan)}
               save={() => void chat.savePlan(m.plan!, tasks)}/>}
+            {m.spreadsheetPreview && m.spreadsheetConversationId && <SpreadsheetExportCard preview={m.spreadsheetPreview} conversationId={m.spreadsheetConversationId}/>}
             {m.receipt && <small>{m.receipt}</small>}
             {m.detail && <details><summary>More details</summary><MarkdownContent content={m.detail}/></details>}</div></article>)}
         {chat.busy && <p role="status">Thinking…</p>}

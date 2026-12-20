@@ -6,6 +6,10 @@ import { productIntroduction } from "../../../../lib/ai/capabilities";
 import { discussNotePhoto } from "../../../../lib/workspace/note-vision";
 import { analyzeDocument } from "../../../../lib/documents/vision";
 import { DocumentError } from "../../../../lib/documents/visual-source";
+import { loadPersistentDocumentContext, PersistentDocumentContextError, trustedDocumentContextText } from "../../../../lib/documents/persistent-context";
+import { referencesPreviousDocument, requestsSpreadsheetExport, spreadsheetLanguage, type PersistedDocumentAnalysis } from "../../../../lib/documents/conversation-context";
+import { buildInvoiceExport, previewInvoiceExport } from "../../../../lib/documents/invoice-export";
+import type { SpreadsheetPreview } from "../../../../lib/documents/spreadsheet-contracts";
 
 export const maxDuration = 90;
 import { lookupKind, plannerSnapshot } from "../../../../lib/planner/lookup";
@@ -263,6 +267,8 @@ export async function POST(request: NextRequest) {
   const livePartnerId: PartnerRole | null = runRequest.kind === "structured" ? runRequest.input.partnerRole : null;
   // Legacy client flags cannot grant consent or override server routing.
   const question = runRequest.input.userMessage;
+  const spreadsheetRequest = requestsSpreadsheetExport(question);
+  const documentReferenceRequest = referencesPreviousDocument(question);
   const selectedIdeaId = runRequest.input.context?.ideaId && UUID_PATTERN.test(runRequest.input.context.ideaId)
     ? runRequest.input.context.ideaId
     : undefined;
@@ -508,6 +514,7 @@ export async function POST(request: NextRequest) {
         if (reply && reply.kind === (followUp || firstChat ? "follow_up" : "structured_response")) {
           return NextResponse.json({ partnerRole: requestRole, role: requestRole, conversationId, userMessageId: message.id,
             contextReceipt: reply.metadata?.workspaceContextReceipt,
+            ...(reply.metadata?.spreadsheetPreview ? { spreadsheetPreview: reply.metadata.spreadsheetPreview } : {}),
             ...(reply.metadata?.proposal ? { proposal: reply.metadata.proposal } : {}),
             response: { summary: reply.content.slice(0, 5000), content: reply.content }, saved: true,
             ...(followUp || firstChat ? { answer: reply.content } : { result: reply.metadata?.structuredResponse }),
@@ -578,7 +585,7 @@ export async function POST(request: NextRequest) {
 
   const startedAt = Date.now();
   try {
-    const overview = introduction ?? (automatic ? undefined : await classifyOverview(userMessageContent, request.signal));
+    const overview = introduction ?? ((automatic || spreadsheetRequest) ? undefined : await classifyOverview(userMessageContent, request.signal));
     const localReply = overview && { result: overview, answer: overview.perspective, model: "aiask-registry",
       plannerChange: undefined, notesActions: [], usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 } };
     // Keep the first user message as the history anchor. Natural replies use
@@ -587,6 +594,40 @@ export async function POST(request: NextRequest) {
       kind: "follow_up", input: runRequest.input, originalIdea: userMessageContent, perspectiveContext: "", history: [],
     } : null);
     if (exchange) {
+      let persistentDocuments: PersistedDocumentAnalysis[] = [];
+      const needsStoredDocument = Boolean(exchange.input.conversationId && ordinary && !selectedDocumentId && !selectedIdeaId &&
+        (spreadsheetRequest || documentReferenceRequest));
+      if (needsStoredDocument) {
+        if (access !== true) {
+          await setUserMessageStatus(supabase, userId, userMessageId, "failed");
+          return jsonError(403, "access_required", "Enable AI Data Access in Settings to use a previously analyzed private document.", undefined,
+            { conversationId, userMessageId, historySaved: true });
+        }
+        try {
+          const restored = await loadPersistentDocumentContext(supabase, userId, exchange.input.conversationId!, question);
+          persistentDocuments = restored.documents;
+          if (spreadsheetRequest && !restored.referenced) {
+            await setUserMessageStatus(supabase, userId, userMessageId, "failed");
+            return jsonError(409, "document_context_required", "Open and analyze the invoice or receipt in this conversation first, then ask for the spreadsheet.", undefined,
+              { conversationId, userMessageId, historySaved: true });
+          }
+          if (persistentDocuments.length) exchange.perspectiveContext = trustedDocumentContextText(persistentDocuments);
+        } catch (error) {
+          await setUserMessageStatus(supabase, userId, userMessageId, "failed");
+          if (error instanceof PersistentDocumentContextError) {
+            return jsonError(error.status, error.code, error.message, undefined, { conversationId, userMessageId, historySaved: true });
+          }
+          throw error;
+        }
+      }
+      const spreadsheetSnapshot = spreadsheetRequest ? buildInvoiceExport(persistentDocuments, now, spreadsheetLanguage(question)) : null;
+      if (spreadsheetRequest && !spreadsheetSnapshot) {
+        await setUserMessageStatus(supabase, userId, userMessageId, "failed");
+        return jsonError(422, "document_data_incomplete", "I could not build a reliable invoice table from the saved analysis. Reopen the original and analyze the missing details first.", undefined,
+          { conversationId, userMessageId, historySaved: true });
+      }
+      const spreadsheetPreview: SpreadsheetPreview | undefined = spreadsheetSnapshot
+        ? previewInvoiceExport(spreadsheetSnapshot, userMessageId) : undefined;
       const { data: storedMessages, error: historyError } = localReply || firstChat || automatic || (lookup && lookup !== "reminder") ? { data: [], error: null } : await supabase.from("ai_conversation_messages")
         .select("role,content,status,kind,metadata")
         .eq("conversation_id", conversationId)
@@ -595,9 +636,15 @@ export async function POST(request: NextRequest) {
         .order("created_at", { ascending: false })
         .limit(6);
       if (historyError) throw historyError;
+      const referencedDocumentIds = new Set(persistentDocuments.map(document => document.id));
       const storedHistory: PartnerFollowUpMessage[] = (storedMessages ?? [])
-        .filter(message => !ordinary || (!message.metadata?.workspaceContextReceipt && !message.metadata?.sourceDocumentId &&
-          (access || message.role === "user" || message.metadata?.generalChat === true)))
+        .filter(message => {
+          if (!ordinary) return true;
+          if (message.metadata?.workspaceContextReceipt) return false;
+          const sourceId = typeof message.metadata?.sourceDocumentId === "string" ? message.metadata.sourceDocumentId : null;
+          if (sourceId && !referencedDocumentIds.has(sourceId)) return false;
+          return access === true || message.role === "user" || message.metadata?.generalChat === true;
+        })
         .filter(message => message.kind !== "idea" && (!(original || photoNote) || message.status === "completed"))
         .reverse()
         .map(message => ({ role: message.role as "user" | "assistant", content: message.content.slice(0, 1200) }));
@@ -625,10 +672,18 @@ export async function POST(request: NextRequest) {
         }
       }
       exchange.input.context = { ...exchange.input.context, currentDate: clock.date, serverZone: clock.timeZone, homePreview: actionSuggestions };
-      const completion = localReply ?? (photoNote
+      const completion = localReply ?? (spreadsheetSnapshot ? {
+        answer: /^[\s]*[\p{Script=Han}]/u.test(question)
+          ? "我已根据保存的文档分析生成表格预览。下载 .xlsx 文件前，请核对提取出的内容和提示。"
+          : /\b(?:ich|bitte|mach|erstelle|rechnung|tabelle)\b/i.test(question)
+            ? "Die Tabellenvorschau basiert auf der gespeicherten Dokumentanalyse. Bitte prüfe die extrahierten Werte und Hinweise vor dem Download der .xlsx-Datei."
+            : "I prepared a spreadsheet preview from the saved document analysis. Review the extracted values and warnings before downloading the .xlsx file.",
+        model: "aiask-structured-export", plannerChange: undefined, notesActions: undefined,
+        usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+      } : photoNote
         ? await discussNotePhoto(userId, photoNote, exchange.input.userMessage, storedHistory, clock.timeZone)
         : original
-        ? await analyzeDocument(supabase, userId, original, exchange.input.userMessage, exchange.input.context, storedHistory, true)
+        ? await analyzeDocument(supabase, userId, original, exchange.input.userMessage, exchange.input.context, storedHistory, false)
         : calendarAnswer ? {
         answer: calendarAnswer, model: automatic ? "aiask-workspace" : "calendar", plannerChange: undefined, notesActions: undefined,
         usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
@@ -641,7 +696,7 @@ export async function POST(request: NextRequest) {
         exchange.notesChat === true,
         firstChat || automatic,
       ));
-      const parsed = actionSuggestions && !direct ? homeReply(completion.answer, exchange.input.userMessage, clock.timeZone, storedHistory.filter(m => m.role === "user").map(m => m.content)) : undefined;
+      const parsed = actionSuggestions && !direct && !spreadsheetSnapshot ? homeReply(completion.answer, exchange.input.userMessage, clock.timeZone, storedHistory.filter(m => m.role === "user").map(m => m.content)) : undefined;
       if (parsed) completion.answer = parsed.text;
       const allowedNoteIds = noteIdsInContext(exchange.perspectiveContext);
       const notesActions: NotesChatAction[] | null = exchange.notesChat
@@ -655,6 +710,7 @@ export async function POST(request: NextRequest) {
         answer: completion.answer,
         ...(exchange.plannerChat && !calendarZone && completion.plannerChange ? { plannerChange: completion.plannerChange } : {}),
         ...(exchange.notesChat ? { suggestions: notesActions ?? [] } : {}),
+        ...(spreadsheetPreview ? { spreadsheetPreview } : {}),
         usage: completion.usage,
         model: completion.model,
         conversationId,
@@ -671,6 +727,11 @@ export async function POST(request: NextRequest) {
         completion.answer,
         {
           ...(original ? { sourceDocumentId: original } : {}),
+          ...("result" in completion && original ? { structuredResponse: completion.result } : {}),
+          ...(persistentDocuments.length ? { sourceDocumentId: persistentDocuments.at(-1)!.id,
+            sourceDocumentTitle: persistentDocuments.at(-1)!.title,
+            sourceDocumentIds: persistentDocuments.map(document => document.id) } : {}),
+          ...(spreadsheetSnapshot && spreadsheetPreview ? { spreadsheetExport: spreadsheetSnapshot, spreadsheetPreview } : {}),
           ...(parsed?.proposal ? { proposal: parsed.proposal, actionRequestId: userMessageId } : {}),
           ...(ordinary && !contextReceipt && !selectedIdeaId && !original && !bulk ? { generalChat: true } : {}),
           model: completion.model,
@@ -691,13 +752,15 @@ export async function POST(request: NextRequest) {
         ...completion.usage,
         durationMs: Date.now() - startedAt,
       })}`);
-      return NextResponse.json({ ...outputCandidate, saved, proposal: parsed?.proposal, ...(contextReceipt ? { contextReceipt } : {}) }, { headers: { "Cache-Control": "no-store" } });
+      return NextResponse.json({ ...outputCandidate, saved, proposal: parsed?.proposal,
+        ...(persistentDocuments.length ? { documentContext: { documents: persistentDocuments.map(document => ({ id: document.id, title: document.title })) } } : {}),
+        ...(contextReceipt ? { contextReceipt } : {}) }, { headers: { "Cache-Control": "no-store" } });
     }
 
     if (!livePartnerId) return jsonError(400, "invalid_partner", "This conversation is unavailable. Reopen AI Partner.");
     runRequest.input.context = { ...runRequest.input.context, currentDate: clock.date, serverZone: clock.timeZone, homePreview: actionSuggestions };
     const completion = localReply ?? (original
-      ? await analyzeDocument(supabase, userId, original, runRequest.input.userMessage, runRequest.input.context, [], true)
+      ? await analyzeDocument(supabase, userId, original, runRequest.input.userMessage, runRequest.input.context, [], false)
       : await runPartnerWithOpenAI(runRequest.input));
     const parsed = actionSuggestions ? homeReply(completion.result.perspective, runRequest.input.userMessage, clock.timeZone) : undefined;
     if (parsed) {

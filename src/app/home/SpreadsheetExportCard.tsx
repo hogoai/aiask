@@ -1,0 +1,49 @@
+"use client";
+
+import { useState } from "react";
+import { Download, FileSpreadsheet } from "lucide-react";
+import type { SpreadsheetPreview } from "../../lib/documents/spreadsheet-contracts";
+
+export default function SpreadsheetExportCard({ preview, conversationId }: { preview: SpreadsheetPreview; conversationId: string }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function download() {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const response = await fetch(`/api/ai/conversations/${encodeURIComponent(conversationId)}/spreadsheet?message=${encodeURIComponent(preview.requestMessageId)}`, {
+        cache: "no-store",
+      });
+      if (!response.ok) {
+        const payload = await response.json().catch(() => null);
+        throw new Error(typeof payload?.error?.message === "string" ? payload.error.message : "The spreadsheet could not be downloaded.");
+      }
+      const blob = await response.blob();
+      const signature = new Uint8Array(await blob.slice(0, 2).arrayBuffer());
+      if (signature[0] !== 0x50 || signature[1] !== 0x4b) throw new Error("The downloaded file was incomplete. Please retry.");
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = preview.fileName;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "The spreadsheet could not be downloaded.");
+    } finally { setBusy(false); }
+  }
+
+  return <section className="ch-export" aria-label="Invoice spreadsheet preview">
+    <header><FileSpreadsheet size={18}/><strong>Spreadsheet preview</strong><span>{preview.rows.length} {preview.rows.length === 1 ? "document" : "documents"}</span></header>
+    <p className="ch-export-note">AI-extracted values. Check the original document before relying on them.</p>
+    <div className="ch-export-table"><table><thead><tr>{preview.columns.map(column => <th key={column}>{column}</th>)}</tr></thead>
+      <tbody>{preview.rows.map((row, index) => <tr key={index}>{row.map((cell, cellIndex) => <td key={cellIndex}>{cell || "—"}</td>)}</tr>)}</tbody>
+    </table></div>
+    {!!preview.warnings.length && <ul aria-label="Review notes">{preview.warnings.slice(0, 4).map((warning, index) => <li key={index}>{warning}</li>)}</ul>}
+    {error && <p role="alert">{error}</p>}
+    <button type="button" onClick={() => void download()} disabled={busy}><Download size={16}/>{busy ? "Preparing…" : "Download Excel (.xlsx)"}</button>
+  </section>;
+}

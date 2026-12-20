@@ -105,3 +105,16 @@
 .ch .ch-plan button { padding: 0 7px; font-size: 13px; }
 .ch .ch-plan button:last-child { background: var(--brand); color: white; margin-left: auto; padding: 0 12px; }
 .ch .ch-plan button:disabled { opacity: .5; }
+.ch-export { margin-top: 12px; min-width: 0; overflow: hidden; border: 1px solid var(--edge); border-radius: 15px; background: #fff; padding: 12px; }
+.ch-export header { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; color: var(--brand-strong); }
+.ch-export header strong { color: var(--ink); font-size: 13px; }
+.ch-export header span { margin-left: auto; color: var(--muted); font-size: 11px; }
+.ch-export .ch-export-note { margin: 0 0 8px; color: var(--muted); font-size: 11px; }
+.ch-export-table { overflow-x: auto; max-width: 100%; }
+.ch-export table { border-collapse: collapse; min-width: 520px; width: 100%; font-size: 12px; }
+.ch-export :is(th,td) { text-align: left; vertical-align: top; border-bottom: 1px solid var(--edge); padding: 7px 8px; max-width: 220px; overflow-wrap: anywhere; }
+.ch-export th { color: var(--muted); font-weight: 600; }
+.ch-export ul { margin: 8px 0; padding-left: 18px; color: #825421; font-size: 12px; }
+.ch-export > p { margin: 8px 0; color: #983f24; }
+.ch-export > button { margin-top: 10px; padding: 0 12px; min-height: 38px; border: 1px solid var(--edge); background: var(--brand-faint); font-size: 12px; font-weight: 600; }
+.ch-export > button:disabled { opacity: .65; }

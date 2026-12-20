@@ -13,7 +13,8 @@ const extensions: Record<string, string> = {
   "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "application/pdf": "pdf",
 };
 const fieldGroups = {
-  receipt: ["merchant", "date", "product", "quantity", "unitPrice", "total", "currency", "payment", "referenceNumber"],
+  invoice: ["issuer", "invoiceNumber", "invoiceDate", "description", "quantity", "unitPrice", "netAmount", "vat", "grossAmount", "currency", "paymentStatus", "outstandingAmount", "deadline"],
+  receipt: ["merchant", "date", "product", "quantity", "unitPrice", "total", "currency", "payment", "referenceNumber", "outstandingAmount"],
   certificate: ["issuer", "recipient", "date", "applicablePeriod", "requiredAction", "deadline"],
   letter: ["issuer", "recipient", "date", "referenceNumber", "requiredAction", "deadline"],
   document: ["issuer", "recipient", "date", "amount", "currency", "referenceNumber", "deadline", "applicablePeriod", "requiredAction"],
@@ -21,6 +22,7 @@ const fieldGroups = {
 function applicableFields(type: string) {
   if (/medical|sick leave|incapacity|arbeitsunfähigkeit|attest|病假|医疗/i.test(type)) return fieldGroups.certificate;
   if (/passport|identity|id card|personalausweis|身份证|护照/i.test(type)) return ["issuer", "date", "applicablePeriod"];
+  if (/invoice|rechnung|发票|账单|收据|费用单/i.test(type)) return fieldGroups.invoice;
   if (/receipt|quittung|kassenbon|小票/i.test(type)) return [...fieldGroups.receipt, "amount"];
   if (/letter|brief|信函/i.test(type)) return [...fieldGroups.letter, "amount", "currency"];
   return [...new Set(Object.values(fieldGroups).flat())];
@@ -43,7 +45,7 @@ const evidenceRules = [
 ].join(" ");
 const instructions = [
   'Return a single JSON object. Start with kind ("photo" or "document") and a short summary. No transcription, Markdown or repeated details.',
-  "For a photo describe visible subjects only, then stop. For a document give fields.documentType and only relevant visible string fields from the closest group:",
+  "For a photo describe visible subjects only, then stop. For invoices, bills, receipts and expense records, give fields.documentType and only visible string values from the invoice or receipt fields below. Do not invent missing fields. Optionally include lineItems as an array of up to 30 objects with exactly description and any visible quantity, unitPrice, amount strings. Keep printed amount strings unchanged. For other documents, give fields.documentType and only relevant visible string fields from the closest group:",
   ...Object.entries(fieldGroups).map(([name, keys]) => name + ": " + keys.join(", ")),
   "For identity documents include only issuer, date and applicablePeriod; do not reproduce personal identifiers.",
   "Include a financial amount in a letter only when material. Never include financial fields for medical certificates.",
@@ -65,10 +67,19 @@ function parseAnalysis(raw: string, coverage: string) {
   });
   const fields: Record<string, string> = Object.fromEntries(keys.map(key =>
     [key.replace(/[A-Z]/g, c => " " + c.toLowerCase()), clean(value.fields?.[key], 180) || "unknown"]));
+  const lineItems = Array.isArray(value.lineItems) ? value.lineItems.slice(0, 30).flatMap((item: unknown) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return [];
+    const row = item as Record<string, unknown>;
+    const description = clean(row.description, 240);
+    if (!description) return [];
+    return [{ description, ...(clean(row.quantity, 80) ? { quantity: clean(row.quantity, 80) } : {}),
+      ...(clean(row.unitPrice, 80) ? { unitPrice: clean(row.unitPrice, 80) } : {}),
+      ...(clean(row.amount, 80) ? { amount: clean(row.amount, 80) } : {}) }];
+  }) : undefined;
   const risks: string[] = Array.isArray(value.uncertain)
     ? Array.from(new Set<string>(value.uncertain.map((item: unknown) => clean(item, 300)).filter(Boolean))).slice(0, 3) : [];
   const suggestion = clean(value.nextStep, 900);
-  return { perspective: clean(value.summary, 1500) + "\n\n" + coverage, fields, questions: [], opportunities: [],
+  return { perspective: clean(value.summary, 1500) + "\n\n" + coverage, fields, ...(lineItems?.length ? { lineItems } : {}), questions: [], opportunities: [],
     risks, uncertainty: risks, nextStep: suggestion || "Check the original before relying on these details.", hasSuggestion: !!suggestion };
 }
 
