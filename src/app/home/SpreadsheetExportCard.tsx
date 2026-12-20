@@ -36,10 +36,12 @@ export default function SpreadsheetExportCard({ preview, conversationId }: { pre
     } finally { setBusy(false); }
   }
 
-  return <section className="ch-export" aria-label="Invoice spreadsheet preview">
-    <header><FileSpreadsheet size={18}/><strong>Spreadsheet preview</strong><span>{preview.rows.length} {preview.rows.length === 1 ? "document" : "documents"}</span></header>
-    <p className="ch-export-note">AI-extracted values. Check the original document before relying on them.</p>
-    <div className="ch-export-table"><table><thead><tr>{preview.columns.map(column => <th key={column}>{column}</th>)}</tr></thead>
+  const isConversationTable = preview.kind === "table";
+  const rowCount = preview.totalRows ?? preview.rows.length;
+  return <section className="ch-export" aria-label={isConversationTable ? "Spreadsheet table preview" : "Invoice spreadsheet preview"}>
+    <header><FileSpreadsheet size={18}/><strong>Spreadsheet preview</strong><span>{isConversationTable ? `${rowCount} rows` : `${rowCount} ${rowCount === 1 ? "document" : "documents"}`}</span></header>
+    <p className="ch-export-note">{isConversationTable ? "Converted from the previous reply. Review the content before downloading." : "AI-extracted values. Check the original document before relying on them."}</p>
+    <div className={"ch-export-table" + (isConversationTable && preview.columns.length <= 4 ? " ch-export-table--compact" : "")}><table><thead><tr>{preview.columns.map(column => <th key={column}>{column}</th>)}</tr></thead>
       <tbody>{preview.rows.map((row, index) => <tr key={index}>{row.map((cell, cellIndex) => <td key={cellIndex}>{cell || "—"}</td>)}</tr>)}</tbody>
     </table></div>
     {!!preview.warnings.length && <ul aria-label="Review notes">{preview.warnings.slice(0, 4).map((warning, index) => <li key={index}>{warning}</li>)}</ul>}

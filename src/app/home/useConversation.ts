@@ -102,7 +102,7 @@ export function useConversation(owner: string | null) {
           turn.retryId = payload.userMessageId;
           turn.thread ??= { id: payload.conversationId, role: turn.role, original: "", perspective: "" };
         }
-        throw new Error(response.status === 401 ? "Sign in again to continue." : ["records_unavailable", "unsupported_range", "access_required", "account_changed", "document_context_required", "document_data_incomplete", "missing_reference", "context_unavailable"].includes(payload.error?.code) ? payload.error.message : "Could not get a reply. Please retry.");
+        throw new Error(response.status === 401 ? "Sign in again to continue." : ["records_unavailable", "unsupported_range", "access_required", "account_changed", "document_context_required", "document_data_incomplete", "spreadsheet_table_unavailable", "missing_reference", "context_unavailable"].includes(payload.error?.code) ? payload.error.message : "Could not get a reply. Please retry.");
       }
       const result = validateAIASKOutput(payload);
       if (!result?.conversationId || result.partnerRole !== turn.role || !(result.result || result.answer)) {

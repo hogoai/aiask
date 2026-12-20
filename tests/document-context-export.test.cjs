@@ -39,6 +39,7 @@ test("multilingual document references and spreadsheet requests select only rele
     assert.equal(context.referencesPreviousDocument(phrase), true, phrase);
     assert.equal(context.requestsSpreadsheetExport(phrase), true, phrase);
   }
+  assert.equal(context.requestsSpreadsheetExport("请用EXCEL表格方式罗列"), true);
   assert.equal(context.referencesPreviousDocument("Was kostet diese Rechnung?"), true);
   assert.deepEqual(context.selectRelevantDocumentAnalyses("Please turn this invoice into Excel", [invoice, other]).map(item => item.id), [invoice.id]);
   assert.deepEqual(context.selectRelevantDocumentAnalyses("Export all these receipts to Excel", [invoice, other]).map(item => item.id), [invoice.id, other.id]);
@@ -57,6 +58,43 @@ test("structured invoice export keeps extracted values, normalizes an unambiguou
   assert.equal(exportModule.parseDocumentAmount("1,234.56 USD"), 1234.56);
   const missingPages = exportModule.buildInvoiceExport([{ ...invoice, coverage: "Page 1/3 · Page 3/3" }]);
   assert.ok(missingPages.warnings.some(item => item.includes("Only 2 of 3")));
+});
+
+test("conversation tables and numbered explanations export as multilingual generic workbooks", () => {
+  const markdown = [
+    "| 序号 | 原因 | 简要说明 |", "| --- | --- | --- |",
+    "| 1 | 政治动荡与内乱 | 皇帝更替频繁，中央权威不稳 |",
+    "| 2 | 军队失控 | 军队拥立皇帝，忠诚度下降 |",
+  ].join("\n");
+  const table = exportModule.buildConversationTableExport(markdown, new Date("2026-12-20T00:00:00Z"), "zh");
+  assert.ok(table);
+  assert.equal(table.kind, "table");
+  assert.equal(table.sourceDocumentIds.length, 0);
+  assert.deepEqual(table.table.columns, ["序号", "原因", "简要说明"]);
+  assert.equal(contracts.isSpreadsheetExportSnapshot(table), true);
+  const preview = exportModule.previewInvoiceExport(table, "123e4567-e89b-42d3-a456-426614174099");
+  assert.equal(preview.kind, "table");
+  assert.equal(preview.totalRows, 2);
+  const workbook = require("xlsx").read(exportModule.generateInvoiceWorkbook(table), { type: "buffer" });
+  assert.deepEqual(workbook.SheetNames, ["Conversation data"]);
+  assert.equal(workbook.Sheets["Conversation data"].B2.v, "政治动荡与内乱");
+
+  const eightReasons = ["序号 | 原因 | 简要说明", "--- | --- | ---", ...[
+    ["政治动荡与内乱", "皇帝更替频繁，中央权威不稳"], ["军队失控", "军队拥立皇帝，忠诚度下降"],
+    ["经济衰退", "长期战争与赋税沉重"], ["财政危机", "军费与官僚开支庞大"],
+    ["蛮族入侵与迁徙", "边境防线持续承压"], ["帝国分裂", "东西分治后联系减弱"],
+    ["瘟疫与人口减少", "劳动力与人口下降"], ["社会与制度僵化", "治理效率降低"],
+  ].map(([cause, detail], index) => `| ${index + 1} | ${cause} | ${detail} |`)].join("\n");
+  const completeTable = exportModule.buildConversationTableExport(eightReasons, new Date("2026-12-20T00:00:00Z"), "zh");
+  assert.equal(completeTable.table.rows.length, 8);
+  assert.equal(exportModule.previewInvoiceExport(completeTable, "123e4567-e89b-42d3-a456-426614174099").totalRows, 8);
+  const completeWorkbook = require("xlsx").read(exportModule.generateInvoiceWorkbook(completeTable), { type: "buffer" });
+  assert.equal(completeWorkbook.Sheets["Conversation data"].A9.v, "8");
+
+  const list = exportModule.buildConversationTableExport("1. Political instability: Frequent changes of emperors\n2. Army control: Loyalty declined", new Date("2026-12-20T00:00:00Z"), "en");
+  assert.deepEqual(list.table.columns, ["No.", "Item", "Description"]);
+  assert.equal(list.table.rows.length, 2);
+  assert.equal(exportModule.buildConversationTableExport("No existing tabular data is present."), null);
 });
 
 test("Vision invoice analysis retains bounded structured fields and multilingual line items", async t => {
@@ -132,9 +170,14 @@ test("conversation route requires persistent AI consent and stores document expo
   assert.match(route, /if \(access !== true\)/);
   assert.match(route, /loadPersistentDocumentContext\(supabase, userId, exchange\.input\.conversationId/);
   assert.match(route, /spreadsheetExport: spreadsheetSnapshot/);
+  assert.match(route, /spreadsheetSourceMessage/);
+  assert.match(route, /buildConversationTableExport\(sourceContent/);
+  assert.match(route, /spreadsheetSnapshot\.kind === "table"/);
+  assert.match(route, /model: "aiask-structured-export"/);
   assert.match(route, /spreadsheetRequest\) \? undefined : await classifyOverview/);
   assert.match(route, /runRequest\.input\.context, \[\], false\)/);
   assert.match(download, /accessPreference\(auth\.user\) !== true/);
+  assert.match(download, /if \(snapshot\.sourceDocumentIds\.length\)/);
   assert.match(download, /\.eq\("user_id", auth\.user\.id\)/);
   assert.match(download, /snapshot\.sourceDocumentIds/);
   const client = readFileSync("src/lib/documents/persistent-context.ts", "utf8");

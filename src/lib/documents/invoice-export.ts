@@ -140,17 +140,85 @@ export function buildInvoiceExport(documents: readonly PersistedDocumentAnalysis
   }
 
   const date = now.toISOString().slice(0, 10).replace(/-/g, "");
-  return { version: 1, language, fileName: `AIASK-invoice-summary-${date}.xlsx`,
+  return { version: 1, kind: "invoice", language, fileName: `AIASK-invoice-summary-${date}.xlsx`,
     sourceDocumentIds: [...new Set(documents.map(document => document.id))], records, lineItems: lines,
     fields, warnings: [...new Set(warnings)].slice(0, 20) };
 }
 
 export function previewInvoiceExport(snapshot: SpreadsheetExportSnapshot, requestMessageId: string): SpreadsheetPreview {
+  if (snapshot.kind === "table" && snapshot.table) {
+    return { kind: "table", totalRows: snapshot.table.rows.length, fileName: snapshot.fileName, requestMessageId,
+      columns: snapshot.table.columns, rows: snapshot.table.rows.slice(0, 5), warnings: snapshot.warnings };
+  }
   const label = labels[snapshot.language];
   const columns = [label.document, label.number, label.date, label.issuer, label.gross, label.currency];
   const rows = snapshot.records.map(record => [record.document, record.invoiceNumber, record.invoiceDate,
     record.issuer, record.grossAmount === null ? "" : record.grossAmount.toFixed(2), record.currency]);
-  return { fileName: snapshot.fileName, requestMessageId, columns, rows, warnings: snapshot.warnings };
+  return { kind: "invoice", totalRows: rows.length, fileName: snapshot.fileName, requestMessageId, columns, rows, warnings: snapshot.warnings };
+}
+
+function markdownCells(line: string) {
+  const text = line.trim().replace(/^\|/, "").replace(/\|$/, "");
+  const cells: string[] = [];
+  let cell = "";
+  let escaped = false;
+  for (const character of text) {
+    if (escaped) { cell += character; escaped = false; }
+    else if (character === "\\") escaped = true;
+    else if (character === "|") { cells.push(cell.trim()); cell = ""; }
+    else cell += character;
+  }
+  cells.push(cell.trim());
+  return cells.map(value => value.replace(/<br\s*\/?\s*>/gi, " / ").replace(/\\([*_`])/g, "$1").replace(/\*\*(.*?)\*\*/g, "$1").slice(0, 500));
+}
+
+function markdownSeparator(line: string, columns: number) {
+  const cells = markdownCells(line);
+  return cells.length === columns && cells.every(cell => /^:?-{3,}:?$/.test(cell));
+}
+
+function numberedRows(content: string, language: "en" | "zh" | "de") {
+  const rows = content.split(/\r?\n/).flatMap(line => {
+    const match = /^\s*(\d{1,3})[.)、）]\s*(.+?)\s*$/.exec(line);
+    if (!match) return [];
+    const body = match[2].replace(/\*\*(.*?)\*\*/g, "$1");
+    const split = /^(.{1,120}?)(?:\s*[:：—–]\s*)(.{1,380})$/.exec(body);
+    return [{ number: match[1], item: (split?.[1] ?? body).trim().slice(0, 500), detail: split?.[2]?.trim().slice(0, 500) ?? "" }];
+  }).slice(0, 100);
+  if (rows.length < 2) return null;
+  const detailed = rows.some(row => row.detail);
+  const columns = language === "zh" ? (detailed ? ["序号", "事项", "简要说明"] : ["序号", "事项"])
+    : language === "de" ? (detailed ? ["Nr.", "Punkt", "Beschreibung"] : ["Nr.", "Punkt"])
+      : (detailed ? ["No.", "Item", "Description"] : ["No.", "Item"]);
+  return { name: "Conversation table", columns,
+    rows: rows.map(row => detailed ? [row.number, row.item, row.detail] : [row.number, row.item]) };
+}
+
+/** Convert an already-present conversation table or numbered list without changing its facts. */
+export function buildConversationTableExport(content: string, now = new Date(), language: "en" | "zh" | "de" = "en",
+  sourceDocumentIds: string[] = []): SpreadsheetExportSnapshot | null {
+  const lines = content.slice(0, 30_000).split(/\r?\n/);
+  let table: { name: string; columns: string[]; rows: string[][] } | null = null;
+  for (let index = 0; index < lines.length - 2 && !table; index++) {
+    if (!lines[index].includes("|") || !markdownSeparator(lines[index + 1], markdownCells(lines[index]).length)) continue;
+    const columns = markdownCells(lines[index]);
+    if (columns.length < 2 || columns.length > 12 || columns.some(item => !item)) continue;
+    const rows: string[][] = [];
+    for (let rowIndex = index + 2; rowIndex < lines.length && rows.length < 100; rowIndex++) {
+      const line = lines[rowIndex].trim();
+      if (!line.includes("|")) break;
+      const row = markdownCells(line);
+      if (row.length !== columns.length) break;
+      rows.push(row);
+    }
+    if (rows.length) table = { name: "Conversation table", columns, rows };
+  }
+  table ??= numberedRows(content, language);
+  if (!table || !table.rows.length || sourceDocumentIds.length > 4) return null;
+  const date = now.toISOString().slice(0, 10).replace(/-/g, "");
+  return { version: 1, kind: "table", language, fileName: `AIASK-table-${date}.xlsx`,
+    sourceDocumentIds: [...new Set(sourceDocumentIds)], records: [], lineItems: [], fields: [], table,
+    warnings: ["Converted from the previous conversation response. Check the original content before relying on or sharing the spreadsheet."] };
 }
 
 function excelSerial(value: string) {
@@ -182,6 +250,11 @@ function worksheet(rows: Array<Array<string | number | null>>, dateColumn?: numb
 
 export function generateInvoiceWorkbook(snapshot: SpreadsheetExportSnapshot) {
   if (!isSpreadsheetExportSnapshot(snapshot)) throw new Error("This spreadsheet export is invalid.");
+  if (snapshot.kind === "table" && snapshot.table) {
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, worksheet([snapshot.table.columns, ...snapshot.table.rows]), "Conversation data");
+    return XLSX.write(workbook, { bookType: "xlsx", type: "buffer", compression: true }) as Buffer;
+  }
   const label = labels[snapshot.language];
   const workbook = XLSX.utils.book_new();
   const summaryRows: Array<Array<string | number | null>> = [[label.document, label.type, label.issuer, label.number, label.date, label.description, label.quantity, label.unitPrice, label.net, label.vat, label.gross, label.currency, label.payment, label.outstanding]];

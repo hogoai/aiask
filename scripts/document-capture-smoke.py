@@ -113,15 +113,42 @@ def handle_route(route):
         route.fulfill(json={"explanation": {"perspective": "Synthetic document summary.", "fields": {"document type": "Synthetic payment receipt"}, "questions": [], "risks": [], "hasSuggestion": False, "nextStep": ""}})
     elif path == "/api/ai/run":
         body = request.post_data_json
+        if "罗马帝国" in body.get("userMessage", ""):
+            answer = """| 序号 | 原因 | 简要说明 |
+| --- | --- | --- |
+| 1 | 政治动荡与内乱 | 皇帝更替频繁，中央权威不稳 |
+| 2 | 军队失控 | 军队拥立皇帝，忠诚度下降 |
+| 3 | 经济衰退 | 长期战争与赋税沉重 |
+| 4 | 财政危机 | 军费与官僚开支庞大 |
+| 5 | 蛮族入侵与迁徙 | 边境防线持续承压 |
+| 6 | 帝国分裂 | 东西分治后联系减弱 |
+| 7 | 瘟疫与人口减少 | 劳动力与人口下降 |
+| 8 | 社会与制度僵化 | 治理效率降低 |"""
+            route.fulfill(json={"partnerRole": body["partnerRole"], "role": body["partnerRole"],
+                "response": {"summary": answer, "content": answer}, "answer": answer,
+                "usage": {"inputTokens": 0, "outputTokens": 0, "totalTokens": 0}, "model": "mock-model",
+                "conversationId": "123e4567-e89b-42d3-a456-426614174044", "userMessageId": body["requestId"], "saved": True})
+            return
         if "excel" in body.get("userMessage", "").lower() or "表格" in body.get("userMessage", "") or "tabelle" in body.get("userMessage", "").lower():
+            table_request = "罗列" in body.get("userMessage", "")
+            file_name = "AIASK-table-20261220.xlsx" if table_request else "AIASK-invoice-summary-20261220.xlsx"
+            preview = {"kind": "table", "totalRows": 8, "fileName": file_name,
+                "columns": ["序号", "原因", "简要说明"],
+                "rows": [["1", "政治动荡与内乱", "皇帝更替频繁，中央权威不稳"], ["2", "军队失控", "军队拥立皇帝，忠诚度下降"],
+                    ["3", "经济衰退", "长期战争与赋税沉重"], ["4", "财政危机", "军费与官僚开支庞大"],
+                    ["5", "蛮族入侵与迁徙", "边境防线持续承压"]],
+                "warnings": ["MOCK DATA: converted from a synthetic previous reply."]} if table_request else {
+                "fileName": "AIASK-invoice-summary-20261220.xlsx", "requestMessageId": body["requestId"],
+                "columns": ["Document", "Invoice number", "Invoice date", "Issuer", "Gross amount", "Currency"],
+                "rows": [["Synthetic transit invoice", "S-2026-17", "2026-12-19", "Example GmbH", "23.80", "EUR"]],
+                "warnings": ["MOCK DATA: verify extracted values against the original."]}
+            preview["requestMessageId"] = body["requestId"]
+            reply = "我已将上一条回复整理为 Excel 表格预览。可先检查内容，再下载 .xlsx 文件。" if table_request else "I prepared a spreadsheet preview from the saved document analysis. Review the extracted values and warnings before downloading the .xlsx file."
             route.fulfill(json={
                 "partnerRole": body["partnerRole"], "role": body["partnerRole"],
-                "response": {"summary": "I prepared a spreadsheet preview from the saved document analysis.", "content": "I prepared a spreadsheet preview from the saved document analysis."},
-                "answer": "I prepared a spreadsheet preview from the saved document analysis. Review the extracted values before downloading.",
-                "spreadsheetPreview": {"fileName": "AIASK-invoice-summary-20261220.xlsx", "requestMessageId": body["requestId"],
-                    "columns": ["Document", "Invoice number", "Invoice date", "Issuer", "Gross amount", "Currency"],
-                    "rows": [["Synthetic transit invoice", "S-2026-17", "2026-12-19", "Example GmbH", "23.80", "EUR"]],
-                    "warnings": ["MOCK DATA: verify extracted values against the original."]},
+                "response": {"summary": reply, "content": reply},
+                "answer": reply,
+                "spreadsheetPreview": preview,
                 "usage": {"inputTokens": 0, "outputTokens": 0, "totalTokens": 0}, "model": "mock-structured-export",
                 "conversationId": "123e4567-e89b-42d3-a456-426614174044", "userMessageId": body["requestId"], "saved": True,
             })
@@ -226,6 +253,19 @@ with sync_playwright() as pw:
         page.locator(".ch-box").wait_for()
         mark_synthetic(page)
         page.screenshot(path=f"mock-screenshots/home-{width}.png", animations="disabled")
+        page.get_by_role("textbox", name="Message").fill("用表格的形式总结罗马帝国灭亡的八大原因")
+        page.get_by_role("button", name="Send").click()
+        page.get_by_text("政治动荡与内乱").wait_for()
+        page.get_by_role("textbox", name="Message").fill("请用EXCEL表格方式罗列")
+        page.get_by_role("button", name="Send").click()
+        page.get_by_role("region", name="Spreadsheet table preview").wait_for()
+        assert page.get_by_text("8 rows").is_visible()
+        mark_synthetic(page)
+        page.screenshot(path=f"mock-screenshots/conversation-table-preview-{width}.png", animations="disabled")
+        with page.expect_download() as download_info:
+            page.get_by_role("button", name="Download Excel (.xlsx)").click()
+        assert download_info.value.suggested_filename == "AIASK-table-20261220.xlsx"
+        page.goto(BASE + "/home")
         page.get_by_role("textbox", name="Message").fill("Please turn this invoice into Excel")
         page.get_by_role("button", name="Send").click()
         page.get_by_role("region", name="Invoice spreadsheet preview").wait_for()

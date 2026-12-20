@@ -8,7 +8,7 @@ import { analyzeDocument } from "../../../../lib/documents/vision";
 import { DocumentError } from "../../../../lib/documents/visual-source";
 import { loadPersistentDocumentContext, PersistentDocumentContextError, trustedDocumentContextText } from "../../../../lib/documents/persistent-context";
 import { referencesPreviousDocument, requestsSpreadsheetExport, spreadsheetLanguage, type PersistedDocumentAnalysis } from "../../../../lib/documents/conversation-context";
-import { buildInvoiceExport, previewInvoiceExport } from "../../../../lib/documents/invoice-export";
+import { buildConversationTableExport, buildInvoiceExport, previewInvoiceExport } from "../../../../lib/documents/invoice-export";
 import type { SpreadsheetPreview } from "../../../../lib/documents/spreadsheet-contracts";
 
 export const maxDuration = 90;
@@ -595,8 +595,22 @@ export async function POST(request: NextRequest) {
     } : null);
     if (exchange) {
       let persistentDocuments: PersistedDocumentAnalysis[] = [];
-      const needsStoredDocument = Boolean(exchange.input.conversationId && ordinary && !selectedDocumentId && !selectedIdeaId &&
-        (spreadsheetRequest || documentReferenceRequest));
+      const { data: storedMessages, error: historyError } = localReply || firstChat || automatic || (lookup && lookup !== "reminder") ? { data: [], error: null } : await supabase.from("ai_conversation_messages")
+        .select("role,content,status,kind,metadata")
+        .eq("conversation_id", conversationId)
+        .eq("user_id", userId)
+        .in("status", ["completed", "pending"])
+        .order("created_at", { ascending: false })
+        .limit(spreadsheetRequest ? 16 : 6);
+      if (historyError) throw historyError;
+      const spreadsheetSourceMessage = spreadsheetRequest
+        ? (storedMessages ?? []).find(message => message.role === "assistant" && message.status === "completed" &&
+          typeof message.content === "string" && message.content.trim() && !message.metadata?.workspaceContextReceipt)
+        : undefined;
+      const spreadsheetSourceId = typeof spreadsheetSourceMessage?.metadata?.sourceDocumentId === "string"
+        ? spreadsheetSourceMessage.metadata.sourceDocumentId : null;
+      const needsStoredDocument = Boolean(exchange.input.conversationId && ordinary && !selectedIdeaId &&
+        (documentReferenceRequest || (spreadsheetRequest && spreadsheetSourceId)));
       if (needsStoredDocument) {
         if (access !== true) {
           await setUserMessageStatus(supabase, userId, userMessageId, "failed");
@@ -620,22 +634,23 @@ export async function POST(request: NextRequest) {
           throw error;
         }
       }
-      const spreadsheetSnapshot = spreadsheetRequest ? buildInvoiceExport(persistentDocuments, now, spreadsheetLanguage(question)) : null;
+      const invoiceSnapshot = spreadsheetRequest ? buildInvoiceExport(persistentDocuments, now, spreadsheetLanguage(question)) : null;
+      const sourceContent = typeof spreadsheetSourceMessage?.metadata?.structuredResponse?.perspective === "string"
+        ? spreadsheetSourceMessage.metadata.structuredResponse.perspective : spreadsheetSourceMessage?.content ?? "";
+      const genericSnapshot = spreadsheetRequest && !invoiceSnapshot && sourceContent
+        ? buildConversationTableExport(sourceContent, now, spreadsheetLanguage(question), persistentDocuments.map(document => document.id)) : null;
+      const spreadsheetSnapshot = invoiceSnapshot ?? genericSnapshot;
       if (spreadsheetRequest && !spreadsheetSnapshot) {
         await setUserMessageStatus(supabase, userId, userMessageId, "failed");
-        return jsonError(422, "document_data_incomplete", "I could not build a reliable invoice table from the saved analysis. Reopen the original and analyze the missing details first.", undefined,
+        const message = /^[\s]*[\p{Script=Han}]/u.test(question)
+          ? "我没有在上一条回复中找到可导出的表格。请先让我生成表格，再请求导出 Excel。"
+          : /[äöüß]/i.test(question) ? "In der vorherigen Antwort wurde keine Tabelle zum Export gefunden. Bitte lass zuerst eine Tabelle erstellen und fordere danach den Excel-Export an."
+            : "I couldn't find a table in the previous reply to export. Ask me to create a table first, then request the Excel file.";
+        return jsonError(422, "spreadsheet_table_unavailable", message, undefined,
           { conversationId, userMessageId, historySaved: true });
       }
       const spreadsheetPreview: SpreadsheetPreview | undefined = spreadsheetSnapshot
         ? previewInvoiceExport(spreadsheetSnapshot, userMessageId) : undefined;
-      const { data: storedMessages, error: historyError } = localReply || firstChat || automatic || (lookup && lookup !== "reminder") ? { data: [], error: null } : await supabase.from("ai_conversation_messages")
-        .select("role,content,status,kind,metadata")
-        .eq("conversation_id", conversationId)
-        .eq("user_id", userId)
-        .in("status", ["completed", "pending"])
-        .order("created_at", { ascending: false })
-        .limit(6);
-      if (historyError) throw historyError;
       const referencedDocumentIds = new Set(persistentDocuments.map(document => document.id));
       const storedHistory: PartnerFollowUpMessage[] = (storedMessages ?? [])
         .filter(message => {
@@ -673,11 +688,17 @@ export async function POST(request: NextRequest) {
       }
       exchange.input.context = { ...exchange.input.context, currentDate: clock.date, serverZone: clock.timeZone, homePreview: actionSuggestions };
       const completion = localReply ?? (spreadsheetSnapshot ? {
-        answer: /^[\s]*[\p{Script=Han}]/u.test(question)
-          ? "我已根据保存的文档分析生成表格预览。下载 .xlsx 文件前，请核对提取出的内容和提示。"
-          : /\b(?:ich|bitte|mach|erstelle|rechnung|tabelle)\b/i.test(question)
-            ? "Die Tabellenvorschau basiert auf der gespeicherten Dokumentanalyse. Bitte prüfe die extrahierten Werte und Hinweise vor dem Download der .xlsx-Datei."
-            : "I prepared a spreadsheet preview from the saved document analysis. Review the extracted values and warnings before downloading the .xlsx file.",
+        answer: spreadsheetSnapshot.kind === "table"
+          ? /^[\s]*[\p{Script=Han}]/u.test(question)
+            ? "我已将上一条回复整理为 Excel 表格预览。下载 .xlsx 文件前，请先检查内容。"
+            : /\b(?:ich|bitte|mach|erstelle|tabelle)\b/i.test(question)
+              ? "Ich habe die vorherige Antwort als Excel-Tabelle aufbereitet. Bitte prüfe den Inhalt vor dem Download der .xlsx-Datei."
+              : "I turned the previous reply into an Excel table preview. Review the content before downloading the .xlsx file."
+          : /^[\s]*[\p{Script=Han}]/u.test(question)
+            ? "我已根据保存的文档分析生成表格预览。下载 .xlsx 文件前，请核对提取出的内容和提示。"
+            : /\b(?:ich|bitte|mach|erstelle|rechnung|tabelle)\b/i.test(question)
+              ? "Die Tabellenvorschau basiert auf der gespeicherten Dokumentanalyse. Bitte prüfe die extrahierten Werte und Hinweise vor dem Download der .xlsx-Datei."
+              : "I prepared a spreadsheet preview from the saved document analysis. Review the extracted values and warnings before downloading the .xlsx file.",
         model: "aiask-structured-export", plannerChange: undefined, notesActions: undefined,
         usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
       } : photoNote
