@@ -1,6 +1,7 @@
 "use client";
 
 import { browserReminderPreferences, reminderIntent } from "../../lib/ai/capabilities";
+import { additionalSections } from "../../lib/ai/presentation";
 import { routeRoles } from "../../lib/ai/role-router";
 import { SIMPLE_MODE } from "../../lib/ai/simple-mode";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
@@ -365,7 +366,7 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
       const conversationId = conversationFocusByPartner[partnerId] === focusKey ? storedConversationId : undefined;
       const response = await fetch("/api/ai/run", {
         method: "POST",
-        headers: { "X-AIASK-Zone": Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", "Content-Type": "application/json" },
+        headers: { "X-AIASK-Chat": SIMPLE_MODE ? "1" : "0", "X-AIASK-Zone": Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", "Content-Type": "application/json" },
         body: JSON.stringify({
           partnerRole: partnerId,
           requestId: messageId(JSON.stringify([focusKey, partnerId, idea]), retryMessageId),
@@ -405,7 +406,7 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
       }
 
       const data = validateAIASKOutput(payload);
-      if (!data || data.partnerRole !== partnerId || !data.result || !isPartnerResponse(data.result)) {
+      if (!data || data.partnerRole !== partnerId || (!data.answer && !isPartnerResponse(data.result))) {
         throw new Error("The AI service returned an incomplete response. Please try again.");
       }
       const result = data.result;
@@ -416,14 +417,18 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
         if (selectedIdeaId) setSessionsRefreshKey(current => current + 1);
       }
       pendingSend.current = null;
-      setLiveResponse(result);
+      if (result) setLiveResponse(result);
+      else if (data.answer) setFollowUpMessages([{ role: "assistant", content: data.answer }]);
       const usage = data.usage;
       const model = data.model || "AI model";
       setLiveUsage({ model, totalTokens: typeof usage?.totalTokens === "number" ? usage.totalTokens : null });
       if (data.saved === false) {
         setConversationSaveStatus("failed");
         setConversationSaveError("The AI answered, but the reply could not be saved.");
-        setPendingReply({ kind: "structured_response", result, model, usage });
+        setPendingReply(result ? { kind: "structured_response", result, model, usage }
+          : { kind: "follow_up", answer: data.answer!, model, usage });
+        if (data.conversationId && data.userMessageId) setFailedRequest({ partnerId, kind: "structured_response",
+          conversationId: data.conversationId, userMessageId: data.userMessageId, question: idea });
       } else {
         setConversationSaveStatus("saved");
         setConversationSaveError("");
@@ -740,14 +745,9 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
   }
 
   const selectedNote = savedIdeas.find(idea => idea.id === selectedIdeaId);
-  const responseSections = liveResponse ? [
-    { title: "Perspective", content: liveResponse.perspective },
-    { title: "Questions to explore", items: liveResponse.questions },
-    { title: "Risks", items: liveResponse.risks },
-    { title: "Opportunities", items: liveResponse.opportunities },
-    { title: "Possible next step", content: liveResponse.nextStep },
-    { title: "Uncertainty", items: liveResponse.uncertainty },
-  ] : [];
+  const responseSections = liveResponse ? additionalSections(liveResponse) : [];
+  const questions = responseSections.find(section => section.title === "Questions to explore")?.items;
+  const nextStep = responseSections.find(section => section.title === "Possible next step")?.content;
 
   return <main className="partners-page">
     <div className={SIMPLE_MODE ? "partners-workspace-shell simple-partner" : "partners-workspace-shell"}>
@@ -816,18 +816,18 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
 
           {activeTab === "discussion" && <div className="workspace-tab-panel response-panel" role="tabpanel" id="workspace-panel-discussion" aria-labelledby="workspace-tab-discussion">
             <div className="team-view-heading"><h2>{t("response")}</h2></div>
-            {liveResponse ? <div className="structured-response-card">{responseSections.map(section => <section key={section.title}><h3>{section.title}</h3>{section.content && <MarkdownContent content={section.content} />}{section.items && <ul>{section.items.map((item, index) => <li key={`${section.title}-${index}`}>{item}</li>)}</ul>}</section>)}<div className="response-source-note"><Sparkles size={13} /> Live response from {t("partner")}{displayedUsage && <span>{displayedUsage.model}{displayedUsage.totalTokens !== null ? ` · ${displayedUsage.totalTokens} tokens` : ""}</span>}</div></div> : <div className="workspace-empty-state"><span className="workspace-empty-icon"><MessageCircleQuestion size={20} /></span><h3>No perspective generated yet</h3><p>This panel will show a real response after you request one. No sample AI answers are shown.</p>{activePartner && <button type="button" onClick={() => void generatePartnerResponse(activePartner.id)} disabled={!hasIdea || liveLoading}>{liveLoading ? "Thinking…" : "Generate a live perspective"}<Sparkles size={14} /></button>}</div>}
+            {liveResponse ? <div className="structured-response-card"><MarkdownContent content={liveResponse.perspective}/>{responseSections.map(section => <section key={section.title}><h3>{section.title}</h3>{section.content && <MarkdownContent content={section.content} />}{section.items && <ul>{section.items.map((item, index) => <li key={`${section.title}-${index}`}>{item}</li>)}</ul>}</section>)}<div className="response-source-note"><Sparkles size={13} /> Live response from {t("partner")}{displayedUsage && <span>{displayedUsage.model}{displayedUsage.totalTokens !== null ? ` · ${displayedUsage.totalTokens} tokens` : ""}</span>}</div></div> : <div className="workspace-empty-state"><span className="workspace-empty-icon"><MessageCircleQuestion size={20} /></span><h3>No perspective generated yet</h3><p>This panel will show a real response after you request one. No sample AI answers are shown.</p>{activePartner && <button type="button" onClick={() => void generatePartnerResponse(activePartner.id)} disabled={!hasIdea || liveLoading}>{liveLoading ? "Thinking…" : "Generate a live perspective"}<Sparkles size={14} /></button>}</div>}
           </div>}
 
           {activeTab === "summary" && <div className="workspace-tab-panel response-panel" role="tabpanel" id="workspace-panel-summary" aria-labelledby="workspace-tab-summary">
             <div className="team-view-heading"><div><span className="workspace-kicker">SUMMARY</span><h2>Latest response recap</h2></div><p>Highlights the latest real AI response.</p></div>
-            {liveResponse ? <div className="summary-response-card"><span className="summary-role-tag">{t("partner")} · model response</span><h3>{liveResponse.perspective}</h3><div className="summary-points"><div><b>Key questions</b><ul>{liveResponse.questions.map((item, index) => <li key={index}>{item}</li>)}</ul></div><div><b>Suggested next step</b><p>{liveResponse.nextStep}</p></div></div></div> : <div className="workspace-empty-state"><span className="workspace-empty-icon"><Sparkles size={20} /></span><h3>Nothing to summarize yet</h3><p>Ask one AI partner for a perspective first. The summary will reflect that response only.</p>{activePartner && <button type="button" onClick={() => void generatePartnerResponse(activePartner.id)} disabled={!hasIdea || liveLoading}>{liveLoading ? "Thinking…" : "Generate a live perspective"}<Sparkles size={14} /></button>}</div>}
+            {liveResponse ? <div className="summary-response-card"><span className="summary-role-tag">{t("partner")} · model response</span><MarkdownContent content={liveResponse.perspective}/><div className="summary-points">{questions && <div><b>Key questions</b><ul>{questions.map((item, index) => <li key={index}>{item}</li>)}</ul></div>}{nextStep && <div><b>Suggested next step</b><p>{nextStep}</p></div>}</div></div> : <div className="workspace-empty-state"><span className="workspace-empty-icon"><Sparkles size={20} /></span><h3>Nothing to summarize yet</h3><p>Ask one AI partner for a perspective first. The summary will reflect that response only.</p>{activePartner && <button type="button" onClick={() => void generatePartnerResponse(activePartner.id)} disabled={!hasIdea || liveLoading}>{liveLoading ? "Thinking…" : "Generate a live perspective"}<Sparkles size={14} /></button>}</div>}
           </div>}
 
           {activeTab === "next-steps" && <div className="workspace-tab-panel response-panel" role="tabpanel" id="workspace-panel-next-steps" aria-labelledby="workspace-tab-next-steps">
             <div className="team-view-heading"><div><span className="workspace-kicker">INSIGHT TO ACTION</span><h2>Carry it forward</h2></div><p>Review and edit a suggested next step before it moves to To-do.</p></div>
             <div className={draftReady ? "shared-draft ready" : "shared-draft"} id="shared-draft"><div className="shared-draft-head"><div><span className="detail-label">POTENTIAL NEXT STEP</span><h3>{draftReady ? `A draft from ${t("partner")}` : "No draft prepared"}</h3></div>{draftReady && <button type="button" className="draft-clear" onClick={() => { setDraft(""); setDraftPartnerId(null); setDraftReady(false); setDraftError(""); }}>Clear draft</button>}</div><label className="sr-only" htmlFor="shared-draft-input">Potential next step draft</label><textarea id="shared-draft-input" value={draft} onChange={event => { setDraft(event.target.value); setDraftReady(true); setDraftError(""); }} placeholder={liveResponse ? "Prepare a next step from the response in Discussion." : "Generate a live response, then prepare its suggested next step."} rows={4}/><div className="shared-draft-footer"><p><Check size={13} /> Draft only until you continue. To-do opens with this step for your review; it is not saved automatically.</p><button type="button" className="shared-draft-continue" onClick={continueWithDraft} disabled={!draft.trim()}>Continue to To-do <ArrowRight size={13}/></button></div>{draftError && <p className="shared-draft-error" role="alert">{draftError}</p>}</div>
-            {liveResponse && <button type="button" className="prepare-step-button" onClick={() => { prepareNextStep(activePartner!, liveResponse.nextStep); }}>Prepare the response’s next step <ArrowRight size={14} /></button>}
+            {nextStep && <button type="button" className="prepare-step-button" onClick={() => { prepareNextStep(activePartner!, nextStep); }}>Prepare the response’s next step <ArrowRight size={14} /></button>}
           </div>}
         </details>}
 
@@ -839,7 +839,7 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
           <div className="chat-history" aria-live="polite" aria-relevant="additions text">
             {!SIMPLE_MODE && !activePartner && <div className="chat-empty"><MessageCircleQuestion size={20} /><p>Choose a partner above or open a card to start a conversation.</p></div>}
             {activePartner && !liveResponse && followUpMessages.length === 0 && !liveLoading && <div className="chat-empty"><p>{hasIdea ? t("ready") : t("empty")}</p></div>}
-            {liveResponse && <article className="chat-message assistant"><span>{t("partner")}</span><div className="chat-message-response"><h3>{t("answer")}</h3><MarkdownContent content={liveResponse.perspective} /><details><summary>{t("view")}</summary>{responseSections.slice(1).map(section => <section key={section.title}><h4>{section.title}</h4>{section.content && <MarkdownContent content={section.content} />}{section.items && <ul>{section.items.map((item, index) => <li key={index}>{item}</li>)}</ul>}</section>)}</details></div></article>}
+            {liveResponse && <article className="chat-message assistant"><span>{t("partner")}</span><div className="chat-message-response"><MarkdownContent content={liveResponse.perspective} />{responseSections.length > 0 && <details><summary>More details</summary>{responseSections.map(section => <section key={section.title}><h4>{section.title}</h4>{section.content && <MarkdownContent content={section.content} />}{section.items && <ul>{section.items.map((item, index) => <li key={index}>{item}</li>)}</ul>}</section>)}</details>}</div></article>}
             {followUpMessages.map((message, index) => <article className={`chat-message ${message.role}`} key={`${index}-${message.role}`}><span>{message.role === "user" ? t("you") : t("partner")}</span>{message.role === "assistant" ? <MarkdownContent content={message.content} /> : <p>{message.content}</p>}</article>)}
             {liveLoading && <p className="chat-status" role="status">{t("thinking")}</p>}
             {followUpLoading && <p className="chat-status" role="status">{t("thinking")}</p>}

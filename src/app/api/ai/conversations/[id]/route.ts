@@ -70,7 +70,8 @@ export async function GET(_request: NextRequest, context: RouteContext) {
       messages: (messages ?? []).map(message => ({
         id: message.id,
         role: message.role,
-        content: message.content,
+        content: message.role === "assistant" && isPartnerResponse(message.metadata?.structuredResponse)
+          ? formatPartnerResponse(message.metadata.structuredResponse) : message.content,
         kind: message.kind,
         status: message.status,
         metadata: message.metadata,

@@ -2370,11 +2370,11 @@ function HomeContent() {
               {currentAnalysis && <div className="idea-analysis-result">
                 {!currentAnalysis.saved && <p className="idea-analysis-save-note" role="status">AI Partner responded, but the conversation could not be saved.</p>}
                 <article><h4>Perspective</h4><p>{currentAnalysis.result.perspective}</p></article>
-                <article><h4>Questions to consider</h4><ul>{currentAnalysis.result.questions.map((question, index) => <li key={index}>{question}</li>)}</ul></article>
-                <article><h4>Risks</h4><ul>{currentAnalysis.result.risks.map((risk, index) => <li key={index}>{risk}</li>)}</ul></article>
-                <article><h4>Opportunities</h4><ul>{currentAnalysis.result.opportunities.map((opportunity, index) => <li key={index}>{opportunity}</li>)}</ul></article>
+                {currentAnalysis.result.questions.length > 0 && <article><h4>Questions to consider</h4><ul>{currentAnalysis.result.questions.map((question, index) => <li key={index}>{question}</li>)}</ul></article>}
+                {currentAnalysis.result.risks.length > 0 && <article><h4>Risks</h4><ul>{currentAnalysis.result.risks.map((risk, index) => <li key={index}>{risk}</li>)}</ul></article>}
+                {currentAnalysis.result.opportunities.length > 0 && <article><h4>Opportunities</h4><ul>{currentAnalysis.result.opportunities.map((opportunity, index) => <li key={index}>{opportunity}</li>)}</ul></article>}
 
-                <article><h4>Uncertainties</h4><ul>{currentAnalysis.result.uncertainty.map((item, index) => <li key={index}>{item}</li>)}</ul></article>
+                {currentAnalysis.result.uncertainty.length > 0 && <article><h4>Uncertainties</h4><ul>{currentAnalysis.result.uncertainty.map((item, index) => <li key={index}>{item}</li>)}</ul></article>}
               </div>}
             </section>
 

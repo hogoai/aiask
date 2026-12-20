@@ -1,3 +1,4 @@
+import { additionalDetails } from "./presentation";
 import { isPartnerResponse, type PartnerResponse, type PartnerRole } from "./contracts";
 
 export type ConversationMessageRole = "user" | "assistant";
@@ -33,15 +34,7 @@ export function titleFromIdea(idea: string) {
 }
 
 export function formatPartnerResponse(response: PartnerResponse) {
-  const list = (items: string[]) => items.map(item => `- ${item}`).join("\n");
-  return [
-    `## Perspective\n\n${response.perspective}`,
-    `## Questions to explore\n\n${list(response.questions)}`,
-    `## Risks\n\n${list(response.risks)}`,
-    `## Opportunities\n\n${list(response.opportunities)}`,
-    `## Possible next step\n\n${response.nextStep}`,
-    `## Uncertainty\n\n${list(response.uncertainty)}`,
-  ].join("\n\n");
+  return [response.perspective, additionalDetails(response)].filter(Boolean).join("\n\n");
 }
 
 export { isPartnerResponse };

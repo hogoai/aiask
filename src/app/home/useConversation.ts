@@ -1,3 +1,4 @@
+import { additionalDetails, presentationFor } from "../../lib/ai/presentation";
 import { checkPlan, type DraftPlan } from "../../lib/ai/plan";
 import { createClientCalendarEvent } from "../../lib/calendar/client";
 import type { useCloudTasks } from "../../lib/tasks/client";
@@ -115,8 +116,9 @@ export function useConversation(owner: string | null) {
       const proposal = payload.proposal;
       const plan: DraftPlan | undefined = proposal && ["event", "task", "reminder"].includes(proposal.kind) ?
         { ...proposal, id: turn.requestId, conversation: id, documentId: linked?.id, documentName: linked?.title } : undefined;
+      const style = presentationFor(turn.text, { introduction: result.model === "aiask-registry", action: !!plan, document: !!doc });
       setMessages(previous => [...previous, { role: "assistant", plan, content: result.answer || result.result!.perspective,
-        receipt: receiptText(payload.contextReceipt), detail: result.result ? result.response.content : undefined }]);
+        receipt: receiptText(payload.contextReceipt), detail: result.result && style !== "action" && style !== "introduction" ? additionalDetails(result.result) : undefined }]);
       if (result.saved === false) {
         const body = JSON.stringify({ action: "retry_save", userMessageId: result.userMessageId,
           reply: { kind: result.result ? "structured_response" : "follow_up", result: result.result,
@@ -154,7 +156,7 @@ export function useConversation(owner: string | null) {
       setMessages(history.map(m => {
         const result = m.metadata?.structuredResponse;
         const receipt = receiptText(m.metadata?.workspaceContextReceipt);
-        return isPartnerResponse(result) ? { role: m.role, content: result.perspective, detail: m.content, receipt } : { role: m.role, content: m.content, receipt };
+        return isPartnerResponse(result) ? { role: m.role, content: result.perspective, detail: additionalDetails(result), receipt } : { role: m.role, content: m.content, receipt };
       }));
       const last = history.at(-1);
       if (last?.role === "user" && (last.status === "failed" || last.status === "save_failed")) {

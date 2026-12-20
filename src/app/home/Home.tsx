@@ -129,7 +129,7 @@ export default function Home() {
             {m.plan && <PlanCard plan={m.plan} update={plan => chat.updatePlan(m.plan!.id, plan)}
               save={() => void chat.savePlan(m.plan!, tasks)}/>}
             {m.receipt && <small>{m.receipt}</small>}
-            {m.detail && <details><summary>Full response</summary><MarkdownContent content={m.detail}/></details>}</div></article>)}
+            {m.detail && <details><summary>More details</summary><MarkdownContent content={m.detail}/></details>}</div></article>)}
         {chat.busy && <p role="status">Thinking…</p>}
       </div>}
       {chat.failure && <div className="ch-alert" role="alert">{chat.failure.message}

@@ -22,17 +22,59 @@ type Definition = {
   aiSuggestions: boolean; confirmation: boolean; inApp: boolean;
 };
 
-// Confirmation describes writes. Access refers to evidence available in this request,
-// never a substitute for the API's workspace, RLS or document authorization checks.
-export const productOverview = /\b(?:how (?:do|can|should) i use (?:you|aiask)|what are your features|what can (?:you|aiask) do|welche funktionen hast du|how can (?:you|aiask) help|who are you|was kannst du|wie (?:nutze ich|kannst du mir helfen)|wer bist du)\b|aiask\s*(?:features|capabilities|能做什么|功能)|你是谁|你有哪些功能|你能为我做什么|(?:怎么|如何)(?:使用|用)(?:你|aiask)|你(?:能|可以)(?:帮助我|帮我)?做什么|你(?:能|可以)怎么帮我/i;
+type Language = "en" | "zh" | "de";
 
-// Only drop prior context for a standalone introduction, never a compound request.
-export function isStandaloneHelp(message: string) {
-  const question = message.trim().replace(/[?？!！.。]+$/, "").replace(/^我应该/, "");
-  const match = productOverview.exec(question);
-  return !!match && /^(?: for me| für mich tun| tun| me)?$/i.test(question.replace(match[0], "")) && match.index === 0;
+// Match the subject, scope and requested capability independently. A concrete
+// object left over after removing these slots belongs to the normal chat path.
+function questionText(message: string) {
+  return message.normalize("NFKC").toLowerCase().trim()
+    .replace(/[?!。.，,！、]+/gu, " ").replace(/\s+/gu, " ").trim()
+    .replace(/^(?:(?:hi|hey|hello|hallo|bitte|please) |(?:你好|嗨|请问|请|麻烦|想问一下|可以告诉我)\s*)+/u, "")
+    .replace(/(?: please| thanks| bitte|呢|吗|呀|啊|吧|嘛|啦)+$/u, "").trim();
 }
 
+export function overviewLanguage(message: string): Language | undefined {
+  if (message.length > 240) return;
+  const q = questionText(message);
+  if (!q || /^(?:how do you do|how are you|wie geht es dir)$/.test(q)) return;
+  if (/[\u3400-\u9fff]/.test(q)) {
+    const compact = q.replace(/\s/g, "");
+    if (/^(?:我(?:应该|该)?|用户)?(?:怎么|如何)(?:使用|用)(?:你|aiask|这(?:个|款)?(?:软件|应用|工具|app))$/.test(compact)) return "zh";
+    const subject = /^(?:aiask|你们?|您|这(?:个|款)?(?:软件|应用|助手|工具|平台|app))/;
+    const target = compact.replace(/^(?:介绍|说说|讲讲)(?:一下)?/, "");
+    if (!subject.test(target)) return;
+    const rest = target.replace(subject, "");
+    if (rest === "是谁") return "zh";
+    const hasScope = /什么|哪些|啥|怎么|功能|能力|本事|用途|用处|能干嘛|会干嘛/.test(rest);
+    const hasAbility = /可以|能|会|有|帮|功能|能力|用途|本事|用处/.test(rest);
+    const residue = rest.replace(/(?:究竟|到底|具体|都|还|主要|通常|一般|平时|可以|能够|能|会|有|的|为|给|帮(?:助)?|我们?|用户|提供|做|干|处理|解决|支持|带来|些|哪些|什么|啥|怎么|嘛|事情|事|工作|问题|服务|帮助|功能|能力|力|本事|用途|用处|方面)/g, "");
+    return hasScope && hasAbility && !residue ? "zh" : undefined;
+  }
+  const normalized = q.replace(/^(?:can|could|would) you (?:please )?(?:tell me |explain |show me )/, "")
+    .replace(/\b(?:u|ya|yuo|youu)\b/g, "you").replace(/\b(?:this|the) (?:app|application|software|assistant|tool)\b/g, "aiask")
+    .replace(/\b(?:capabilites|capabilties)\b/g, "capabilities").replace(/\b(?:wat|wht)\b/g, "what")
+    .replace(/\b(?:all|actually|exactly|really|generally|else|eigentlich|alles|genau|denn)\b/g, "").replace(/ +/g, " ").trim();
+  if (/^(?:introduce yourself|tell me about (?:yourself|aiask)|what are you good at|how (?:can|could) you be useful(?: to me)?)$/.test(normalized)) return "en";
+  if (/^(?:wer bist du|wie (?:nutze ich|benutze ich) (?:dich|aiask)|welche (?:funktionen|fähigkeiten) (?:hast du|hat aiask)|(?:was|wie|wobei|womit) (?:kannst du|kann aiask)(?: (?:für mich|mir|tun|machen|helfen|anbieten|leisten|erledigen|dabei|unterstützen))*)$/.test(normalized)) return "de";
+  if (/^(?:who are you|how (?:do|can|should) i use (?:you|aiask)|(?:what are |list |show me )?(?:your|aiask(?:'s)?) (?:features|capabilities|functions|skills|abilities)|what (?:are you|is aiask) capable of(?: doing)?|what (?:you|aiask) can do(?: for me)?|(?:what|how) (?:can|could|do|does) (?:you|aiask)(?: (?:do|for me|to help|help|me|with|offer|support|provide|assist|handle))*)$/.test(normalized)) return "en";
+}
+
+// Only short, ambiguous, self-directed questions qualify for a semantic check.
+// Never send a transcript, attachments, task data or a workspace snapshot here.
+export function needsIntentCheck(message: string) {
+  if (overviewLanguage(message) || message.length > 180 || /[\n@:/]|\d{3}|[“”"「」]/.test(message)) return false;
+  const q = questionText(message);
+  if (/^(?:how are you|how do you do|wie geht es dir)$|\b(?:translate|rewrite|write|summarize|explain this|calendar|remind|this document|this letter|my notes|übersetz\w*)\b|翻译|改写|提醒|日历|这封信|这份|计划/.test(q)) return false;
+  return /(?:你|您|软件|应用|助手|aiask).*(?:啥|什么|哪些|能|会|用|帮助|本领|擅长)|(?:介绍|了解).*(?:你|软件|应用|aiask)|\b(?:what|how|which|where|why|was|wie|wozu|wobei|welche)\b.*\b(?:you|your|aiask|app|assistant|du|deine|dir|dich)\b|\b(?:introduce yourself|your (?:strengths|capabilities)|aiask|stell dich)\b/.test(q);
+}
+
+export function isStandaloneHelp(message: string) {
+  return overviewLanguage(message) !== undefined;
+}
+
+
+// Confirmation describes writes. Access refers to evidence available in this request,
+// never a substitute for the API's workspace, RLS or document authorization checks.
 export const capabilities: Record<string, Definition> = {
   "Writing & Translation": { benefit: ["Draft, revise and translate across languages.", "起草、润色并翻译多语言内容。", "Texte schreiben, überarbeiten und übersetzen."],
     match: /translation|translate|writing|翻译|写作|übersetz/i, aiSuggestions: true, confirmation: false, inApp: true,
@@ -116,8 +158,12 @@ export function capabilityInstructions(message: string, context?: AIASKContext) 
 
 // Short benefits live on the same definitions used for model guidance.
 export function productIntroduction(message: string) {
-  if (!isStandaloneHelp(message)) return;
-  const index = /[\u3400-\u9fff]/.test(message) ? 1 : /\b(was|wie|wer|welche)\b/i.test(message) ? 2 : 0;
+  const language = overviewLanguage(message);
+  return language ? registryIntroduction(language) : undefined;
+}
+
+export function registryIntroduction(language: Language) {
+  const index = { en: 0, zh: 1, de: 2 }[language];
   const lines = Object.entries(capabilities).flatMap(([name, feature]) =>
     feature.benefit ? ["- **" + name + "** — " + feature.benefit[index]] : []);
   const start = ["I’m AIASK. Ask a question or share a file on Home.",

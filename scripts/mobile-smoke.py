@@ -12,20 +12,28 @@ url = 'http://127.0.0.1:3173'
 owner = str(uuid.uuid4())
 user = {'id': owner, 'email': 'sample@example.invalid', 'role': 'authenticated', 'aud': 'authenticated', 'user_metadata': {}, 'app_metadata': {}}
 
+conversations = {}
+
 class Mock(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.send_response(200)
         self.send_header('Content-type', 'application/json')
         self.end_headers()
-        self.wfile.write(json.dumps([] if self.path.startswith('/rest/') else user).encode())
+        data = [] if self.path.startswith('/rest/') else user
+        if self.path.startswith('/rest/v1/ai_conversations?'):
+            data = [item for key, item in conversations.items() if key in self.path]
+        self.wfile.write(json.dumps(data).encode())
 
     def do_POST(self):
-        self.rfile.read(int(self.headers.get('Content-Length', 0)))
+        payload = json.loads(self.rfile.read(int(self.headers.get('Content-Length', 0))) or b'{}')
+        identifier = str(uuid.uuid4())
+        if self.path.startswith('/rest/v1/ai_conversations?') and self.command == 'POST':
+            conversations[identifier] = {**payload, 'id': identifier}
         self.send_response(200)
         self.send_header('Content-type', 'application/json')
         self.end_headers()
-        self.wfile.write(json.dumps({'id': str(uuid.uuid4())}).encode())
+        self.wfile.write(json.dumps({'id': identifier}).encode())
 
     do_PATCH = do_POST
 
@@ -52,7 +60,7 @@ recent = [dict(id=cid, title=t, updatedAt=stamp, partnerRole='planner') for t in
 calls = []
 patches = []
 
-introductions = {390: '你有哪些功能？', 820: 'Was kannst du für mich tun?', 1440: 'What can you do?'}
+introductions = {390: '你能为我做些哪些事情？', 820: 'Was kannst du für mich machen?', 1440: 'What are you capable of?'}
 attempts = []
 proposals = {
     'Schedule the appointment in this letter.': ('event', '2031-04-21', 'The letter confirms **21 April 2031 at 10:30**. Review the event before saving.'),
@@ -244,6 +252,13 @@ with sync_playwright() as pw:
         p.locator('.ch-box textarea').fill('Help me plan a project review.')
         button('Send').click()
         p.locator('.ch-answer').wait_for()
+        details = p.locator('.ch-answer details')
+        details.locator('summary').click()
+        assert p.locator('.ch-answer').inner_text().count('30-minute plan') == 1
+        assert 'Questions to explore' in details.inner_text()
+        assert 'Perspective' not in details.inner_text()
+        snap('analysis')
+        details.locator('summary').click()
         snap('conversation')
         field = p.locator('.ch-box textarea')
         short = field.bounding_box()['height']
@@ -289,6 +304,18 @@ with sync_playwright() as pw:
         assert not p.locator('.ch-plan').count()
         p.locator('.ch-feed').evaluate('(feed) => feed.scrollTop = 0')
         snap('introduction')
+        original = resp.value.json()['result']['perspective']
+        for iteration in range(1, 10):
+            field.fill(introductions[width])
+            with p.expect_response('**/api/ai/run') as repeated:
+                button('Send').click()
+            assert repeated.value.ok, repeated.value.status
+            assert repeated.value.json()['answer'] == original
+            p.locator('.ch-answer').nth(iteration).wait_for()
+        assert not p.locator('.ch-answer details').count()
+        assert p.locator('.ch-answer').count() == 10
+        assert not p.locator('.ch-plan').count()
+        print(width, '10 identical complete introductions', flush=True)
         button('New conversation').click()
         print(width, 'Action previews', flush=True)
         for question, (kind, day, _) in proposals.items():

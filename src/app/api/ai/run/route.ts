@@ -1,3 +1,4 @@
+import { presentationFor } from "../../../../lib/ai/presentation";
 import { localClock, homeReply } from "../../../../lib/ai/temporal";
 import { productIntroduction } from "../../../../lib/ai/capabilities";
 import { discussNotePhoto } from "../../../../lib/workspace/note-vision";
@@ -12,7 +13,7 @@ import { listPersonalCalendarEvents } from "../../../../lib/calendar/server-serv
 import { NextResponse, type NextRequest } from "next/server";
 import { createClient } from "../../../../lib/supabase/server";
 import { isSupabaseConfigured } from "../../../../lib/supabase/config";
-import { AIConfigurationError, AIProviderError, rephraseDailyQuestion, runPartnerFollowUpWithOpenAI, runPartnerWithOpenAI, summarizeWeeklyReview } from "../../../../lib/ai/openai";
+import { AIConfigurationError, AIProviderError, classifyOverview, rephraseDailyQuestion, runPartnerFollowUpWithOpenAI, runPartnerWithOpenAI, summarizeWeeklyReview } from "../../../../lib/ai/openai";
 import { isAppLocale } from "../../../../i18n/config";
 import { isObject } from "../../../../lib/workspace/browser-records";
 import { isDailyQuestionKind } from "../../../../lib/workspace/daily-question";
@@ -26,6 +27,7 @@ import {
   partnerRoleFromStoredId,
   partnerRoleToStoredId,
   validateAIASKOutput,
+  type AIASKRunRequest,
   type PartnerFollowUpMessage,
   type NotesChatAction,
   type PartnerRole,
@@ -246,8 +248,6 @@ export async function POST(request: NextRequest) {
   const clock = localClock(zone || calendarZone, now);
   const homePreview = request.headers.get("X-AIASK-Home") === "1" && !followUp?.plannerChat && !followUp?.notesChat;
   const introduction = productIntroduction(runRequest.input.userMessage);
-  const localReply = introduction && { result: introduction, answer: introduction.perspective, model: "aiask-registry",
-    plannerChange: undefined, notesActions: [], usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 } };
   const preferences = followUp?.input.context?.userPreferences;
   const lookup = calendarZone && followUp ? lookupKind(followUp.input.userMessage,
     localParts(now.toISOString(), calendarZone).date, preferences?.scope === "both" ? "both" : preferences?.scope === "todos" ? "todos" : "calendar") : null;
@@ -267,7 +267,7 @@ export async function POST(request: NextRequest) {
   if (original && (!isObject(body) || body.expectedUserId !== userId || followUp?.notesChat || followUp?.plannerChat || followUp?.workspaceNotesScope)) {
     return jsonError(400, "invalid_document_context", "Select the file in Letters & Documents.");
   }
-  const contextRequested = Boolean(contextOptions && Object.values(contextOptions).some(Boolean));
+  const contextRequested = !introduction && Boolean(contextOptions && Object.values(contextOptions).some(Boolean));
   let contextReceipt: Awaited<ReturnType<typeof buildAuthenticatedAIWorkspaceContext>>["receipt"] | undefined;
 
   if (contextRequested || selectedIdeaId || selectedDocumentId) {
@@ -303,6 +303,11 @@ export async function POST(request: NextRequest) {
     }
   }
 
+  const style = presentationFor(runRequest.input.userMessage, {
+    introduction: !!introduction, document: !!original, proactive: !!contextOptions?.proactive,
+    detailed: runRequest.input.responseMode === "detailed",
+  });
+  const firstChat = !followUp && (homePreview || request.headers.get("X-AIASK-Chat") === "1") && (style === "conversation" || style === "document");
   let idea = followUp?.originalIdea ?? runRequest.input.userMessage;
   let notesContextMarker: string | null = followUp?.notesContextKey
     ? `AIASK context scope: ${followUp.notesContextKey}`
@@ -429,10 +434,10 @@ export async function POST(request: NextRequest) {
           .select("content,metadata,kind").eq("user_id", userId).eq("conversation_id", conversationId)
           .eq("reply_to_message_id", message.id).eq("role", "assistant").maybeSingle();
         if (readError) throw readError;
-        if (reply && reply.kind === (followUp ? "follow_up" : "structured_response")) {
+        if (reply && reply.kind === (followUp || firstChat ? "follow_up" : "structured_response")) {
           return NextResponse.json({ partnerRole: requestRole, role: requestRole, conversationId, userMessageId: message.id,
             response: { summary: reply.content.slice(0, 5000), content: reply.content }, saved: true,
-            ...(followUp ? { answer: reply.content } : { result: reply.metadata?.structuredResponse }),
+            ...(followUp || firstChat ? { answer: reply.content } : { result: reply.metadata?.structuredResponse }),
           }, { headers: { "Cache-Control": "no-store" } });
         }
       }
@@ -500,8 +505,16 @@ export async function POST(request: NextRequest) {
 
   const startedAt = Date.now();
   try {
-    if (followUp) {
-      const { data: storedMessages, error: historyError } = lookup && lookup !== "reminder" ? { data: [], error: null } : await supabase.from("ai_conversation_messages")
+    const overview = introduction ?? await classifyOverview(userMessageContent, request.signal);
+    const localReply = overview && { result: overview, answer: overview.perspective, model: "aiask-registry",
+      plannerChange: undefined, notesActions: [], usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 } };
+    // Keep the first user message as the history anchor. Natural replies use
+    // the existing prose contract, with no synthetic user turn or role template.
+    const exchange: Extract<AIASKRunRequest, { kind: "follow_up" }> | null = followUp ?? (firstChat ? {
+      kind: "follow_up", input: runRequest.input, originalIdea: userMessageContent, perspectiveContext: "", history: [],
+    } : null);
+    if (exchange) {
+      const { data: storedMessages, error: historyError } = localReply || firstChat || (lookup && lookup !== "reminder") ? { data: [], error: null } : await supabase.from("ai_conversation_messages")
         .select("role,content,status,kind")
         .eq("conversation_id", conversationId)
         .eq("user_id", userId)
@@ -514,58 +527,59 @@ export async function POST(request: NextRequest) {
         .reverse()
         .map(message => ({ role: message.role as "user" | "assistant", content: message.content.slice(0, 1200) }));
       let calendarAnswer: string | null = null;
-      if (calendarZone && lookup) {
+      if (!localReply && calendarZone && lookup) {
         try {
-          const message = followUp.input.userMessage;
+          const message = exchange.input.userMessage;
           if (lookup === "calendar") {
             const result = cloudCalendarQuery(message, await listPersonalCalendarEvents(userId), calendarZone, now);
-            followUp.input.context = result.context;
+            exchange.input.context = result.context;
             calendarAnswer = result.answer;
           } else {
             const [tasks, events] = await Promise.all([
               listPersonalTasks(userId), lookup === "tasks" ? [] : listPersonalCalendarEvents(userId),
             ]);
             const previous = storedHistory.filter(item => item.role === "assistant").at(-1)?.content;
-            followUp.input.context = plannerSnapshot(message, calendarZone, now, localCalendarRecords(events, calendarZone), tasks, previous);
+            exchange.input.context = plannerSnapshot(message, calendarZone, now, localCalendarRecords(events, calendarZone), tasks, previous);
           }
-          followUp.input.context.verifiedPlannerSources = lookup === "tasks" ? ["tasks"] : lookup === "calendar" ? ["calendar"] : ["tasks", "calendar"];
-          if (lookup === "reminder") followUp.input.context.userPreferences = { notificationPermission: preferences?.notificationPermission };
+          exchange.input.context.verifiedPlannerSources = lookup === "tasks" ? ["tasks"] : lookup === "calendar" ? ["calendar"] : ["tasks", "calendar"];
+          if (lookup === "reminder") exchange.input.context.userPreferences = { notificationPermission: preferences?.notificationPermission };
         } catch {
           await setUserMessageStatus(supabase, userId, userMessageId, "failed");
           return jsonError(503, lookup === "calendar" ? "calendar_unavailable" : "planner_unavailable",
             "The requested planner records could not be verified. Please retry.", undefined, { conversationId, userMessageId, historySaved: true });
         }
       }
-      followUp.input.context = { ...followUp.input.context, currentDate: clock.date, serverZone: clock.timeZone, homePreview };
+      exchange.input.context = { ...exchange.input.context, currentDate: clock.date, serverZone: clock.timeZone, homePreview };
       const completion = localReply ?? (photoNote
-        ? await discussNotePhoto(userId, photoNote, followUp.input.userMessage, storedHistory, clock.timeZone)
+        ? await discussNotePhoto(userId, photoNote, exchange.input.userMessage, storedHistory, clock.timeZone)
         : original
-        ? await analyzeDocument(supabase, userId, original, followUp.input.userMessage, followUp.input.context, storedHistory, true)
+        ? await analyzeDocument(supabase, userId, original, exchange.input.userMessage, exchange.input.context, storedHistory, true)
         : calendarAnswer ? {
         answer: calendarAnswer, model: "calendar", plannerChange: undefined, notesActions: undefined,
         usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
       } : await runPartnerFollowUpWithOpenAI(
-        followUp.input,
-        followUp.originalIdea,
-        followUp.perspectiveContext,
-        calendarZone ? [{ role: "user", content: followUp.input.userMessage }] : storedHistory,
-        followUp.plannerChat === true,
-        followUp.notesChat === true,
+        exchange.input,
+        exchange.originalIdea,
+        exchange.perspectiveContext,
+        calendarZone ? [{ role: "user", content: exchange.input.userMessage }] : storedHistory,
+        exchange.plannerChat === true,
+        exchange.notesChat === true,
+        firstChat,
       ));
-      const parsed = homePreview ? homeReply(completion.answer, followUp.input.userMessage, clock.timeZone, storedHistory.filter(m => m.role === "user").map(m => m.content)) : undefined;
+      const parsed = homePreview ? homeReply(completion.answer, exchange.input.userMessage, clock.timeZone, storedHistory.filter(m => m.role === "user").map(m => m.content)) : undefined;
       if (parsed) completion.answer = parsed.text;
-      const allowedNoteIds = noteIdsInContext(followUp.perspectiveContext);
-      const notesActions: NotesChatAction[] | null = followUp.notesChat
+      const allowedNoteIds = noteIdsInContext(exchange.perspectiveContext);
+      const notesActions: NotesChatAction[] | null = exchange.notesChat
         ? validateNotesChatActions(completion.notesActions, allowedNoteIds)
         : null;
-      if (followUp.notesChat && !notesActions) throw new AIProviderError("The model provider returned an invalid Notes chat response.");
+      if (exchange.notesChat && !notesActions) throw new AIProviderError("The model provider returned an invalid Notes chat response.");
       const outputCandidate = {
         partnerRole: requestRole,
         role: requestRole,
         response: { summary: completion.answer.slice(0, 5000), content: completion.answer },
         answer: completion.answer,
-        ...(followUp.plannerChat && !calendarZone && completion.plannerChange ? { plannerChange: completion.plannerChange } : {}),
-        ...(followUp.notesChat ? { suggestions: notesActions ?? [] } : {}),
+        ...(exchange.plannerChat && !calendarZone && completion.plannerChange ? { plannerChange: completion.plannerChange } : {}),
+        ...(exchange.notesChat ? { suggestions: notesActions ?? [] } : {}),
         usage: completion.usage,
         model: completion.model,
         conversationId,
@@ -584,8 +598,8 @@ export async function POST(request: NextRequest) {
           ...(original ? { sourceDocumentId: original } : {}),
           model: completion.model,
           usage: completion.usage,
-          ...(followUp.plannerChat && !calendarZone && completion.plannerChange ? { plannerChange: completion.plannerChange } : {}),
-          ...(followUp.notesChat ? { notesActions: notesActions ?? [] } : {}),
+          ...(exchange.plannerChat && !calendarZone && completion.plannerChange ? { plannerChange: completion.plannerChange } : {}),
+          ...(exchange.notesChat ? { notesActions: notesActions ?? [] } : {}),
           ...(contextReceipt ? { workspaceContextReceipt: contextReceipt } : {}),
         },
       );

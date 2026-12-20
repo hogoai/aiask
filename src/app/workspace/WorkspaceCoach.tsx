@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useTranslations } from "next-intl";
 import { ChevronDown, Send, Sparkles } from "lucide-react";
 import MarkdownContent from "../partners/MarkdownContent";
+import { additionalSections } from "../../lib/ai/presentation";
 import { formatPartnerResponse } from "../../lib/ai/conversations";
 import { PARTNER_ROLE_ID, type PartnerResponse } from "../../lib/ai/contracts";
 import type { AIConversation } from "../../lib/ai/conversations";
@@ -247,7 +248,7 @@ export default function WorkspaceCoach({ ideas, planner, onShowHistory, workflow
       {messages.length === 0 && !loading && <p className="workspace-coach-empty">Your Workspace follows your lead. Ask for a reflection, or choose a question above.</p>}
       {messages.map(message => <article className={"workspace-coach-message " + message.role} key={message.id}>
         <div className="workspace-coach-message-meta"><b>{message.role === "user" ? ui("you") : ui("partner")}</b>{message.role === "user" && message.status === "pending" && <span>Sending...</span>}{message.role === "user" && message.status === "failed" && <span>Not completed</span>}</div>
-        {message.role === "user" ? <p className="workspace-coach-user-text">{message.content}</p> : message.result ? <div className="workspace-coach-result">
+        {message.role === "user" ? <p className="workspace-coach-user-text">{message.content}</p> : message.result && additionalSections(message.result).length ? <div className="workspace-coach-result">
           <section><h3>What I notice</h3><p>{message.result.perspective}</p></section>
           {message.result.opportunities.length > 0 && <section><h3>Ways to improve</h3><ul>{message.result.opportunities.map((item, index) => <li key={index}>{item}</li>)}</ul></section>}
           {message.result.risks.length > 0 && <section><h3>What may get in the way</h3><ul>{message.result.risks.map((item, index) => <li key={index}>{item}</li>)}</ul></section>}
