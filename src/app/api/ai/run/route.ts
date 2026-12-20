@@ -251,6 +251,8 @@ export async function POST(request: NextRequest) {
   const now = new Date();
   const clock = localClock(zone || calendarZone, now);
   const homePreview = request.headers.get("X-AIASK-Home") === "1" && !followUp?.plannerChat && !followUp?.notesChat;
+  const actionSuggestions = (homePreview || request.headers.get("X-AIASK-Action-Suggestions") === "1") &&
+    !followUp?.plannerChat && !followUp?.notesChat;
   const introduction = productIntroduction(runRequest.input.userMessage);
   const preferences = followUp?.input.context?.userPreferences;
   const lookup = calendarZone && followUp ? lookupKind(followUp.input.userMessage,
@@ -506,6 +508,7 @@ export async function POST(request: NextRequest) {
         if (reply && reply.kind === (followUp || firstChat ? "follow_up" : "structured_response")) {
           return NextResponse.json({ partnerRole: requestRole, role: requestRole, conversationId, userMessageId: message.id,
             contextReceipt: reply.metadata?.workspaceContextReceipt,
+            ...(reply.metadata?.proposal ? { proposal: reply.metadata.proposal } : {}),
             response: { summary: reply.content.slice(0, 5000), content: reply.content }, saved: true,
             ...(followUp || firstChat ? { answer: reply.content } : { result: reply.metadata?.structuredResponse }),
           }, { headers: { "Cache-Control": "no-store" } });
@@ -621,7 +624,7 @@ export async function POST(request: NextRequest) {
             "The requested planner records could not be verified. Please retry.", undefined, { conversationId, userMessageId, historySaved: true });
         }
       }
-      exchange.input.context = { ...exchange.input.context, currentDate: clock.date, serverZone: clock.timeZone, homePreview };
+      exchange.input.context = { ...exchange.input.context, currentDate: clock.date, serverZone: clock.timeZone, homePreview: actionSuggestions };
       const completion = localReply ?? (photoNote
         ? await discussNotePhoto(userId, photoNote, exchange.input.userMessage, storedHistory, clock.timeZone)
         : original
@@ -638,7 +641,7 @@ export async function POST(request: NextRequest) {
         exchange.notesChat === true,
         firstChat || automatic,
       ));
-      const parsed = homePreview && !direct ? homeReply(completion.answer, exchange.input.userMessage, clock.timeZone, storedHistory.filter(m => m.role === "user").map(m => m.content)) : undefined;
+      const parsed = actionSuggestions && !direct ? homeReply(completion.answer, exchange.input.userMessage, clock.timeZone, storedHistory.filter(m => m.role === "user").map(m => m.content)) : undefined;
       if (parsed) completion.answer = parsed.text;
       const allowedNoteIds = noteIdsInContext(exchange.perspectiveContext);
       const notesActions: NotesChatAction[] | null = exchange.notesChat
@@ -668,6 +671,7 @@ export async function POST(request: NextRequest) {
         completion.answer,
         {
           ...(original ? { sourceDocumentId: original } : {}),
+          ...(parsed?.proposal ? { proposal: parsed.proposal, actionRequestId: userMessageId } : {}),
           ...(ordinary && !contextReceipt && !selectedIdeaId && !original && !bulk ? { generalChat: true } : {}),
           model: completion.model,
           usage: completion.usage,
@@ -691,11 +695,11 @@ export async function POST(request: NextRequest) {
     }
 
     if (!livePartnerId) return jsonError(400, "invalid_partner", "This conversation is unavailable. Reopen AI Partner.");
-    runRequest.input.context = { ...runRequest.input.context, currentDate: clock.date, serverZone: clock.timeZone, homePreview };
+    runRequest.input.context = { ...runRequest.input.context, currentDate: clock.date, serverZone: clock.timeZone, homePreview: actionSuggestions };
     const completion = localReply ?? (original
       ? await analyzeDocument(supabase, userId, original, runRequest.input.userMessage, runRequest.input.context, [], true)
       : await runPartnerWithOpenAI(runRequest.input));
-    const parsed = homePreview ? homeReply(completion.result.perspective, runRequest.input.userMessage, clock.timeZone) : undefined;
+    const parsed = actionSuggestions ? homeReply(completion.result.perspective, runRequest.input.userMessage, clock.timeZone) : undefined;
     if (parsed) {
       completion.result.perspective = parsed.text;
       if (parsed.proposal) {
@@ -724,7 +728,10 @@ export async function POST(request: NextRequest) {
       userMessageId,
       "structured_response",
       responseContent,
-      { ...(original ? { sourceDocumentId: original } : {}), model: completion.model, usage: completion.usage, structuredResponse: completion.result, ...(contextReceipt ? { workspaceContextReceipt: contextReceipt } : {}) },
+      { ...(original ? { sourceDocumentId: original } : {}),
+        ...(parsed?.proposal ? { proposal: parsed.proposal, actionRequestId: userMessageId } : {}),
+        model: completion.model, usage: completion.usage, structuredResponse: completion.result,
+        ...(contextReceipt ? { workspaceContextReceipt: contextReceipt } : {}) },
     );
     console.info("ai.request.completed", {
       role: livePartnerId,

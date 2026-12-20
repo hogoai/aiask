@@ -3,11 +3,12 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ChangeEvent, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { createPortal } from "react-dom";
-import { ArrowLeft, ArrowRight, CalendarDays, Camera, Check, Download, FileText, ImageIcon, ImagePlus, LoaderCircle, Search, Sparkles, Trash2, UploadCloud, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, CalendarDays, Camera, Check, Copy, Download, FileText, ImageIcon, ImagePlus, LoaderCircle, Search, Sparkles, Trash2, UploadCloud, X } from "lucide-react";
 import { createClient } from "../../lib/supabase/client";
 import { isSupabaseConfigured } from "../../lib/supabase/config";
 import { hasValidSignature } from "../../lib/documents/signature";
 import { documentMimeType, safeFileName, savePrivateCapture } from "../../lib/documents/capture";
+import { localPhotoTitle, suggestedDocumentTitle } from "../../lib/documents/titles";
 import { listPrivateDocuments } from "../../lib/documents/client";
 import { extractDocumentText } from "../../lib/documents/extract";
 import OfficeDocumentPreview from "./OfficeDocumentPreview";
@@ -92,6 +93,7 @@ export default function DocumentLibrary({
   const [loading, setLoading] = useState(supabaseConfigured && (Boolean(ownerId) || authState === "loading"));
   const [captureOpen, setCaptureOpen] = useState(openCapture);
   const [classification, setClassification] = useState<DocumentClassification>("Document");
+  const [captureOrigin, setCaptureOrigin] = useState<"camera" | "gallery" | "upload" | null>(null);
   const [title, setTitle] = useState("");
   const [noteText, setNoteText] = useState("");
   const [file, setFile] = useState<File | null>(null);
@@ -266,7 +268,8 @@ export default function DocumentLibrary({
     const requestId = captureRequestId.current ?? crypto.randomUUID();
     captureRequestId.current = requestId;
     try {
-      const data = await savePrivateCapture(userId, file, classification, title, noteText, requestId);
+      const defaultTitle = captureOrigin === "camera" ? localPhotoTitle() : "";
+      const data = await savePrivateCapture(userId, file, classification, title || defaultTitle, noteText, requestId);
       setDocuments(previous => [data as DocumentRecord, ...previous]);
       setTitle("");
       captureAutoTitle.current = null;
@@ -276,6 +279,7 @@ export default function DocumentLibrary({
       capturePreviewObjectUrl.current = null;
       setFilePreviewUrl(null);
       setClassification("Document");
+      setCaptureOrigin(null);
       captureRequestId.current = null;
       selectedFileIdentity.current = null;
       if (fileInput.current) fileInput.current.value = "";
@@ -305,7 +309,10 @@ export default function DocumentLibrary({
     capturePreviewObjectUrl.current = selected.type.startsWith("image/") ? URL.createObjectURL(selected) : null;
     setFilePreviewUrl(capturePreviewObjectUrl.current);
     setFile(selected);
-    const suggestedTitle = selected.name.replace(/\.[^.]+$/, "").slice(0, 180);
+    const origin = event.currentTarget.id === "document-camera" ? "camera"
+      : event.currentTarget.id === "document-gallery" ? "gallery" : "upload";
+    setCaptureOrigin(origin);
+    const suggestedTitle = origin === "camera" ? localPhotoTitle() : selected.name.replace(/\.[^.]+$/, "").slice(0, 180);
     if (!title.trim() || title.trim() === captureAutoTitle.current) {
       setTitle(suggestedTitle);
       captureAutoTitle.current = suggestedTitle;
@@ -315,6 +322,7 @@ export default function DocumentLibrary({
 
   function removeCaptureFile() {
     setFile(null);
+    setCaptureOrigin(null);
     if (capturePreviewObjectUrl.current) URL.revokeObjectURL(capturePreviewObjectUrl.current);
     capturePreviewObjectUrl.current = null;
     setFilePreviewUrl(null);
@@ -400,6 +408,15 @@ export default function DocumentLibrary({
     }
   }
 
+  async function copySuggestedTitle(value: string) {
+    try {
+      await navigator.clipboard.writeText(value);
+      setNotice("Suggested title copied.");
+    } catch {
+      setError("The title could not be copied. Select and copy the suggested text instead.");
+    }
+  }
+
   function sendToPlanner(document: DocumentRecord, nextStep: string, destination: "todos" | "calendar" | "link") {
     try {
       if (destination === "calendar" && onContinueCalendarDraft) {
@@ -433,18 +450,7 @@ export default function DocumentLibrary({
   }
 
   function discussWithTeam(document: DocumentRecord) {
-    try {
-      window.sessionStorage.setItem("aiask-document-team-context", JSON.stringify({
-        ownerId: userId,
-        id: document.id,
-        title: document.title.slice(0, 180),
-        readOriginal: true,
-        office: isOfficeDocumentMimeType(document.mime_type),
-      }));
-      router.push(`/partners?documentContext=1&documentId=${encodeURIComponent(document.id)}`);
-    } catch {
-      setError("The explanation could not be opened in AI Partner. Check this browser’s local storage and try again.");
-    }
+    router.push(`/home?documentId=${encodeURIComponent(document.id)}`);
   }
 
   const currentDocuments = userId === ownerId ? documents : [];
@@ -477,6 +483,7 @@ export default function DocumentLibrary({
         : visibleDocuments.length === 0 ? <div className="documents-empty"><span className="documents-empty-icon"><FileText size={21}/></span><h3>{currentDocuments.length ? "No documents match this search." : "Your private library is ready."}</h3><p>{currentDocuments.length ? "Try another search." : "Capture a letter, photo, Excel or Word file, or Note & Idea to get started."}</p>{userId === ownerId && userId && <button type="button" className="button button-outline-light" onClick={() => setCaptureOpen(true)}>Start a Quick Capture <ArrowRight size={14}/></button>}</div>
         : <div className="documents-list">{visibleDocuments.map(document => {
           const explanation = explanations[document.id];
+          const titleSuggestion = explanation ? suggestedDocumentTitle(explanation.fields) : "";
           const extraction = extracted[document.id];
           const canExtract = supportsDocumentTextExtraction(document.mime_type, document.file_name);
           const needsWordConversion = isLegacyWordDocument(document.mime_type, document.file_name);
@@ -500,6 +507,7 @@ export default function DocumentLibrary({
               {Object.keys(explanation.fields).length > 0 && <dl className="document-fields">{Object.entries(explanation.fields).map(([field, value]) => <div key={field}><dt>{field}</dt><dd>{value}</dd></div>)}</dl>}
               {explanation.questions.length > 0 && <div><strong>Questions to check</strong><ul>{explanation.questions.map((item, index) => <li key={`${index}-${item}`}>{item}</li>)}</ul></div>}
               {explanation.risks.length > 0 && <div><strong>Uncertainties</strong><ul>{explanation.risks.map((item, index) => <li key={`${index}-${item}`}>{item}</li>)}</ul></div>}
+              {titleSuggestion && <div className="document-title-suggestion"><div><strong>Suggested title</strong><span>{titleSuggestion}</span><small>Your saved title is unchanged.</small></div><button type="button" onClick={() => void copySuggestedTitle(titleSuggestion)}><Copy size={13}/>Copy title</button></div>}
               <div className="document-next-step"><strong>AI Partner</strong><p>Ask about this file. Each question shares the selected source with DeepSeek. For later PDF pages, specify a page number.</p></div>
               {explanation.hasSuggestion && explanation.nextStep && !dismissedSuggestions.includes(suggestionKey(document.id, explanation.nextStep)) && <div className="document-next-step"><strong>Suggested next step</strong><p>{explanation.nextStep}</p><div><button type="button" onClick={() => sendToPlanner(document, explanation.nextStep, "todos")}>Create To-do</button><button type="button" onClick={() => sendToPlanner(document, explanation.nextStep, "calendar")}><CalendarDays size={13}/>Add to Calendar</button><button type="button" onClick={() => sendToPlanner(document, explanation.nextStep, "link")}>Link existing task</button><button type="button" onClick={() => dismissSuggestion(document, explanation.nextStep)}>Dismiss suggestion</button></div><small>Review and edit the details in the planner. Nothing is created until you submit the form. Dates and reminders are left for you to choose.</small></div>}
             </div>}

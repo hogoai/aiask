@@ -13,10 +13,13 @@ import { useRouter } from "next/navigation";
 import MarkdownContent from "./MarkdownContent";
 import FollowUpComposer from "./FollowUpComposer";
 import { WorkflowConnect } from "../workspace/WorkflowConnection";
+import PlanCard from "../home/PlanCard";
 import { isPartnerResponse, type ConversationMessage } from "../../lib/ai/conversations";
 import { PARTNER_ROLE_ID, validateAIASKOutput, type PartnerResponse, type PartnerRole } from "../../lib/ai/contracts";
 import { readAIContextReceipt, describeAIContextReceipt } from "../../lib/ai/context-receipt";
 import type { AIContextReceipt } from "../../lib/ai/context-engine";
+import { checkPlan, draftPlanFromProposal, isDuplicateConfirmedPlan, type DraftPlan } from "../../lib/ai/plan";
+import { saveConfirmedPlan } from "../../lib/ai/confirmed-plan";
 import { AI_ROLE_REGISTRY } from "../../lib/ai/roles";
 import { IDEA_KEY, PLANNER_KEY, readWorkspaceRecords, type IdeaRecord } from "../../lib/workspace/browser-records";
 import { selectedOfficeText } from "../../lib/documents/client";
@@ -27,13 +30,13 @@ import "./partners.css";
 
 type SavedIdea = Pick<IdeaRecord, "id" | "text" | "createdAt" | "status" | "type">;
 type AIUsage = { model: string; totalTokens: number | null };
-type FollowUpMessage = { role: "user" | "assistant"; content: string };
+type FollowUpMessage = { role: "user" | "assistant"; content: string; plan?: DraftPlan };
 type PastSession = { id: string; title: string; partnerRole: PartnerId; updatedAt: string };
 type WorkspaceTab = "team" | "discussion" | "summary" | "next-steps";
 type ConversationSaveStatus = "idle" | "saving" | "saved" | "failed";
 type PendingReply =
-  | { kind: "structured_response"; result: PartnerResponse; model: string; usage?: Record<string, unknown> }
-  | { kind: "follow_up"; answer: string; model: string; usage?: Record<string, unknown> };
+  | { kind: "structured_response"; result: PartnerResponse; model: string; usage?: Record<string, unknown>; proposal?: unknown; sourceDocumentId?: string }
+  | { kind: "follow_up"; answer: string; model: string; usage?: Record<string, unknown>; proposal?: unknown; sourceDocumentId?: string };
 type FailedRequest = { partnerId: PartnerId; kind: "structured_response" | "follow_up"; conversationId: string; userMessageId: string; question: string };
 type PartnerId = PartnerRole;
 type PartnersExperienceProps = { initialConversationId?: string; initialPartnerId?: string; initialIdeaId?: string; initialDocumentContext?: boolean; initialDocumentContextId?: string };
@@ -101,6 +104,7 @@ export default function PartnersExperience(props: PartnersExperienceProps) {
 function PartnersExperienceContent({ initialConversationId, initialPartnerId, initialIdeaId, initialDocumentContext = false, initialDocumentContextId, workflowAccount }: PartnersExperienceProps & { workflowAccount: AccountScope }) {
   const t = useTranslations("simple");
   const router = useRouter();
+  const { tasks } = useApplication();
   const partnerOwnerId = workflowAccount.status === "ready" ? workflowAccount.userId : null;
   const [savedIdeas, setSavedIdeas] = useState<SavedIdea[]>([]);
   const subscribePlanner = useCallback((onChange: () => void) => partnerOwnerId ? () => {} : subscribeToPlannerStorage(onChange), [partnerOwnerId]);
@@ -130,6 +134,7 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
   const [draftReady, setDraftReady] = useState(false);
   const [draftError, setDraftError] = useState("");
   const [liveResponse, setLiveResponse] = useState<PartnerResponse | null>(null);
+  const [livePlan, setLivePlan] = useState<DraftPlan>();
   const [liveUsage, setLiveUsage] = useState<AIUsage | null>(null);
   const [liveLoading, setLiveLoading] = useState(false);
   const [liveError, setLiveError] = useState("");
@@ -145,6 +150,7 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
   const [failedRequest, setFailedRequest] = useState<FailedRequest | null>(null);
   const [conversationSaveError, setConversationSaveError] = useState("");
   const pendingSend = useRef<{ key: string; id: string } | null>(null);
+  const planSaveLocks = useRef(new Set<string>());
   function messageId(key: string, retryId?: string) {
     if (retryId || pendingSend.current?.key !== key) pendingSend.current = { key, id: retryId ?? crypto.randomUUID() };
     return pendingSend.current.id;
@@ -171,6 +177,7 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
     liveRequest.current = null;
     clearFollowUp();
     setLiveResponse(null);
+    setLivePlan(undefined);
     setContextReceipt(null);
     setLiveUsage(null);
     setLiveError("");
@@ -350,6 +357,7 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
     setLiveError("");
     setLiveNeedsSignIn(false);
     setLiveResponse(null);
+    setLivePlan(undefined);
     setContextReceipt(null);
     setLiveUsage(null);
     setConversationSaveStatus("saving");
@@ -362,12 +370,14 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
     try {
       const storedConversationId = conversationIdsByPartner[partnerId];
       const conversationId = conversationFocusByPartner[partnerId] === focusKey ? storedConversationId : undefined;
+      const requestId = messageId(JSON.stringify([focusKey, partnerId, idea]), retryMessageId);
       const response = await fetch("/api/ai/run", {
         method: "POST",
-        headers: { "X-AIASK-Chat": SIMPLE_MODE ? "1" : "0", "X-AIASK-Zone": Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", "Content-Type": "application/json" },
+        headers: { "X-AIASK-Chat": SIMPLE_MODE ? "1" : "0", "X-AIASK-Action-Suggestions": "1",
+          "X-AIASK-Zone": Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", "Content-Type": "application/json" },
         body: JSON.stringify({
           partnerRole: partnerId,
-          requestId: messageId(JSON.stringify([focusKey, partnerId, idea]), retryMessageId),
+          requestId,
           userMessage: idea,
           ...(partnerOwnerId ? { expectedUserId: partnerOwnerId } : {}),
           ...(selectedIdeaId || selectedDocumentContext || reminderIntent.test(idea) ? { context: {
@@ -407,6 +417,11 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
         throw new Error("The AI service returned an incomplete response. Please try again.");
       }
       const result = data.result;
+      const proposal = payload && typeof payload === "object" ? (payload as { proposal?: unknown }).proposal : undefined;
+      const plan = data.conversationId
+        ? draftPlanFromProposal(proposal, requestId, data.conversationId,
+          selectedDocumentContext ? { id: selectedDocumentContext.id, title: selectedDocumentContext.title } : undefined)
+        : undefined;
       setContextReceipt(readAIContextReceipt((payload as { contextReceipt?: unknown }).contextReceipt));
       if (data.conversationId) {
         setConversationIdsByPartner(current => ({ ...current, [partnerId]: data.conversationId }));
@@ -414,16 +429,22 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
         if (selectedIdeaId) setSessionsRefreshKey(current => current + 1);
       }
       pendingSend.current = null;
-      if (result) setLiveResponse(result);
-      else if (data.answer) setFollowUpMessages([{ role: "assistant", content: data.answer }]);
+      if (result) {
+        setLiveResponse(result);
+        setLivePlan(plan);
+      } else if (data.answer) {
+        setFollowUpMessages([{ role: "assistant", content: data.answer, plan }]);
+      }
       const usage = data.usage;
       const model = data.model || "AI model";
       setLiveUsage({ model, totalTokens: typeof usage?.totalTokens === "number" ? usage.totalTokens : null });
       if (data.saved === false) {
         setConversationSaveStatus("failed");
         setConversationSaveError("The AI answered, but the reply could not be saved.");
-        setPendingReply(result ? { kind: "structured_response", result, model, usage }
-          : { kind: "follow_up", answer: data.answer!, model, usage });
+        setPendingReply(result ? { kind: "structured_response", result, model, usage, proposal,
+          sourceDocumentId: selectedDocumentContext?.id }
+          : { kind: "follow_up", answer: data.answer!, model, usage, proposal,
+            sourceDocumentId: selectedDocumentContext?.id });
         if (data.conversationId && data.userMessageId) setFailedRequest({ partnerId, kind: "structured_response",
           conversationId: data.conversationId, userMessageId: data.userMessageId, question: idea });
       } else {
@@ -463,13 +484,24 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
       const latestStructured = structuredMessages[structuredMessages.length - 1];
       if (latestStructured && isPartnerResponse(latestStructured.metadata?.structuredResponse)) {
         setLiveResponse(latestStructured.metadata.structuredResponse);
+        const sourceId = typeof latestStructured.metadata?.sourceDocumentId === "string" ? latestStructured.metadata.sourceDocumentId : undefined;
+        const actionId = typeof latestStructured.metadata?.actionRequestId === "string" ? latestStructured.metadata.actionRequestId : latestStructured.id;
+        setLivePlan(draftPlanFromProposal(latestStructured.metadata?.proposal, actionId, conversationId,
+          sourceId ? { id: sourceId, title: selectedDocumentContext?.id === sourceId ? selectedDocumentContext.title : "Original document" } : undefined));
         const usage = latestStructured.metadata.usage as { totalTokens?: unknown } | undefined;
         setLiveUsage({ model: typeof latestStructured.metadata.model === "string" ? latestStructured.metadata.model : "AI model", totalTokens: typeof usage?.totalTokens === "number" ? usage.totalTokens : null });
+      } else {
+        setLivePlan(undefined);
       }
 
       setFollowUpMessages(messages
         .filter(message => message.kind === "follow_up")
-        .map(message => ({ role: message.role, content: message.content } as FollowUpMessage)));
+        .map(message => {
+          const sourceId = typeof message.metadata?.sourceDocumentId === "string" ? message.metadata.sourceDocumentId : undefined;
+          const actionId = typeof message.metadata?.actionRequestId === "string" ? message.metadata.actionRequestId : message.id;
+          return { role: message.role, content: message.content, plan: draftPlanFromProposal(message.metadata?.proposal, actionId, conversationId,
+            sourceId ? { id: sourceId, title: selectedDocumentContext?.id === sourceId ? selectedDocumentContext.title : "Original document" } : undefined) } as FollowUpMessage;
+        }));
       const latestFollowUp = messages.filter(message => message.role === "assistant" && message.kind === "follow_up").slice(-1)[0];
       if (latestFollowUp) {
         const usage = latestFollowUp.metadata?.usage as { totalTokens?: unknown } | undefined;
@@ -647,19 +679,21 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
     try {
       const storedConversationId = conversationIdsByPartner[activePartner.id];
       const conversationId = conversationFocusByPartner[activePartner.id] === focusKey ? storedConversationId : undefined;
+      const requestId = messageId(JSON.stringify([focusKey, activePartner.id, "follow_up", question]), retryMessageId);
       const response = await fetch("/api/ai/run", {
         method: "POST",
-        headers: { "X-AIASK-Chat": "1", "X-AIASK-Zone": Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", "Content-Type": "application/json" },
+        headers: { "X-AIASK-Chat": "1", "X-AIASK-Action-Suggestions": "1",
+          "X-AIASK-Zone": Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", "Content-Type": "application/json" },
         body: JSON.stringify({
           mode: "follow_up",
           partnerRole: activePartner.id,
-          requestId: messageId(JSON.stringify([focusKey, activePartner.id, "follow_up", question]), retryMessageId),
+          requestId,
           userMessage: question,
           originalIdea: ideaText.trim(),
           perspectiveContext,
           ...(partnerOwnerId ? { expectedUserId: partnerOwnerId } : {}),
           // Full conversation context is loaded from saved messages by the server.
-          history: nextHistory.map(message => ({ ...message, content: message.content.slice(0, 1200) })),
+          history: nextHistory.map(({ role, content }) => ({ role, content: content.slice(0, 1200) })),
           ...(conversationId ? { conversationId } : {}),
         ...(selectedIdeaId || selectedDocumentContext || reminderIntent.test(question) ? { context: {
           ...(reminderIntent.test(question) ? { userPreferences: browserReminderPreferences(question) } : {}),
@@ -700,6 +734,11 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
       if (!result || result.partnerRole !== activePartner.id || typeof result.answer !== "string") {
         throw new Error("The AI service returned an unexpected follow-up response.");
       }
+      const proposal = (payload as { proposal?: unknown }).proposal;
+      const plan = result.conversationId
+        ? draftPlanFromProposal(proposal, requestId, result.conversationId,
+          selectedDocumentContext ? { id: selectedDocumentContext.id, title: selectedDocumentContext.title } : undefined)
+        : undefined;
       setContextReceipt(readAIContextReceipt((payload as { contextReceipt?: unknown }).contextReceipt));
 
       if (result.conversationId) {
@@ -708,7 +747,7 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
         if (selectedIdeaId) setSessionsRefreshKey(current => current + 1);
       }
       pendingSend.current = null;
-      const completedHistory: FollowUpMessage[] = [...nextHistory, { role: "assistant" as const, content: result.answer }].slice(-8);
+      const completedHistory: FollowUpMessage[] = [...nextHistory, { role: "assistant" as const, content: result.answer, plan }].slice(-8);
       setFollowUpMessages(completedHistory);
       setFollowUpUsage({
         model: result.model || "AI model",
@@ -717,7 +756,8 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
       if (result.saved === false) {
         setConversationSaveStatus("failed");
         setConversationSaveError("The AI answered, but the reply could not be saved.");
-        setPendingReply({ kind: "follow_up", answer: result.answer, model: result.model || "AI model", usage: result.usage });
+        setPendingReply({ kind: "follow_up", answer: result.answer, model: result.model || "AI model", usage: result.usage,
+          proposal, sourceDocumentId: selectedDocumentContext?.id });
         if (result.conversationId && result.userMessageId) {
           setFailedRequest({ partnerId: activePartner.id, kind: "follow_up", conversationId: result.conversationId, userMessageId: result.userMessageId, question });
         }
@@ -737,6 +777,38 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
         followUpRequest.current = null;
         setFollowUpLoading(false);
       }
+    }
+  }
+
+  const actionPlans = useMemo(() => [
+    ...(livePlan ? [livePlan] : []),
+    ...followUpMessages.flatMap(message => message.plan ? [message.plan] : []),
+  ], [livePlan, followUpMessages]);
+
+  function updateActionPlan(id: string, value?: DraftPlan) {
+    setLivePlan(current => current?.id === id ? value : current);
+    setFollowUpMessages(current => current.map(message => message.plan?.id === id ? { ...message, plan: value } : message));
+  }
+
+  async function confirmActionPlan(plan: DraftPlan) {
+    if (!partnerOwnerId || plan.status === "saved" || planSaveLocks.current.has(plan.id)) return;
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+    const { error } = checkPlan(plan, zone);
+    if (error) { updateActionPlan(plan.id, { ...plan, error }); return; }
+    if (isDuplicateConfirmedPlan(plan, actionPlans)) {
+      updateActionPlan(plan.id, { ...plan, error: "Already confirmed in this conversation. Check Planner." });
+      return;
+    }
+    planSaveLocks.current.add(plan.id);
+    updateActionPlan(plan.id, { ...plan, status: "saving", error: undefined });
+    try {
+      await saveConfirmedPlan(plan, partnerOwnerId, tasks, zone);
+      updateActionPlan(plan.id, { ...plan, status: "saved", error: undefined });
+    } catch (error) {
+      updateActionPlan(plan.id, { ...plan, status: "failed",
+        error: error instanceof Error ? error.message : "Save not confirmed. Check Planner or retry this suggestion." });
+    } finally {
+      planSaveLocks.current.delete(plan.id);
     }
   }
 
@@ -827,8 +899,8 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
           <div className="chat-history" aria-live="polite" aria-relevant="additions text">
             {!SIMPLE_MODE && !activePartner && <div className="chat-empty"><MessageCircleQuestion size={20} /><p>Choose a partner above or open a card to start a conversation.</p></div>}
             {activePartner && !liveResponse && followUpMessages.length === 0 && !liveLoading && <div className="chat-empty"><p>{hasIdea ? t("ready") : t("empty")}</p></div>}
-            {liveResponse && <article className="chat-message assistant"><span>{t("partner")}</span><div className="chat-message-response"><MarkdownContent content={liveResponse.perspective} />{responseSections.length > 0 && <details><summary>More details</summary>{responseSections.map(section => <section key={section.title}><h4>{section.title}</h4>{section.content && <MarkdownContent content={section.content} />}{section.items && <ul>{section.items.map((item, index) => <li key={index}>{item}</li>)}</ul>}</section>)}</details>}</div></article>}
-            {followUpMessages.map((message, index) => <article className={`chat-message ${message.role}`} key={`${index}-${message.role}`}><span>{message.role === "user" ? t("you") : t("partner")}</span>{message.role === "assistant" ? <MarkdownContent content={message.content} /> : <p>{message.content}</p>}</article>)}
+            {liveResponse && <article className="chat-message assistant"><span>{t("partner")}</span><div className="chat-message-response"><MarkdownContent content={liveResponse.perspective} />{responseSections.length > 0 && <details><summary>More details</summary>{responseSections.map(section => <section key={section.title}><h4>{section.title}</h4>{section.content && <MarkdownContent content={section.content} />}{section.items && <ul>{section.items.map((item, index) => <li key={index}>{item}</li>)}</ul>}</section>)}</details>}{livePlan && <PlanCard plan={livePlan} update={plan => updateActionPlan(livePlan.id, plan)} save={() => void confirmActionPlan(livePlan)}/>}</div></article>}
+            {followUpMessages.map((message, index) => <article className={`chat-message ${message.role}`} key={`${index}-${message.role}`}><span>{message.role === "user" ? t("you") : t("partner")}</span>{message.role === "assistant" ? <><MarkdownContent content={message.content}/>{message.plan && <PlanCard plan={message.plan} update={plan => updateActionPlan(message.plan!.id, plan)} save={() => void confirmActionPlan(message.plan!)}/>}</> : <p>{message.content}</p>}</article>)}
             {liveLoading && <p className="chat-status" role="status">{t("thinking")}</p>}
             {followUpLoading && <p className="chat-status" role="status">{t("thinking")}</p>}
             {(liveError || followUpError) && <div className="chat-error" role="alert">{liveError || followUpError}{(liveNeedsSignIn || followUpNeedsSignIn) && <> <Link href="/login?next=%2Fpartners">{t("signIn")}</Link></>}{(liveNeedsSignIn || followUpNeedsSignIn) && !conversationStorageNeedsSetup && <button type="button" onClick={retryFailedAIRequest}>Retry</button>}</div>}

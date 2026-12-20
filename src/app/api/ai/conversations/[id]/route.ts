@@ -3,6 +3,7 @@ import { createClient } from "../../../../../lib/supabase/server";
 import { isSupabaseConfigured } from "../../../../../lib/supabase/config";
 import { formatPartnerResponse, isPartnerResponse, type ConversationMessageKind } from "../../../../../lib/ai/conversations";
 import { partnerRoleFromStoredId, validatePlannerChange } from "../../../../../lib/ai/contracts";
+import { isProposal } from "../../../../../lib/ai/plan";
 
 export const runtime = "nodejs";
 
@@ -119,6 +120,16 @@ export async function POST(request: NextRequest, context: RouteContext) {
     }
   } else {
     return jsonError(400, "invalid_reply", "The saved AI response is invalid.");
+  }
+  if (reply.proposal !== undefined) {
+    if (!isProposal(reply.proposal)) return jsonError(400, "invalid_reply", "The Planner suggestion is invalid.");
+    metadata.proposal = reply.proposal;
+    metadata.actionRequestId = body.userMessageId;
+  }
+  if (typeof reply.sourceDocumentId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(reply.sourceDocumentId)) {
+    const { data: source } = await auth.supabase.from("documents").select("id")
+      .eq("id", reply.sourceDocumentId).eq("user_id", auth.userId).maybeSingle();
+    if (source?.id === reply.sourceDocumentId) metadata.sourceDocumentId = source.id;
   }
   const model = typeof reply.model === "string" ? reply.model.trim().slice(0, 120) : "AI model";
   metadata.model = model || "AI model";

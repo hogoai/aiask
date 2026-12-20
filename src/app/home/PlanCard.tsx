@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { checkPlan, type DraftPlan } from "../../lib/ai/plan";
+import Link from "next/link";
 
 export default function PlanCard({ plan, update, save }: {
   plan: DraftPlan; update: (value?: DraftPlan) => void; save: () => void;
@@ -21,7 +22,7 @@ export default function PlanCard({ plan, update, save }: {
     </fieldset> : <><b>{plan.title}</b>{plan.description && <span>{plan.description}</span>}</>}
     <span>{plan.kind === "reminder" && "Reminder · "}{plan.date || "Date needed"} {plan.time} · {zone}</span>
     <small>{plan.basis === "source" ? "From source · verify against original" : plan.basis === "user" ? "From your request" : plan.basis === "uncertain" ? "Needs clarification" : "AI recommendation"}</small>
-    {plan.documentName && <small>Source · {plan.documentName}</small>}
+    {plan.documentId && <small>Source · <Link href={`/?view=documents&documentId=${encodeURIComponent(plan.documentId)}`}>{plan.documentName || "View original document"}</Link></small>}
     {plan.issue && <small>Issued · {plan.issue}</small>}
     {plan.receipt && <small>Receipt · {plan.receipt}</small>}
     {plan.relative && <small>Relative deadline · {plan.relative}</small>}

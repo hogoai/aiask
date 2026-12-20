@@ -2,6 +2,7 @@
 
 import AIDataAccess from "../AIDataAccess";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import PlanCard from "./PlanCard";
 import Link from "next/link";
 import { ArrowUp, CalendarDays, Camera, CheckSquare, ChevronRight, MessageCircle, Paperclip, SlidersHorizontal, Sparkles, StickyNote, X } from "lucide-react";
@@ -24,6 +25,7 @@ const prompts = [
 
 export default function Home() {
   const { owner, account, tasks } = useApplication();
+  const router = useRouter();
   const loading = account.status === "loading";
   const { chat, text, setText, source, setSource } = useHomeDraft();
   const [now, setNow] = useState<Date>();
@@ -36,6 +38,7 @@ export default function Home() {
   const camera = useRef<HTMLInputElement>(null);
   const upload = useRef<HTMLInputElement>(null);
   const feed = useRef<HTMLDivElement>(null);
+  const documentHandoff = useRef("");
   const talking = chat.messages.length > 0;
   const blocked = chat.busy || Boolean(chat.failure) || loading;
   const name = source instanceof File ? source.name : source?.title;
@@ -52,6 +55,32 @@ export default function Home() {
     void loadCloudIdeas(owner).then(data => { if (active) setNotes(data.notes); }).catch(() => { if (active) setNotes(null); });
     return () => { active = false; };
   }, [owner]);
+  useEffect(() => {
+    if (!owner) return;
+    const documentId = new URLSearchParams(window.location.search).get("documentId");
+    if (!documentId || documentHandoff.current === documentId) return;
+    documentHandoff.current = documentId;
+    let active = true;
+    void listPrivateDocuments(owner).then(documents => {
+      if (!active) return;
+      const selected = documents.find(document => document.id === documentId && document.storage_path);
+      if (!selected) {
+        setNotice("That file is no longer available in your private library.");
+      } else if (source && (!("id" in source) || source.id !== selected.id)) {
+        setNotice("Your current attachment is still selected. Remove it before choosing another file.");
+      } else {
+        setSource(selected);
+        setText(current => current.trim() ? current : "Explain this document and help me identify practical next steps.");
+      }
+      router.replace("/home");
+    }).catch(() => {
+      if (active) {
+        setNotice("Your private file could not be loaded. Reopen it from Files and try again.");
+        router.replace("/home");
+      }
+    });
+    return () => { active = false; };
+  }, [owner, router, source, setSource, setText]);
   useEffect(() => {
     if (feed.current) feed.current.scrollTop = feed.current.scrollHeight;
   }, [chat.messages.length, chat.failure, chat.busy]);

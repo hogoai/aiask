@@ -109,7 +109,32 @@ def handle_route(route):
     request = route.request
     path = urlparse(request.url).path
     if path == "/api/documents/explain":
-        route.fulfill(json={"explanation": {"perspective": "Synthetic document summary.", "fields": {}, "questions": [], "risks": [], "hasSuggestion": False, "nextStep": ""}})
+        route.fulfill(json={"explanation": {"perspective": "Synthetic document summary.", "fields": {"document type": "Synthetic payment receipt"}, "questions": [], "risks": [], "hasSuggestion": False, "nextStep": ""}})
+    elif path == "/api/ai/run":
+        body = request.post_data_json
+        route.fulfill(json={
+            "partnerRole": body["partnerRole"], "role": body["partnerRole"],
+            "response": {"summary": "Synthetic letter review.", "content": "Synthetic letter review."},
+            "result": {"perspective": "This synthetic letter asks you to review a payment date.", "questions": [], "risks": [], "opportunities": [], "nextStep": "Review the suggested date.", "uncertainty": []},
+            "usage": {"inputTokens": 0, "outputTokens": 0, "totalTokens": 0}, "model": "mock-model",
+            "conversationId": "123e4567-e89b-42d3-a456-426614174044", "userMessageId": body["requestId"], "saved": True,
+            "proposal": {"kind": "event", "title": "Review payment date", "description": "Review the date in the original letter.",
+                "date": "2099-12-22", "time": "09:00", "basis": "source", "issue": "2026-12-20", "receipt": "",
+                "deadline": "2099-12-22", "relative": ""}
+        })
+    elif path == "/api/ai/access": route.fulfill(json={"enabled": True})
+    elif path == "/api/workspace/tasks": route.fulfill(json={"tasks": []})
+    elif path == "/api/workspace/ideas": route.fulfill(json={"userId": OWNER, "accountEmail": "synthetic@example.invalid", "notes": [], "complete": True, "totalCount": 0})
+    elif path == "/api/workspace/calendar":
+        if request.method == "POST":
+            event = request.post_data_json["event"]
+            route.fulfill(json={"event": {
+                **event, "workspaceId": "synthetic-workspace", "createdAt": NOW, "updatedAt": NOW,
+                "startsAt": "2099-12-22T08:00:00.000Z", "sourceLocalDate": event["scheduledDate"],
+                "sourceLocalTime": event["scheduledTime"], "scheduleResolutionStatus": "resolved", "version": 1
+            }})
+        else: route.fulfill(json={"events": []})
+    elif path == "/api/ai/conversations": route.fulfill(json={"conversations": []})
     elif path == "/auth/v1/user": route.fulfill(json=USER)
     elif path == "/rest/v1/documents":
         if request.method == "POST":
@@ -168,14 +193,21 @@ def mark_synthetic(page):
 with sync_playwright() as pw:
     os.makedirs("mock-screenshots", exist_ok=True)
     browser = pw.chromium.launch(executable_path="/usr/bin/chromium", args=["--no-sandbox"])
-    for width, height in [(390, 844), (820, 1080), (1440, 1000)]:
+    sizes = [(1440, 1000)] if os.environ.get("SMOKE_ONLY_1440") else [(390, 844), (820, 1080), (1440, 1000)]
+    for width, height in sizes:
         RECORDS.clear()
         OBJECTS.clear()
         context = browser.new_context(viewport={"width": width, "height": height}, locale="en-US", timezone_id="Europe/Berlin")
         context.add_cookies([{"name": "sb-127-auth-token", "value": "base64-" + encode(session), "url": BASE}])
         page = context.new_page()
         page.set_default_timeout(12000)
-        page.route("**/*", lambda route: handle_route(route) if route.request.url.startswith(API) or "/api/documents/explain" in route.request.url else route.continue_())
+        page.route("**/*", lambda route: handle_route(route) if route.request.url.startswith(API) or any(path in route.request.url for path in [
+            "/api/documents/explain", "/api/ai/run", "/api/ai/access", "/api/workspace/tasks", "/api/workspace/ideas", "/api/workspace/calendar", "/api/ai/conversations"
+        ]) else route.continue_())
+        page.goto(BASE + "/home")
+        page.locator(".ch-box").wait_for()
+        mark_synthetic(page)
+        page.screenshot(path=f"mock-screenshots/home-{width}.png", animations="disabled")
         page.goto(BASE + "/?view=documents&captureDocument=1")
         modal = page.get_by_role("dialog", name="Save it for when you need it.")
         modal.wait_for()
@@ -189,6 +221,7 @@ with sync_playwright() as pw:
         # Camera selection and cancellation retain the current image.
         camera.set_input_files({"name": "synthetic-letter.png", "mimeType": "image/png", "buffer": PNG})
         modal.get_by_role("img", name="Preview of synthetic-letter.png").wait_for()
+        assert modal.locator("#document-title").input_value() == "Photo · 2026-12-20"
         modal.locator("#document-camera").evaluate("input => input.dispatchEvent(new Event('change', {bubbles:true}))")
         assert modal.get_by_role("img", name="Preview of synthetic-letter.png").count() == 1
         # Gallery replaces the image; retake and remove controls are available.
@@ -226,6 +259,8 @@ with sync_playwright() as pw:
         page.get_by_role("button", name="Close preview").click()
         card.get_by_role("button", name="Explain with AI").click()
         card.get_by_text("Synthetic document summary.").wait_for()
+        card.get_by_text("Synthetic payment receipt").first.wait_for()
+        card.get_by_role("button", name="Copy title").wait_for()
         mark_synthetic(page)
         page.screenshot(path=f"mock-screenshots/document-capture-saved-{width}.png", animations="disabled")
 
@@ -247,7 +282,33 @@ with sync_playwright() as pw:
                 page.locator("article.document-item").filter(has_text=name.rsplit(".", 1)[0]).first.wait_for()
             assert len(RECORDS) == 6, len(RECORDS)
             page.locator("article.document-item").filter(has_text="synthetic-receipt").first.get_by_role("button", name="Discuss in AI Partner").click()
-            page.wait_for_url("**/partners?documentContext=1&documentId=*")
+            page.wait_for_url("**/home")
+            page.locator(".ch-file").get_by_text("synthetic-receipt").wait_for()
+            assert page.get_by_role("textbox", name="Message").input_value() == "Explain this document and help me identify practical next steps."
+            page.get_by_role("button", name="Send").click()
+            page.get_by_role("dialog", name="Share with DeepSeek?").wait_for()
+            page.get_by_role("button", name="Share and send").click()
+            page.get_by_text("Suggested Calendar event").wait_for()
+            page.get_by_role("button", name="Confirm & Save").click()
+            page.get_by_role("status").filter(has_text="Calendar event saved").wait_for()
+            mark_synthetic(page)
+            page.screenshot(path=f"mock-screenshots/document-action-confirmed-{width}.png", animations="disabled")
+            source_id = RECORDS[0]["id"]
+            page.evaluate("""({owner, id, title}) => sessionStorage.setItem("aiask-document-team-context",
+              JSON.stringify({ownerId: owner, id, title, readOriginal: true, office: false}))""",
+              {"owner": OWNER, "id": source_id, "title": RECORDS[0]["title"]})
+            page.goto(f"{BASE}/partners?documentContext=1&documentId={source_id}")
+            try:
+                page.get_by_text(f"Selected source: {RECORDS[0]['title']}").wait_for()
+            except Exception:
+                print("Partner handoff page text:", page.locator("body").inner_text()[:1600], flush=True)
+                raise
+            page.get_by_role("button", name="Ask AI Partner").click()
+            page.get_by_text("Suggested Calendar event").wait_for()
+            page.get_by_role("button", name="Confirm & Save").click()
+            page.get_by_role("status").filter(has_text="Calendar event saved").wait_for()
+            mark_synthetic(page)
+            page.screenshot(path=f"mock-screenshots/partner-action-card-{width}.png", animations="disabled")
         context.close()
         print(f"{width}px document capture PASS (mock account)", flush=True)
     browser.close()

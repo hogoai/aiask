@@ -1,6 +1,6 @@
 import { additionalDetails, presentationFor } from "../../lib/ai/presentation";
-import { checkPlan, type DraftPlan } from "../../lib/ai/plan";
-import { createClientCalendarEvent } from "../../lib/calendar/client";
+import { checkPlan, draftPlanFromProposal, isDuplicateConfirmedPlan, type DraftPlan } from "../../lib/ai/plan";
+import { saveConfirmedPlan } from "../../lib/ai/confirmed-plan";
 import type { useCloudTasks } from "../../lib/tasks/client";
 import { useEffect, useRef, useState } from "react";
 import { PARTNER_ROLE_ID, validateAIASKOutput, type PartnerRole } from "../../lib/ai/contracts";
@@ -112,15 +112,15 @@ export function useConversation(owner: string | null) {
       setThread({ id, lastFile: doc ? { id: doc.id, title: doc.title } : undefined, role: turn.role, original: turn.thread?.original || turn.text,
         perspective: result.result ? JSON.stringify(result.result) : turn.thread?.perspective ?? "" });
       const proposal = payload.proposal;
-      const plan: DraftPlan | undefined = proposal && ["event", "task", "reminder"].includes(proposal.kind) ?
-        { ...proposal, id: turn.requestId, conversation: id, documentId: linked?.id, documentName: linked?.title } : undefined;
+      const plan = draftPlanFromProposal(proposal, turn.requestId, id, linked);
       const style = presentationFor(turn.text, { introduction: result.model === "aiask-registry", action: !!plan, document: !!doc });
       setMessages(previous => [...previous, { role: "assistant", plan, content: result.answer || result.result!.perspective,
         receipt: receiptText(payload.contextReceipt), detail: result.result && style !== "action" && style !== "introduction" ? additionalDetails(result.result) : undefined }]);
       if (result.saved === false) {
         const body = JSON.stringify({ action: "retry_save", userMessageId: result.userMessageId,
           reply: { kind: result.result ? "structured_response" : "follow_up", result: result.result,
-            answer: result.answer, model: result.model, usage: result.usage } });
+            answer: result.answer, model: result.model, usage: result.usage, proposal,
+            sourceDocumentId: plan?.documentId } });
         setFailure({ message: "Reply received but not saved.", retry: () => recover(id, body), saveOnly: true });
       }
     } catch (error) {
@@ -154,7 +154,12 @@ export function useConversation(owner: string | null) {
       setMessages(history.map(m => {
         const result = m.metadata?.structuredResponse;
         const receipt = receiptText(m.metadata?.workspaceContextReceipt);
-        return isPartnerResponse(result) ? { role: m.role, content: result.perspective, detail: additionalDetails(result), receipt } : { role: m.role, content: m.content, receipt };
+        const proposalId = typeof m.metadata?.actionRequestId === "string" ? m.metadata.actionRequestId : m.id;
+        const sourceDocumentId = typeof m.metadata?.sourceDocumentId === "string" ? m.metadata.sourceDocumentId : undefined;
+        const plan = draftPlanFromProposal(m.metadata?.proposal, proposalId, id,
+          sourceDocumentId ? { id: sourceDocumentId, title: "Original document" } : undefined);
+        return isPartnerResponse(result) ? { role: m.role, content: result.perspective, detail: additionalDetails(result), receipt, plan }
+          : { role: m.role, content: m.content, receipt, plan };
       }));
       const last = history.at(-1);
       if (last?.role === "user" && (last.status === "failed" || last.status === "save_failed")) {
@@ -174,31 +179,17 @@ export function useConversation(owner: string | null) {
   async function savePlan(plan: DraftPlan, tasks: ReturnType<typeof useCloudTasks>) {
     if (!owner || plan.status === "saved" || saving.current.has(plan.id)) return;
     const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-    const { error, instant } = checkPlan(plan, zone);
+    const { error } = checkPlan(plan, zone);
     if (error) { updatePlan(plan.id, { ...plan, error }); return; }
-    const duplicate = messages.some(({ plan: other }) => other && other.id !== plan.id &&
-      (other.status === "saving" || other.status === "saved") && other.kind === plan.kind &&
-      other.date === plan.date && other.time === plan.time && other.title.trim().toLowerCase() === plan.title.trim().toLowerCase());
+    const duplicate = isDuplicateConfirmedPlan(plan, messages.flatMap(message => message.plan ? [message.plan] : []));
     if (duplicate) {
       updatePlan(plan.id, { ...plan, error: "Already confirmed in this conversation. Check Planner." });
       return;
     }
     saving.current.add(plan.id);
     updatePlan(plan.id, { ...plan, status: "saving", error: undefined });
-    const base = { title: plan.title.trim(), description: plan.description.trim(), priority: "onTrack" as const,
-      ideaId: null, sourceDocumentId: plan.documentId ?? null };
     try {
-      if (plan.kind === "event") {
-        const saved = await createClientCalendarEvent(plan.id, owner, { ...base, taskId: null, scheduledDate: plan.date,
-          scheduledTime: plan.time || null, timezoneName: zone });
-        // The RPC generates its own row ID. The supplied ID is an idempotency key.
-        if (!saved.id) throw new Error();
-      } else {
-        const saved = await tasks.create(plan.id, { ...base, status: "open", dueDate: plan.kind === "reminder" ? plan.deadline || null : plan.date,
-          remindAt: plan.kind === "reminder" ? instant : null, remindedAt: null, reminderPending: false,
-          completedAt: null, originConversationId: plan.conversation });
-        if (!saved.id) throw new Error();
-      }
+      await saveConfirmedPlan(plan, owner, tasks, zone);
       updatePlan(plan.id, { ...plan, status: "saved" });
     } catch {
       updatePlan(plan.id, { ...plan, status: "failed", error: "Save not confirmed. Check Planner or retry this suggestion." });
