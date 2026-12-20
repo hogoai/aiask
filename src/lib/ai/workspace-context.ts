@@ -36,12 +36,12 @@ function sourceData(records: AIContextCandidate[], truncated: boolean): AIContex
   return { status: truncated ? "incomplete" : records.length ? "ready" : "empty", records };
 }
 
-function activeWorkflowRecords(value: unknown, ownerId: string, role: PartnerRole): { records: AIContextCandidate[]; incomplete: boolean; proactiveEnabled: boolean } {
+export function activeWorkflowRecords(value: unknown, ownerId: string, role?: PartnerRole): { records: AIContextCandidate[]; incomplete: boolean; proactiveEnabled: boolean } {
   if (!isCloudWorkflowState(value, ownerId)) throw new Error("workflow_state_invalid");
   const state = value as WorkflowState;
   const activeCases = state.cases
     .filter(item => !["resolved", "dismissed", "snoozed"].includes(item.workflowStatus))
-    .filter(item => item.assignedRoleId === role)
+    .filter(item => !role || item.assignedRoleId === role)
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const records: AIContextCandidate[] = [];
   if (state.settings) {

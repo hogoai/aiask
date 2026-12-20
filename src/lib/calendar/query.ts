@@ -24,7 +24,7 @@ export function calendarRange(message: string, today: string) {
   const day = (offset: number) => key(new Date(date.getTime() + offset * 86400000));
   const month = (offset: number) => key(new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + offset, 1)));
   const text = message.toLowerCase();
-  const remaining = /剩|还有|還有|余下|接下来|remaining|rest of|upcoming|left|noch/.test(text);
+  const remaining = /剩|还有|還有|余下|接下来|remain\b|remaining|rest of|upcoming|left|noch/.test(text);
   if (/下个?月|下個月|next month|le mois prochain|próximo mes|nächste[nm]? monat/.test(text)) return { start: month(1), end: month(2) };
   if (/本月|这月|這月|这[个個]月|這個月|this month|ce mois|este mes|diese[nm]? monat/.test(text))
     return { start: remaining ? today : month(0), end: month(1), remaining };
@@ -33,6 +33,9 @@ export function calendarRange(message: string, today: string) {
     return { start: day(monday + 7), end: day(monday + 14) };
   if (/[本这這][周週]|这星期|this week|cette semaine|esta semana|diese[rn]? woche/.test(text))
     return { start: remaining ? today : day(monday), end: day(monday + 7), remaining };
+  if (/昨天|yesterday|gestern/.test(text)) return { start: day(-1), end: today };
+  if (/上周|last week|letzte woche/.test(text)) return { start: day(monday - 7), end: day(monday) };
+  if (/上个?月|last month|letzten monat/.test(text)) return { start: month(-1), end: month(0) };
   if (/明天|明日|\btomorrow\b|\bmorgen\b/.test(text)) return { start: day(1), end: day(2) };
   if (/今天|今日|\btoday\b|\bheute\b/.test(text)) return { start: today, end: day(1), remaining };
   const namedMonth = text.match(/\b(january|february|march|april|may|june|july|august|september|october|november|december)\s+(\d{4})\b/);
@@ -40,6 +43,8 @@ export function calendarRange(message: string, today: string) {
     const index = "january february march april may june july august september october november december".split(" ").indexOf(namedMonth[1]);
     return { start: key(new Date(Date.UTC(+namedMonth[2], index, 1))), end: key(new Date(Date.UTC(+namedMonth[2], index + 1, 1))) };
   }
+  const civil = text.match(/(?:^|[^年\d])(\d{1,2})月(\d{1,2})[日号]/);
+  if (civil) return calendarRange(today.slice(0, 4) + "-" + civil[1] + "-" + civil[2], today);
   const explicit = text.match(/(\d{4})[-年](\d{1,2})(?:[-月](\d{1,2}))?/);
   if (explicit) {
     const [, year, m, d] = explicit.map(Number);
@@ -55,10 +60,11 @@ export function calendarRange(message: string, today: string) {
 // Keep direct inventories deterministic. Leave analysis and named-event questions to the planner.
 function inventoryLanguage(message: string) {
   const text = message.toLowerCase().replace(/[?？!！。.,，\s]+$/g, "").trim();
-  if (/^(请问|请列出|列出|看看|帮我看看|告诉我)?(我|我的)?(今天|明天|本周|这周|下周|本月|这个月|下个月|下月|接下来|近期|即将到来)(我|我的)?(还|剩余|剩下)?(有|有没有)?(哪些|什么)?的?(日程|行程|安排|活动|会议安排)?(吗|呢)?$/.test(text)) return "zh";
-  if (/^(was steht|welche termine habe ich|habe ich termine|meine termine) (heute|morgen|diese woche|nächste woche|diesen monat|nächsten monat)( in meinem kalender)?$/.test(text)) return "de";
+  if (/^(?:请)?(?:帮我)?(?:看看|查一下|查询)?(?:我)?(?:\d{4}年)?\d{1,2}月\d{1,2}[日号](?:我)?有(?:什么|哪些)(?:安排|日程|行程|活动)$/.test(text)) return "zh";
+  if (/^(请看看|请问|请列出|列出|看看|帮我看看|告诉我)?(我|我的)?(今天|明天|本周|这周|下周|本月|这个月|下个月|下月|接下来|近期|即将到来)(我|我的)?(还|剩余|剩下)?(有|有没有)?(哪些|什么)?的?(日程|行程|安排|活动|会议安排)?(吗|呢)?$/.test(text)) return "zh";
+  if (/^(was steht|welche termine habe ich|habe ich termine|meine termine) (noch )?(heute|morgen|diese woche|nächste woche|diesen monat|nächsten monat)( in meinem kalender)?$/.test(text)) return "de";
   const words = text.replace(/^(what('s| is| are)|show( me)?|list|do i have|are there) /, "").split(/\s+/);
-  const inventory = new Set("on in my the of rest any remaining event events calendar appointment appointments schedule plans today tomorrow this next week month upcoming coming up left for i have do".split(" "));
+  const inventory = new Set("what on in my the of rest any remain remaining event events calendar appointment appointments schedule plans today tomorrow this next week month upcoming coming up left for i have do".split(" "));
   if (words.every(word => inventory.has(word))) return "en";
   return null;
 }
@@ -88,7 +94,7 @@ export function queryCalendar(message: string, events: readonly Event[], zone: s
     relevantCalendarItems: records.map(record => JSON.stringify(record)),
   };
   const language = inventoryLanguage(message);
-  if (!language) return { context, answer: null };
+  if (!language) return { context, answer: null, shown: records.length };
   const zh = language === "zh";
   const de = language === "de";
   const lines: string[] = [];
@@ -101,9 +107,10 @@ export function queryCalendar(message: string, events: readonly Event[], zone: s
     if (length > 18000) break;
     lines.push(line);
   }
+  const shown = lines.length;
   if (lines.length < matches.length) lines.push(zh ? `仅显示前 ${lines.length} 项，共 ${matches.length} 项。` :
     de ? `Die ersten ${lines.length} von ${matches.length} Terminen.` : `Showing the first ${lines.length} of ${matches.length} events.`);
-  return { context, answer: lines.join("\n") || (zh ? "这个时间范围内没有日历日程。" : de ? "Keine Termine in diesem Zeitraum." : "No calendar events in this period.") };
+  return { context, shown, answer: lines.join("\n") || (zh ? "这个时间范围内没有日历日程。" : de ? "Keine Termine in diesem Zeitraum." : "No calendar events in this period.") };
 }
 
 export function localCalendarRecords(events: CalendarEventRecord[], zone: string) {

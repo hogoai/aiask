@@ -1,5 +1,6 @@
 "use client";
 
+import AIDataAccess from "../AIDataAccess";
 import { browserReminderPreferences, reminderIntent } from "../../lib/ai/capabilities";
 import { additionalSections } from "../../lib/ai/presentation";
 import { routeRoles } from "../../lib/ai/role-router";
@@ -26,7 +27,6 @@ import "./partners.css";
 
 type SavedIdea = Pick<IdeaRecord, "id" | "text" | "createdAt" | "status" | "type">;
 type AIUsage = { model: string; totalTokens: number | null };
-type WorkspaceContextOptions = { notes: boolean; tasks: boolean; calendar: boolean; proactive: boolean };
 type FollowUpMessage = { role: "user" | "assistant"; content: string };
 type PastSession = { id: string; title: string; partnerRole: PartnerId; updatedAt: string };
 type WorkspaceTab = "team" | "discussion" | "summary" | "next-steps";
@@ -64,7 +64,6 @@ const partners: Partner[] = Object.values(AI_ROLE_REGISTRY).map(role => ({
   ...partnerPresentation[role.id],
 }));
 
-const DEFAULT_WORKSPACE_CONTEXT_OPTIONS: WorkspaceContextOptions = { notes: false, tasks: false, calendar: false, proactive: false };
 const PLANNER_STORAGE_MISSING = "\u0000aiask-planner-missing";
 const PLANNER_STORAGE_UNAVAILABLE = "\u0000aiask-planner-unavailable";
 
@@ -117,7 +116,6 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
   const [ideaText, setIdeaText] = useState("");
   const [selectedIdeaId, setSelectedIdeaId] = useState("");
   const [selectedDocumentContext, setSelectedDocumentContext] = useState<{ id: string; title: string; office: boolean } | null>(null);
-  const [workspaceContextOptions, setWorkspaceContextOptions] = useState<WorkspaceContextOptions>(DEFAULT_WORKSPACE_CONTEXT_OPTIONS);
   const [contextReceipt, setContextReceipt] = useState<AIContextReceipt | null>(null);
   const [storageReady, setStorageReady] = useState(false);
   const [activePartnerId, setActivePartnerId] = useState<PartnerId | null>(() => getPartner(initialPartnerId as PartnerId)?.id ?? PARTNER_ROLE_ID.guide);
@@ -371,7 +369,6 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
           partnerRole: partnerId,
           requestId: messageId(JSON.stringify([focusKey, partnerId, idea]), retryMessageId),
           userMessage: idea,
-          workspaceContextOptions,
           ...(partnerOwnerId ? { expectedUserId: partnerOwnerId } : {}),
           ...(selectedIdeaId || selectedDocumentContext || reminderIntent.test(idea) ? { context: {
             ...(reminderIntent.test(idea) ? { userPreferences: browserReminderPreferences(idea) } : {}),
@@ -652,7 +649,7 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
       const conversationId = conversationFocusByPartner[activePartner.id] === focusKey ? storedConversationId : undefined;
       const response = await fetch("/api/ai/run", {
         method: "POST",
-        headers: { "X-AIASK-Zone": Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", "Content-Type": "application/json" },
+        headers: { "X-AIASK-Chat": "1", "X-AIASK-Zone": Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", "Content-Type": "application/json" },
         body: JSON.stringify({
           mode: "follow_up",
           partnerRole: activePartner.id,
@@ -660,7 +657,6 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
           userMessage: question,
           originalIdea: ideaText.trim(),
           perspectiveContext,
-          workspaceContextOptions,
           ...(partnerOwnerId ? { expectedUserId: partnerOwnerId } : {}),
           // Full conversation context is loaded from saved messages by the server.
           history: nextHistory.map(message => ({ ...message, content: message.content.slice(0, 1200) })),
@@ -773,15 +769,7 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
             {(selectedDocumentContext || selectedNote) && <div className="focus-meta"><span>{selectedDocumentContext ? "Selected file" : selectedNote ? selectedNote.type ?? "Saved Note" : "Custom focus"}</span><span>{selectedDocumentContext ? "Shared with DeepSeek on send" : selectedNote ? "Linked to its source record" : "Not linked to a saved Note"}</span></div>}
             {selectedDocumentContext && <div className="selected-document-context" role="status"><span>Selected source: <Link href={`/?view=documents&documentId=${encodeURIComponent(selectedDocumentContext.id)}`}>{selectedDocumentContext.title}</Link></span><button type="button" onClick={() => { setSelectedDocumentContext(null); setSelectedIdeaId(""); setIdeaText(""); clearLiveResponse(); }}>Remove selected document</button><small>Each send shares images, up to four PDF pages or an Office text excerpt with DeepSeek. Ask for a specific PDF page by number.</small></div>}
             <p className="workspace-privacy-note">{t("privacy")}</p>
-          <details className="partner-context"><summary>{t("context")}{Object.values(workspaceContextOptions).some(Boolean) && <span> · {Object.values(workspaceContextOptions).filter(Boolean).length}</span>}</summary>
-          <fieldset className="ai-context-controls" disabled={!partnerOwnerId || liveLoading || followUpLoading}>
-            <legend className="sr-only">{t("context")}</legend>
-            <p>All categories are off by default. Checked categories are summarized from your signed-in Personal Workspace for this request. Full documents and full conversation transcripts are excluded from these categories. A separately selected file is shared on send.</p>
-            <div className="ai-context-options">
-              {([ ["notes", t("notes")], ["tasks", t("tasks")], ["calendar", t("calendar")], ["proactive", t("proactive")] ] as const).map(([source, label]) => <label key={source}><input type="checkbox" checked={workspaceContextOptions[source]} onChange={event => setWorkspaceContextOptions(current => ({ ...current, [source]: event.target.checked }))} />{label}</label>)}
-            </div>
-            {!partnerOwnerId && <small>{t("signedOut")}</small>}
-          </fieldset></details>
+          <AIDataAccess/>
             {activePartner && <button type="button" className="chat-generate-button" onClick={() => void generatePartnerResponse(activePartner.id)} disabled={!hasIdea || liveLoading || followUpLoading}>{liveLoading ? t("thinking") : liveResponse ? t("again") : t("ask")}<Sparkles size={14} /></button>}
           </section>
 

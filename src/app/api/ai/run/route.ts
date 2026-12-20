@@ -1,3 +1,5 @@
+import { accessPreference } from "../../../../lib/ai/access";
+import { liveContext, liveIntent, accessNeeded } from "../../../../lib/ai/live-context";
 import { presentationFor } from "../../../../lib/ai/presentation";
 import { localClock, homeReply } from "../../../../lib/ai/temporal";
 import { productIntroduction } from "../../../../lib/ai/capabilities";
@@ -167,6 +169,7 @@ export async function POST(request: NextRequest) {
     return jsonError(503, "auth_not_configured", "Connect Supabase before using live AI.");
   }
 
+  let access: boolean | null;
   let userId: string;
   let userEmail: string | undefined;
   try {
@@ -174,6 +177,7 @@ export async function POST(request: NextRequest) {
     const { data, error } = await supabase.auth.getUser();
     if (error || !data.user) return jsonError(401, "sign_in_required", "Sign in to use the AI Partner.");
     userId = data.user.id;
+    access = accessPreference(data.user);
     userEmail = data.user.email;
   } catch {
     return jsonError(503, "auth_unavailable", "Account sign-in could not be verified right now.");
@@ -255,7 +259,8 @@ export async function POST(request: NextRequest) {
     return jsonError(400, "invalid_calendar_query", "Reload the planner and try again.");
   }
   const livePartnerId: PartnerRole | null = runRequest.kind === "structured" ? runRequest.input.partnerRole : null;
-  const contextOptions = runRequest.input.workspaceContextOptions;
+  // Legacy client flags cannot grant consent or override server routing.
+  const question = runRequest.input.userMessage;
   const selectedIdeaId = runRequest.input.context?.ideaId && UUID_PATTERN.test(runRequest.input.context.ideaId)
     ? runRequest.input.context.ideaId
     : undefined;
@@ -267,20 +272,70 @@ export async function POST(request: NextRequest) {
   if (original && (!isObject(body) || body.expectedUserId !== userId || followUp?.notesChat || followUp?.plannerChat || followUp?.workspaceNotesScope)) {
     return jsonError(400, "invalid_document_context", "Select the file in Letters & Documents.");
   }
-  const contextRequested = !introduction && Boolean(contextOptions && Object.values(contextOptions).some(Boolean));
+  const ordinary = !followUp?.notesChat && !followUp?.plannerChat && !followUp?.workspaceNotesScope;
+  const chat = request.headers.get("X-AIASK-Chat");
+  const shared = runRequest.input.context;
+  const bulk = followUp?.workspaceNotesScope || followUp?.notesContextKey?.startsWith("current-view-") ||
+    followUp?.plannerChat || shared?.relevantCalendarItems?.length || shared?.relevantNotes?.length ||
+    shared?.relevantTasks?.length || shared?.relevantDecisions?.length;
+  if (!access && bulk && !introduction) {
+    return jsonError(403, "access_required", "Enable AI Data Access in Settings to use workspace records.");
+  }
+  const eligible = !introduction && !selectedIdeaId && !selectedDocumentId &&
+    ((ordinary && (homePreview || chat === "1" || chat === "0")) || (followUp?.plannerChat && !lookup));
+  const modules = eligible ? liveIntent(question) : [];
+  // A short date follow-up inherits only a verified source, never the older answer.
+  let lookupText = question;
+  if (eligible && !modules.length && followUp?.input.conversationId &&
+      /^(?:and |what about |how about |那|那么|und )?(?:今天|明天|本周|下周|本月|这个月|下个月|today|tomorrow|(?:this|next) (?:week|month)|heute|morgen)(?:呢)?[?？!！。 ]*$/i.test(question.trim())) {
+    const client = await createClient();
+    const { data, error } = await client.from("ai_conversation_messages").select("metadata")
+      .eq("user_id", userId).eq("conversation_id", followUp.input.conversationId).eq("role", "assistant")
+      .order("created_at", { ascending: false }).limit(1);
+    if (error) return jsonError(503, "records_unavailable", "Could not verify the previous request.");
+    const receipt = data?.[0]?.metadata?.workspaceContextReceipt;
+    if (receipt?.processing && ["ready","empty","incomplete"].includes(receipt.sources?.calendar?.status)) {
+      modules.push("calendar");
+      lookupText = question.trim().replace(/^(?:and |what about |how about |那么|那|und )/i, "").replace(/[呢?？!！。 ]+$/, "");
+      if (/^(heute|morgen)$/i.test(lookupText)) lookupText = "Meine Termine " + lookupText;
+    }
+  }
+  const automatic = modules.length > 0;
+  if (automatic && (!isObject(body) || body.expectedUserId !== userId))
+    return jsonError(409, "account_changed", "Reload your workspace before continuing.");
+  let direct: string | null = automatic && !access ? accessNeeded(question) : null;
   let contextReceipt: Awaited<ReturnType<typeof buildAuthenticatedAIWorkspaceContext>>["receipt"] | undefined;
 
-  if (contextRequested || selectedIdeaId || selectedDocumentId) {
+  if (automatic && access) {
+    try {
+      const current = await liveContext(userId, runRequest.input.partnerRole, lookupText, modules, clock.timeZone, now);
+      direct = current.answer;
+      contextReceipt = current.receipt;
+      runRequest.input.context = {
+        workspaceSnapshot: current.snapshot, verifiedProactiveEnabled: current.proactiveEnabled,
+        goal: "Use current verified records only. File metadata is not file contents. Respect limited selections. " +
+          (current.receipt.range ? "Local date range: " + current.receipt.range : ""),
+      };
+    } catch (error) {
+      const code = error instanceof Error && "code" in error ? error.code : "";
+      if (code === "unsupported_range") return jsonError(400, "unsupported_range", "Please specify a valid calendar date or supported range.");
+      if (code === "sign_in_required") return jsonError(401, "sign_in_required", "Sign in again.");
+      if (code === "account_changed") return jsonError(409, "account_changed", "Reload your workspace.");
+      console.warn("ai.live.retrieval_failed", { modules });
+      return jsonError(503, "records_unavailable", "Could not verify current " + modules.join(", ") + " records. No AI request was sent.");
+    }
+  }
+  if (selectedIdeaId || selectedDocumentId) {
     try {
       const workspaceContext = await buildAuthenticatedAIWorkspaceContext({
         expectedUserId: userId,
         role: runRequest.input.partnerRole,
         userRequest: followUp ? `${followUp.input.userMessage}\n${followUp.originalIdea}` : runRequest.input.userMessage,
-        options: contextOptions ?? { notes: false, tasks: false, calendar: false, proactive: false },
+        options: { notes: false, tasks: false, calendar: false, proactive: false },
         ...(selectedIdeaId ? { selectedIdeaId } : {}),
         ...(selectedDocumentId ? { selectedDocumentId } : {}),
       });
-      if (contextRequested || selectedDocumentId) {
+      if (selectedDocumentId) {
         runRequest.input.context = {
           ...runRequest.input.context,
           workspaceSnapshot: workspaceContext.snapshot,
@@ -304,20 +359,21 @@ export async function POST(request: NextRequest) {
   }
 
   const style = presentationFor(runRequest.input.userMessage, {
-    introduction: !!introduction, document: !!original, proactive: !!contextOptions?.proactive,
+    introduction: !!introduction, document: !!original, proactive: modules.includes("proactive"),
     detailed: runRequest.input.responseMode === "detailed",
   });
-  const firstChat = !followUp && (homePreview || request.headers.get("X-AIASK-Chat") === "1") && (style === "conversation" || style === "document");
+  const firstChat = !followUp && (automatic || ((homePreview || request.headers.get("X-AIASK-Chat") === "1") && (style === "conversation" || style === "document")));
   let idea = followUp?.originalIdea ?? runRequest.input.userMessage;
   let notesContextMarker: string | null = followUp?.notesContextKey
     ? `AIASK context scope: ${followUp.notesContextKey}`
     : null;
-  if (followUp?.workspaceNotesScope) {
+  if (followUp?.workspaceNotesScope && !introduction) {
     if (runRequest.input.context?.ideaId) {
       return jsonError(400, "invalid_workspace_scope", "Workspace Notes cannot be combined with a selected Note reference.");
     }
     try {
       const authorized = await getAuthorizedWorkspaceIdeas();
+      if (authorized.userId !== userId) return jsonError(409, "account_changed", "Reload Notes.");
       if (!authorized.complete) {
         return jsonError(413, "workspace_context_too_large", `This Workspace has more than ${MAX_AUTHORIZED_WORKSPACE_IDEAS} notes. Choose Current View or Selected Note.`);
       }
@@ -352,6 +408,19 @@ export async function POST(request: NextRequest) {
   const notesContextNoteIds = followUp?.notesChat
     ? [...noteIdsInContext(followUp.perspectiveContext)].slice(0, MAX_AUTHORIZED_WORKSPACE_IDEAS)
     : [];
+  if (followUp?.notesChat && !followUp.workspaceNotesScope && !photoNote && !introduction &&
+      notesContextNoteIds.length && notesContextNoteIds.every(id => UUID_PATTERN.test(id))) {
+    try {
+      const current = await getAuthorizedWorkspaceIdeas();
+      if (current.userId !== userId || !current.complete) throw Error();
+      const records = current.notes.filter(note => notesContextNoteIds.includes(note.id));
+      if (records.length !== notesContextNoteIds.length) return jsonError(409, "missing_reference", "A note changed. Reload Notes.");
+      const text = JSON.stringify({ scope: selectedIdeaId ? "Selected Note" : "Current View", recordCount: records.length, records });
+      if (text.length > 8000) return jsonError(413, "notes_too_large", "Narrow your selection.");
+      followUp.perspectiveContext = text;
+      followUp.originalIdea = selectedIdeaId ? "Selected Note" : "Current View";
+    } catch { return jsonError(503, "records_unavailable", "Could not verify the current notes."); }
+  }
   const requestedConversationId = runRequest.input.conversationId ?? null;
   const requestedIdeaId = runRequest.input.context?.ideaId ?? null;
   const linkedIdeaId = requestedIdeaId && UUID_PATTERN.test(requestedIdeaId) ? requestedIdeaId : null;
@@ -436,6 +505,7 @@ export async function POST(request: NextRequest) {
         if (readError) throw readError;
         if (reply && reply.kind === (followUp || firstChat ? "follow_up" : "structured_response")) {
           return NextResponse.json({ partnerRole: requestRole, role: requestRole, conversationId, userMessageId: message.id,
+            contextReceipt: reply.metadata?.workspaceContextReceipt,
             response: { summary: reply.content.slice(0, 5000), content: reply.content }, saved: true,
             ...(followUp || firstChat ? { answer: reply.content } : { result: reply.metadata?.structuredResponse }),
           }, { headers: { "Cache-Control": "no-store" } });
@@ -505,7 +575,7 @@ export async function POST(request: NextRequest) {
 
   const startedAt = Date.now();
   try {
-    const overview = introduction ?? await classifyOverview(userMessageContent, request.signal);
+    const overview = introduction ?? (automatic ? undefined : await classifyOverview(userMessageContent, request.signal));
     const localReply = overview && { result: overview, answer: overview.perspective, model: "aiask-registry",
       plannerChange: undefined, notesActions: [], usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 } };
     // Keep the first user message as the history anchor. Natural replies use
@@ -514,8 +584,8 @@ export async function POST(request: NextRequest) {
       kind: "follow_up", input: runRequest.input, originalIdea: userMessageContent, perspectiveContext: "", history: [],
     } : null);
     if (exchange) {
-      const { data: storedMessages, error: historyError } = localReply || firstChat || (lookup && lookup !== "reminder") ? { data: [], error: null } : await supabase.from("ai_conversation_messages")
-        .select("role,content,status,kind")
+      const { data: storedMessages, error: historyError } = localReply || firstChat || automatic || (lookup && lookup !== "reminder") ? { data: [], error: null } : await supabase.from("ai_conversation_messages")
+        .select("role,content,status,kind,metadata")
         .eq("conversation_id", conversationId)
         .eq("user_id", userId)
         .in("status", ["completed", "pending"])
@@ -523,10 +593,12 @@ export async function POST(request: NextRequest) {
         .limit(6);
       if (historyError) throw historyError;
       const storedHistory: PartnerFollowUpMessage[] = (storedMessages ?? [])
+        .filter(message => !ordinary || (!message.metadata?.workspaceContextReceipt && !message.metadata?.sourceDocumentId &&
+          (access || message.role === "user" || message.metadata?.generalChat === true)))
         .filter(message => message.kind !== "idea" && (!(original || photoNote) || message.status === "completed"))
         .reverse()
         .map(message => ({ role: message.role as "user" | "assistant", content: message.content.slice(0, 1200) }));
-      let calendarAnswer: string | null = null;
+      let calendarAnswer: string | null = direct;
       if (!localReply && calendarZone && lookup) {
         try {
           const message = exchange.input.userMessage;
@@ -555,18 +627,18 @@ export async function POST(request: NextRequest) {
         : original
         ? await analyzeDocument(supabase, userId, original, exchange.input.userMessage, exchange.input.context, storedHistory, true)
         : calendarAnswer ? {
-        answer: calendarAnswer, model: "calendar", plannerChange: undefined, notesActions: undefined,
+        answer: calendarAnswer, model: automatic ? "aiask-workspace" : "calendar", plannerChange: undefined, notesActions: undefined,
         usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
       } : await runPartnerFollowUpWithOpenAI(
         exchange.input,
-        exchange.originalIdea,
-        exchange.perspectiveContext,
+        automatic ? "" : exchange.originalIdea,
+        automatic || (ordinary && !access && !selectedIdeaId) ? "" : exchange.perspectiveContext,
         calendarZone ? [{ role: "user", content: exchange.input.userMessage }] : storedHistory,
         exchange.plannerChat === true,
         exchange.notesChat === true,
-        firstChat,
+        firstChat || automatic,
       ));
-      const parsed = homePreview ? homeReply(completion.answer, exchange.input.userMessage, clock.timeZone, storedHistory.filter(m => m.role === "user").map(m => m.content)) : undefined;
+      const parsed = homePreview && !direct ? homeReply(completion.answer, exchange.input.userMessage, clock.timeZone, storedHistory.filter(m => m.role === "user").map(m => m.content)) : undefined;
       if (parsed) completion.answer = parsed.text;
       const allowedNoteIds = noteIdsInContext(exchange.perspectiveContext);
       const notesActions: NotesChatAction[] | null = exchange.notesChat
@@ -596,6 +668,7 @@ export async function POST(request: NextRequest) {
         completion.answer,
         {
           ...(original ? { sourceDocumentId: original } : {}),
+          ...(ordinary && !contextReceipt && !selectedIdeaId && !original && !bulk ? { generalChat: true } : {}),
           model: completion.model,
           usage: completion.usage,
           ...(exchange.plannerChat && !calendarZone && completion.plannerChange ? { plannerChange: completion.plannerChange } : {}),
@@ -606,6 +679,8 @@ export async function POST(request: NextRequest) {
       console.info(`ai.request.completed ${JSON.stringify({
         role: requestRole,
         mode: "follow_up",
+        ...(automatic ? { modules, processing: contextReceipt?.processing ?? "access_required",
+          counts: modules.map(key => contextReceipt?.sources[key].included ?? 0) } : {}),
         answerCharacters: completion.answer.length,
         model: completion.model,
         status: saved ? "completed" : "history_save_failed",

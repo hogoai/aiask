@@ -3,7 +3,7 @@ import { checkPlan, type DraftPlan } from "../../lib/ai/plan";
 import { createClientCalendarEvent } from "../../lib/calendar/client";
 import type { useCloudTasks } from "../../lib/tasks/client";
 import { useEffect, useRef, useState } from "react";
-import { PARTNER_ROLE_ID, validateAIASKOutput, type PartnerRole, type AIASKWorkspaceContextOptions } from "../../lib/ai/contracts";
+import { PARTNER_ROLE_ID, validateAIASKOutput, type PartnerRole } from "../../lib/ai/contracts";
 import { type AIConversation, isPartnerResponse } from "../../lib/ai/conversations";
 import { readAIContextReceipt, describeAIContextReceipt } from "../../lib/ai/context-receipt";
 import { routeRoles } from "../../lib/ai/role-router";
@@ -16,11 +16,10 @@ export type Source = File | DocumentRecord;
 type Message = { role: "user" | "assistant"; content: string; detail?: string; receipt?: string; plan?: DraftPlan };
 type Thread = { lastFile?: { id: string; title: string }; id: string; role: PartnerRole; original: string; perspective: string };
 type Turn = {
-  text: string; requestId: string; options: AIASKWorkspaceContextOptions;
+  text: string; requestId: string;
   source?: Source; thread?: Thread; retryId?: string; role: PartnerRole;
 };
 type Failure = { message: string; retry: () => void; saveOnly?: boolean };
-const blank = { notes: false, calendar: false, tasks: false, proactive: false };
 
 function receiptText(raw: unknown) {
   const receipt = readAIContextReceipt(raw);
@@ -81,7 +80,6 @@ export function useConversation(owner: string | null) {
         body: JSON.stringify({
           expectedUserId: owner, partnerRole: turn.role, userMessage: turn.text,
           requestId: turn.retryId ?? turn.requestId, retryMessageId: turn.retryId,
-          workspaceContextOptions: turn.options,
           context: {
             ...(doc ? { selectedDocumentId: doc.id, readOriginal: true, officeText } : {}),
             ...(reminderIntent.test(turn.text) ? { userPreferences: browserReminderPreferences(turn.text) } : {}),
@@ -102,7 +100,7 @@ export function useConversation(owner: string | null) {
           turn.retryId = payload.userMessageId;
           turn.thread ??= { id: payload.conversationId, role: turn.role, original: "", perspective: "" };
         }
-        throw new Error(response.status === 401 ? "Sign in again to continue." : "Could not get a reply. Please retry.");
+        throw new Error(response.status === 401 ? "Sign in again to continue." : ["records_unavailable", "unsupported_range", "access_required", "account_changed"].includes(payload.error?.code) ? payload.error.message : "Could not get a reply. Please retry.");
       }
       const result = validateAIASKOutput(payload);
       if (!result?.conversationId || result.partnerRole !== turn.role || !(result.result || result.answer)) {
@@ -130,12 +128,12 @@ export function useConversation(owner: string | null) {
     } finally { finish(signal); }
   }
 
-  function send(text: string, options: AIASKWorkspaceContextOptions, source?: Source) {
+  function send(text: string, source?: Source) {
     if (!owner || request.current || failure) return;
     const role = thread?.role ?? (source ? PARTNER_ROLE_ID.knowledgePartner : routeRoles(text)[0]);
     setMessages(previous => [...previous, { role: "user", content: text,
       detail: source instanceof File ? source.name : source?.title }]);
-    void run({ text, options, source, role, thread, requestId: crypto.randomUUID() });
+    void run({ text, source, role, thread, requestId: crypto.randomUUID() });
   }
 
   async function resume(id: string) {
@@ -160,8 +158,8 @@ export function useConversation(owner: string | null) {
       }));
       const last = history.at(-1);
       if (last?.role === "user" && (last.status === "failed" || last.status === "save_failed")) {
-        setFailure({ message: "Retry the last message without additional files or workspace context.",
-          retry: () => run({ role, requestId: last.id, retryId: last.id, text: last.content, options: blank,
+        setFailure({ message: "Retry the last message without additional files.",
+          retry: () => run({ role, requestId: last.id, retryId: last.id, text: last.content,
             thread: last.kind === "idea" ? { ...restored, original: "" } : restored }) });
       }
     } catch {

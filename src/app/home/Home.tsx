@@ -1,5 +1,6 @@
 "use client";
 
+import AIDataAccess from "../AIDataAccess";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import PlanCard from "./PlanCard";
 import Link from "next/link";
@@ -14,14 +15,12 @@ import { hasValidSignature } from "../../lib/documents/signature";
 import { documentMimeType } from "../../lib/documents/capture";
 import Overview from "./Overview";
 
-const sources = { notes: "Notes", tasks: "Tasks", calendar: "Calendar", proactive: "Follow-ups" };
 const panels = { context: "Context", plan: "Planner", capture: "Capture", confirm: "Share with DeepSeek?" };
 const prompts = [
   ["Plan today", "Help me plan today around my priorities and available time."],
   ["Choose a next step", "Help me turn my goal into one small next step."],
   ["Review follow-ups", "What needs a follow-up this week?"],
 ];
-const noContext = { notes: false, calendar: false, tasks: false, proactive: false };
 
 export default function Home() {
   const { owner, account, tasks } = useApplication();
@@ -31,7 +30,6 @@ export default function Home() {
   const [panel, setPanel] = useState<keyof typeof panels>("context");
   const [notes, setNotes] = useState<IdeaRecord[] | null>();
   const [files, setFiles] = useState<DocumentRecord[] | null>();
-  const [options, setOptions] = useState(noContext);
   const [notice, setNotice] = useState("");
   const modal = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -40,7 +38,6 @@ export default function Home() {
   const feed = useRef<HTMLDivElement>(null);
   const talking = chat.messages.length > 0;
   const blocked = chat.busy || Boolean(chat.failure) || loading;
-  const count = Object.values(options).filter(Boolean).length;
   const name = source instanceof File ? source.name : source?.title;
   useEffect(() => {
     const refresh = () => setNow(new Date());
@@ -96,12 +93,11 @@ export default function Home() {
   function send(confirmed = false) {
     if (blocked || (!text.trim() && !source)) return;
     if (!owner) { setNotice("Sign in to send a message."); return; }
-    if ((source || count) && !confirmed) { open("confirm"); return; }
+    if (source && !confirmed) { open("confirm"); return; }
     modal.current?.close();
-    chat.send(text.trim() || "Explain this file and highlight what needs my attention.", options, source);
+    chat.send(text.trim() || "Explain this file and highlight what needs my attention.", source);
     setText("");
     setSource(undefined);
-    setOptions(noContext);
     setNotice("");
   }
   function draft(value: string) {
@@ -114,6 +110,7 @@ export default function Home() {
   const hour = now?.getHours() ?? 0;
   const greeting = hour < 12 ? "Good morning." : hour < 18 ? "Good afternoon." : "Good evening.";
   return <div className={"ch" + (talking ? " ch-chat" : "")}>
+    <AIDataAccess/>
     <main>
       {!talking ? <div className="ch-welcome">
         <h1>{now ? greeting : "Welcome."}</h1><p>What would you like to do today?</p>
@@ -150,7 +147,7 @@ export default function Home() {
           <input hidden ref={upload} type="file" accept={DOCUMENT_MIME_TYPES.join(",") + ",.docx,.xls,.xlsx"} onChange={e => { choose(e.target.files?.[0]); e.target.value = ""; }}/>
           <button aria-label="Camera" title="Camera" onClick={() => camera.current?.click()}><Camera/></button>
           <button aria-label="Attach file" title="Attach file" onClick={() => upload.current?.click()}><Paperclip/></button>
-          <button aria-label="Context" title="Context" onClick={() => open("context")}><SlidersHorizontal/>{count || null}</button>
+          <button aria-label="Context" title="Context" onClick={() => open("context")}><SlidersHorizontal/></button>
           <button className="ch-send" aria-label="Send" disabled={blocked || (!text.trim() && !source)} onClick={() => send()}><ArrowUp/></button>
         </div>
       </div>
@@ -160,8 +157,8 @@ export default function Home() {
           <button onClick={() => input.current?.focus()}><MessageCircle/>Ask</button>
           <button onClick={() => open("plan")}><CalendarDays/>Plan</button>
         </div>
-        {now && !loading && <Overview owner={owner} now={now} notes={notes} busy={blocked || Boolean(text.trim() || source || count)} resume={id => {
-          setOptions(noContext); setSource(undefined); setText(""); void chat.resume(id);
+        {now && !loading && <Overview owner={owner} now={now} notes={notes} busy={blocked || Boolean(text.trim() || source)} resume={id => {
+          setSource(undefined); setText(""); void chat.resume(id);
         }}/>}
       </>}
     </main>
@@ -185,15 +182,10 @@ export default function Home() {
           <option value="">{!owner || files === null ? "Unavailable" : !files ? "Loading…" : files.length ? "Attach a private file" : "No files yet"}</option>
           {files?.map(f => <option key={f.id} value={f.id}>{f.title}</option>)}
         </select></label>
-        <small>Share summaries with DeepSeek for this message only</small>
-        {(Object.keys(sources) as (keyof typeof sources)[]).map(key => <label key={key}>
-          <input type="checkbox" disabled={!owner} checked={options[key]} onChange={() => setOptions(old => ({ ...old, [key]: !old[key] }))}/>{sources[key]}
-        </label>)}
         <button className="ch-primary" onClick={() => modal.current?.close()}>Done</button>
       </>}
       {panel === "confirm" && <>
         {source && <p>{source instanceof File && "This file will be saved in your private library. "}The image or contents of <strong>{name}</strong> will be shared with DeepSeek. Check for sensitive information first.</p>}
-        {!!count && <p>Workspace summaries: {Object.entries(sources).filter(([key]) => options[key as keyof typeof options]).map(([,label]) => label).join(", ")}.</p>}
         <button className="ch-primary" onClick={() => send(true)}>Share and send</button>
         <button onClick={() => modal.current?.close()}>Cancel</button>
       </>}

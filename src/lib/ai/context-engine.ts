@@ -18,9 +18,12 @@ export type AIWorkspaceContextInput = {
   userRequest: string;
   options: AIWorkspaceContextOptions;
   sources: Record<AIContextSource, AIContextSourceData>;
+  priority?: AIContextSource[];
   excludeRecordIds?: string[];
 };
 export type AIContextReceipt = {
+  processing?: "local" | "provider";
+  range?: string;
   role: PartnerRole;
   sources: Record<AIContextSource, { status: AIContextSourceStatus; included: number; omitted: number }>;
   totalIncluded: number;
@@ -78,7 +81,7 @@ function recencyScore(value?: string | null) {
 
 /** Selects a small role-aware context snapshot. It never includes record IDs or client ownership claims. */
 export function buildAIWorkspaceContext(input: AIWorkspaceContextInput) {
-  const priority = ROLE_SOURCE_PRIORITY[input.role];
+  const priority = input.priority ?? ROLE_SOURCE_PRIORITY[input.role];
   const priorityIndex = new Map(priority.map((source, index) => [source, index]));
   const queryTokens = tokens(input.userRequest);
   const roleSources = new Set(priority);
@@ -90,7 +93,7 @@ export function buildAIWorkspaceContext(input: AIWorkspaceContextInput) {
   const coverage = {} as Record<AIContextSource, AIContextSourceStatus>;
   const receiptSources = {} as AIContextReceipt["sources"];
   for (const source of AI_CONTEXT_SOURCES) {
-    const requested = source === "document" ? input.sources.document.records.length > 0 : input.options[source];
+    const requested = source === "document" ? Boolean(input.priority?.includes("document") || input.sources.document.records.length) : input.options[source];
     if (!requested) {
       coverage[source] = "not_requested";
     } else if (!roleSources.has(source)) {
@@ -110,10 +113,16 @@ export function buildAIWorkspaceContext(input: AIWorkspaceContextInput) {
       let overlap = 0;
       for (const token of queryTokens) if (recordTokens.has(token)) overlap += 1;
       const score = Math.max(0, priority.length - sourceIndex) * 2 + Math.min(overlap, 12) * 5 + recencyScore(record.updatedAt);
-      return { record, text: cleanText(record.text), score, source };
+      return { record, text: cleanText(record.text, MAX_RECORD_CHARACTERS + 1), score, source };
     }).filter(candidate => candidate.text));
 
   candidates.sort((a, b) => b.score - a.score || b.source.localeCompare(a.source));
+  if (input.priority) {
+    // Reserve a first slot for each relevant module before filling the rest.
+    const first = new Set(priority.map(source => candidates.find(item => item.source === source)));
+    candidates.sort((a, b) => Number(first.has(b)) - Number(first.has(a)) ||
+      priority.indexOf(a.source) - priority.indexOf(b.source));
+  }
   const usedBySource = new Map<AIContextSource, number>();
   const records: AIWorkspaceContextSnapshot["records"] = [];
   for (const candidate of candidates) {

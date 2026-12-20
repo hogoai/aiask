@@ -1,5 +1,6 @@
 """Optional Playwright Chromium smoke test. Run against a local build on port 3173
 with NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:3161 and a dummy publishable key.
+LIVE_SMOKE=1 exercises the local production routes with mocked persistence and provider for 20 December 2026 in Berlin.
 Only simulated responses. Screenshots go in mock-screenshots in the working directory.
 """
 from zoneinfo import ZoneInfo
@@ -13,6 +14,17 @@ owner = str(uuid.uuid4())
 user = {'id': owner, 'email': 'sample@example.invalid', 'role': 'authenticated', 'aud': 'authenticated', 'user_metadata': {}, 'app_metadata': {}}
 
 conversations = {}
+live = []
+calendar_question = "这个月我还有哪些日程？"
+analysis_question = "Help me plan this month with my calendar and tasks"
+
+def appointment(day, title):
+    date = today[:8] + str(day)
+    return dict(id=str(uuid.uuid4()), workspace_id=owner, title=title, task_id=None, source_document_id=None,
+        idea_id=None, notes="", priority=None, created_at=stamp, updated_at=stamp, version=1,
+        starts_at=date+"T08:00:00Z", source_local_date=date, source_local_time="09:00",
+        timezone_name="Europe/Berlin", schedule_resolution_status="resolved")
+
 
 class Mock(BaseHTTPRequestHandler):
 
@@ -23,7 +35,23 @@ class Mock(BaseHTTPRequestHandler):
         data = [] if self.path.startswith('/rest/') else user
         if self.path.startswith('/rest/v1/ai_conversations?'):
             data = [item for key, item in conversations.items() if key in self.path]
+        if self.path.startswith('/rest/v1/workspaces?'):
+            data = [dict(id=owner, name="Test", kind="personal", owner_id=owner, created_at=stamp)]
+        if self.path.startswith('/rest/v1/workspace_members?'):
+            data = [dict(workspace_id=owner, role="owner")]
+        if self.path.startswith('/rest/v1/calendar_events?'):
+            data = live
+        if self.path.startswith('/rest/v1/tasks?'):
+            data = [dict(id=str(uuid.uuid4()), title=t, workspace_id=owner, description="", due_at=None, due_date=today,
+                status="open", priority="attention", remind_at=None, reminded_at=None, reminder_pending=False,
+                completed_at=None, idea_id=None, source_document_id=None, origin_conversation_id=None, version=1,
+                created_at=stamp, updated_at=stamp) for t in ["Book tickets","Check train times","Pack","Check hotel","Prepare slides"]]
         self.wfile.write(json.dumps(data).encode())
+
+    def do_PUT(self):
+        payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        user['user_metadata'].update(payload['data'])
+        self.do_GET()
 
     def do_POST(self):
         payload = json.loads(self.rfile.read(int(self.headers.get('Content-Length', 0))) or b'{}')
@@ -33,7 +61,11 @@ class Mock(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header('Content-type', 'application/json')
         self.end_headers()
-        self.wfile.write(json.dumps({'id': identifier}).encode())
+        result = {'id':identifier}
+        if self.path == '/responses':
+            assert "Berlin trip" in str(payload['input']) and "Book tickets" in str(payload['input'])
+            result = dict(output=[dict(type="message",content=[dict(type="output_text",text="Book tickets and check train times first. Keep 22 December free for Berlin and 26 December for Prague. Prepare slides before travelling.")])])
+        self.wfile.write(json.dumps(result).encode())
 
     do_PATCH = do_POST
 
@@ -97,6 +129,10 @@ def mock(r):
     if path == 'workspace/calendar' and r.request.method == 'POST':
         req = r.request.post_data_json
         assert req['expectedUserId'] == owner
+        if os.getenv("LIVE_SMOKE"):
+            assert req['event']['title'] == 'Museum visit' and req['event']['scheduledDate'] == today[:8]+'23'
+            live.append(appointment(23,req['event']['title']))
+            return r.fulfill(json={'event': {**events[0], **req['event'], 'id': live[-1]['id']}})
         attempts.append(req['event'])
         if len(attempts) == 1:
             return r.fulfill(status=503, json={})
@@ -111,9 +147,16 @@ def mock(r):
         note = r.request.post_data_json['note']
         notes.append(note)
         return r.fulfill(json={'note': note})
+    if path == 'ai/access': return r.continue_()
     if path == 'ai/run':
         data = r.request.post_data_json
-        if data['userMessage'] in introductions.values():
+        if data['userMessage'] == 'Add Museum visit to my calendar':
+            return r.fulfill(json=dict(partnerRole=data['partnerRole'],conversationId=data['conversationId'],
+                userMessageId=data['requestId'],saved=True,answer="Review the event before saving.",
+                response=dict(content="Review the event before saving.",summary="Review"),
+                proposal=dict(kind="event",title="Museum visit",description="",basis="user",time="09:00",
+                    date=today[:8]+"23",issue="",receipt="",deadline="",relative="")))
+        if data['userMessage'] in introductions.values() or data['userMessage'] in [calendar_question, analysis_question]:
             # Exercise the production route and registry against the local session fixture.
             return r.continue_()
         calls.append(data)
@@ -179,10 +222,64 @@ with sync_playwright() as pw:
                 nav('Home').click()
             p.wait_for_url(url + '/home')
             p.locator('.ch-box').wait_for()
+        user['user_metadata'].clear()
         p.goto(url + '/home')
+        button('Allow access').wait_for()
+        snap('disclosure')
+        button('Allow access').click()
+        button('Allow access').wait_for(state='hidden')
+        p.reload()
         p.locator('.ch-recent').first.wait_for()
         assert link('AIASK home').get_attribute('href') == '/home'
         snap('home')
+        if os.getenv("LIVE_SMOKE"):
+            live[:] = [appointment(10,'Past'),appointment(11,'Past'),appointment(22,'Berlin trip'),appointment(26,'Prague trip')]
+            field = p.locator('.ch-box textarea')
+            def ask_live(question, expected, name):
+                field.fill(question)
+                with p.expect_response('**/api/ai/run') as response:
+                    button('Send').click()
+                result = response.value.json()
+                assert response.value.ok and expected in result['answer'], result.get('error')
+                p.locator('.ch-answer').last.get_by_text(expected,exact=False).first.wait_for()
+                snap(name)
+            ask_live(calendar_question,'Berlin trip','calendar')
+            field.fill('Add Museum visit to my calendar')
+            button('Send').click()
+            button('Confirm & Save').wait_for()
+            assert len(live) == 4
+            button('Confirm & Save').click()
+            p.get_by_text('Calendar event saved',exact=False).wait_for()
+            assert len(live) == 5
+            snap('confirmed')
+            nav('Notes').click()
+            p.wait_for_url('**/*view=inbox*')
+            back()
+            ask_live(calendar_question,'Museum visit','updated')
+            live[-1]['title'] = 'Edited museum visit'
+            ask_live(calendar_question,'Edited museum visit','edited')
+            live.pop()
+            ask_live(calendar_question,'Prague trip','deleted')
+            assert 'useum visit' not in p.locator('.ch-answer').last.inner_text()
+            ask_live(analysis_question,'Book tickets','combined')
+            p.goto(url+'/settings')
+            button('Revoke access').wait_for()
+            snap('settings')
+            button('Revoke access').click()
+            button('Allow access').wait_for()
+            back()
+            ask_live(calendar_question,'Settings','revoked')
+            button('New conversation').click()
+            field.fill(introductions[width])
+            button('Send').click()
+            p.locator('.ch-answer').get_by_text('Writing & Translation',exact=True).first.wait_for()
+            p.locator('.ch-feed').evaluate('(feed) => feed.scrollTop = 0')
+            snap('introduction')
+            p.locator('.ch-answer').screenshot(path=f'sample-full-introduction-{width}.png')
+            assert not errors, errors
+            ctx.close()
+            print(width, "PASS", flush=True)
+            continue
         for module, heading in [('Notes', 'Notes & Ideas'), ('Files', 'Letters & Documents'), ('Calendar', 'Calendar'), ('To-do', 'To-do'), ('Workspace', 'My Workspace')]:
             print(width, module, flush=True)
             if module in ['Calendar', 'To-do']:

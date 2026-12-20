@@ -108,12 +108,12 @@ test("server reader scopes every selected query to the verified Workspace and ne
   assert.doesNotMatch(source, /select\([^\n]*(?:note_text|storage_path|file_contents)/i);
 });
 
-test("AI Team exposes explicit off-by-default context consent and sends an account-switch guard", () => {
+test("AI Team uses unified account consent and sends an account-switch guard", () => {
   const source = readFileSync(require.resolve("../src/app/partners/PartnersExperience.tsx"), "utf8");
-  assert.match(source, /DEFAULT_WORKSPACE_CONTEXT_OPTIONS[^\n]*notes: false, tasks: false, calendar: false, proactive: false/);
+  assert.match(source, /<AIDataAccess/);
   assert.match(source, /expectedUserId: partnerOwnerId/);
-  assert.match(source, /Checked categories are summarized from your signed-in Personal Workspace/);
-  assert.match(source, /Full documents and full conversation transcripts are excluded/);
+  assert.doesNotMatch(source, /ai-context-options/);
+  assert.match(source, /Each send shares images/);
 });
 
 test("conversation receipt shows the authorized count without echoing private text", () => {

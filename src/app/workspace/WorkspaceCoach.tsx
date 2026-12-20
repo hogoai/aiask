@@ -11,7 +11,7 @@ import { PARTNER_ROLE_ID, type PartnerResponse } from "../../lib/ai/contracts";
 import type { AIConversation } from "../../lib/ai/conversations";
 import { workflowCoachContext, type WorkflowCoachRequest } from "../../lib/proactive/coach";
 import type { IdeaRecord, PlannerData } from "../../lib/workspace/browser-records";
-import { buildUnifiedWorkspaceAIContext } from "../../lib/workspace/unified-data";
+import AIDataAccess from "../AIDataAccess";
 
 type CoachMessage = { id: string; role: "user" | "assistant"; content: string; status?: "pending" | "completed" | "failed"; result?: PartnerResponse };
 type CoachRetry = { question: string; localMessageId: string; body: Record<string, unknown>; retryMessageId?: string; conversationId?: string };
@@ -35,7 +35,7 @@ function shortCoachText(value: string, maxLength = 320) {
   return normalized.length > maxLength ? normalized.slice(0, maxLength - 3).trimEnd() + "..." : normalized;
 }
 
-export default function WorkspaceCoach({ ideas, planner, onShowHistory, workflowRequest, expectedUserId, onClearWorkflow, onConversationLinked }: WorkspaceCoachProps) {
+export default function WorkspaceCoach({ onShowHistory, workflowRequest, expectedUserId, onClearWorkflow, onConversationLinked }: WorkspaceCoachProps) {
   const ui = useTranslations("simple");
   const [messages, setMessages] = useState<CoachMessage[]>([]);
   const [draft, setDraft] = useState(workflowRequest?.draft ?? "");
@@ -50,7 +50,7 @@ export default function WorkspaceCoach({ ideas, planner, onShowHistory, workflow
   const [retry, setRetry] = useState<CoachRetry | null>(null);
   const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved" | "failed">("idle");
   const role = workflowRequest?.handoff.partnerRole ?? PARTNER_ROLE_ID.actionPartner;
-  const snapshot = useMemo(() => workflowRequest ? workflowCoachContext(workflowRequest.handoff) : buildUnifiedWorkspaceAIContext(ideas, planner, new Date()), [ideas, planner, workflowRequest]);
+  const snapshot = useMemo(() => workflowRequest ? workflowCoachContext(workflowRequest.handoff) : {}, [workflowRequest]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -90,7 +90,7 @@ export default function WorkspaceCoach({ ideas, planner, onShowHistory, workflow
     const signal = lifetime.current?.signal;
     if (!signal || signal.aborted || historyLoading || historyFailed || (workflowRequest && workflowRequest.ownerId !== expectedUserId)) return;
     const isFollowUp = messages.some(message => message.role === "assistant");
-    const sharedContext = contextEnabled && snapshotTotal > 0 ? snapshot : undefined;
+    const sharedContext = workflowRequest && contextEnabled && snapshotTotal > 0 ? snapshot : undefined;
     let body: Record<string, unknown>;
     if (retryRequest) {
       body = { ...retryRequest.body };
@@ -132,7 +132,7 @@ export default function WorkspaceCoach({ ideas, planner, onShowHistory, workflow
       const response = await fetch("/api/ai/run", {
         method: "POST",
         signal,
-        headers: { "X-AIASK-Zone": Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", "Content-Type": "application/json" },
+        headers: { "X-AIASK-Chat": workflowRequest ? "workflow" : "1", "X-AIASK-Zone": Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
       const payload: unknown = await response.json();
@@ -232,15 +232,14 @@ export default function WorkspaceCoach({ ideas, planner, onShowHistory, workflow
     {workflowRequest && <div className="proactive-coach-context"><strong>AI Partner · Connected workflow</strong><p>{workflowRequest.handoff.context.source.snapshot.title}</p>
       <p>Only this workflow&apos;s reviewed task, confirmed facts and clearly labelled proposals are included. Review the draft and send when ready.</p>
       <button type="button" onClick={onClearWorkflow} disabled={loading}>Return to Workspace context</button></div>}
-    <div className="workspace-coach-context-controls">
+    <AIDataAccess/>
+    {workflowRequest && <div className="workspace-coach-context-controls">
       <label><input type="checkbox" checked={contextEnabled} onChange={event => setContextEnabled(event.target.checked)} /><span>{workflowRequest ? "Use this workflow snapshot" : "Use my Workspace snapshot"}</span></label>
       <button type="button" aria-expanded={contextDetailsOpen} onClick={() => setContextDetailsOpen(open => !open)}>What&apos;s shared? <ChevronDown size={13} /></button>
       {contextEnabled && snapshotTotal > 0 && <span className="workspace-coach-context-count">{counts.ideas} notes | {counts.actions} actions | {counts.calendar} plans | {counts.outcomes} progress records</span>}
       {contextEnabled && snapshotTotal === 0 && <span className="workspace-coach-context-count">No Workspace records to include yet</span>}
-    </div>
-    {contextDetailsOpen && <p className="workspace-coach-privacy">{workflowRequest
-      ? "Only this reviewed task, up to 5 confirmed facts, 3 labelled unconfirmed proposals and 3 original replies are shared. Your question and AI Partner replies are saved in AI Conversations. No broader Workspace snapshot is added."
-      : "When enabled, up to 5 recent Notes & Ideas records, 8 actions, 5 plans in the next 14 days, and 3 progress records are sent with each question. Your question and AI Partner replies are saved in AI Conversations; your Workspace records remain in this browser."}</p>}
+    </div>}
+    {workflowRequest && contextDetailsOpen && <p className="workspace-coach-privacy">{"Only this reviewed task, up to 5 confirmed facts, 3 labelled unconfirmed proposals and 3 original replies are shared. Your question and AI Partner replies are saved in AI Conversations. No broader Workspace snapshot is added."}</p>}
     <div className="workspace-coach-prompts" role="group" aria-label="Suggested questions">
       {(workflowRequest ? workflowPrompts : coachPrompts).map(prompt => <button type="button" key={prompt} onClick={() => setDraft(prompt)} disabled={loading || historyLoading}>{prompt}</button>)}
     </div>
