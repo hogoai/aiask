@@ -5,7 +5,6 @@ export function worksheetNamesForSpreadsheet(snapshot: SpreadsheetExportSnapshot
   if (snapshot.kind === "table") return ["Conversation data"];
   return ["Invoice summary", "Line items", "Field review"];
 }
-
 export function attachSpreadsheetArtifact(snapshot: SpreadsheetExportSnapshot, input: {
   id: string; conversationId: string; ownerId: string; createdAt: string; parent?: SpreadsheetArtifactMetadata;
 }): SpreadsheetExportSnapshot {
@@ -16,4 +15,3 @@ export function attachSpreadsheetArtifact(snapshot: SpreadsheetExportSnapshot, i
     artifactType: "xlsx", createdAt: input.createdAt, version,
     ...(input.parent ? { parentArtifactId: input.parent.id } : {}), worksheetNames: worksheetNamesForSpreadsheet(snapshot), availability: "available" } };
 }
-

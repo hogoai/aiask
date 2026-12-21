@@ -16,7 +16,6 @@ export class SpreadsheetEditError extends Error {
     this.name = "SpreadsheetEditError";
   }
 }
-
 const norm = (value: string) => value.normalize("NFKC").trim();
 const lower = (value: string) => norm(value).toLocaleLowerCase();
 
@@ -307,4 +306,3 @@ export function applySpreadsheetEdit(snapshot: SpreadsheetExportSnapshot, plan: 
   }
   throw new SpreadsheetEditError("unsupported_edit", "I couldn't safely match that edit to a supported workbook operation. Please name the column and requested change.");
 }
-
