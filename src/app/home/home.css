@@ -111,6 +111,10 @@
 .ch-export header strong { color: var(--ink); font-size: 13px; }
 .ch-export header span { margin-left: auto; color: var(--muted); font-size: 11px; }
 .ch-export .ch-export-note { margin: 0 0 8px; color: var(--muted); font-size: 11px; }
+.ch-export > .ch-export-note { color: var(--muted); }
+.ch-export > .ch-export-file { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; margin: 8px 0; padding: 8px 10px; border-radius: 9px; background: var(--surface-soft); color: var(--ink); font-size: 11px; }
+.ch-export-file strong { overflow-wrap: anywhere; }
+.ch-export-file span { color: var(--muted); }
 .ch-export-table { overflow-x: auto; max-width: 100%; }
 .ch-export table { border-collapse: collapse; min-width: 520px; width: 100%; font-size: 12px; }
 .ch-export-table--compact table { min-width: 100%; table-layout: fixed; }

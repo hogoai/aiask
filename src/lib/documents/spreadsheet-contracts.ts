@@ -9,14 +9,30 @@ export type InvoiceExportLine = {
 export type InvoiceExportField = {
   document: string; field: string; value: string; origin: "AI-extracted from source" | "Calculated by AIASK"; review: string;
 };
+export type SpreadsheetColumnType = "text" | "date" | "number" | "currency" | "percentage";
+export type SpreadsheetColumnSpec = {
+  header: string;
+  type: SpreadsheetColumnType;
+  width?: number;
+  total?: boolean;
+  calculation?: { operation: "multiply" | "add"; inputs: [string, string] };
+};
+export type SpreadsheetWorkbookSpec = {
+  title: string;
+  sheetName: string;
+  columns: SpreadsheetColumnSpec[];
+  rows: Array<Array<string | number | null>>;
+  blankRows?: number;
+};
 export type SpreadsheetExportSnapshot = {
-  version: 1; kind?: "invoice" | "table"; fileName: string; language: "en" | "zh" | "de"; sourceDocumentIds: string[]; records: InvoiceExportRecord[];
+  version: 1; kind?: "invoice" | "table" | "custom" | "template"; fileName: string; language: "en" | "zh" | "de"; sourceDocumentIds: string[]; records: InvoiceExportRecord[];
   lineItems: InvoiceExportLine[]; fields: InvoiceExportField[]; warnings: string[];
   table?: { name: string; columns: string[]; rows: string[][] };
+  workbook?: SpreadsheetWorkbookSpec;
 };
 export type SpreadsheetPreview = {
   fileName: string; requestMessageId: string; columns: string[]; rows: string[][]; warnings: string[];
-  kind?: "invoice" | "table"; totalRows?: number;
+  kind?: "invoice" | "table" | "custom" | "template"; totalRows?: number; sizeBytes: number;
 };
 
 export function isSpreadsheetPreview(value: unknown): value is SpreadsheetPreview {
@@ -27,11 +43,14 @@ export function isSpreadsheetPreview(value: unknown): value is SpreadsheetPrevie
   const warnings = preview.warnings;
   const fileNameValid = typeof preview.fileName === "string" &&
     (preview.kind === "table" ? /^AIASK-table-\d{8}\.xlsx$/.test(preview.fileName) :
-      preview.kind === "invoice" ? /^AIASK-invoice-summary-\d{8}\.xlsx$/.test(preview.fileName) : /^AIASK-(?:invoice-summary|table)-\d{8}\.xlsx$/.test(preview.fileName));
+      preview.kind === "invoice" ? /^AIASK-invoice-summary-\d{8}\.xlsx$/.test(preview.fileName) :
+        preview.kind === "custom" || preview.kind === "template" ? /^AIASK-workbook-\d{8}-[0-9a-f]{8}\.xlsx$/.test(preview.fileName) :
+          /^AIASK-(?:invoice-summary|table)-\d{8}\.xlsx$/.test(preview.fileName));
   return fileNameValid &&
     typeof preview.requestMessageId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(preview.requestMessageId) &&
-    (preview.kind === undefined || preview.kind === "invoice" || preview.kind === "table") &&
-    (preview.totalRows === undefined || (Number.isInteger(preview.totalRows) && Number(preview.totalRows) >= 1 && Number(preview.totalRows) <= 100)) &&
+    (preview.kind === undefined || preview.kind === "invoice" || preview.kind === "table" || preview.kind === "custom" || preview.kind === "template") &&
+    Number.isInteger(preview.sizeBytes) && Number(preview.sizeBytes) > 0 && Number(preview.sizeBytes) <= 10 * 1024 * 1024 &&
+    (preview.totalRows === undefined || (Number.isInteger(preview.totalRows) && Number(preview.totalRows) >= 0 && Number(preview.totalRows) <= 500)) &&
     Array.isArray(columns) && columns.length > 0 && columns.length <= 12 && columns.every(item => typeof item === "string" && item.length <= 80) &&
     Array.isArray(rows) && rows.length > 0 && rows.length <= 6 && rows.every(row => Array.isArray(row) && row.length === columns.length && row.every(item => typeof item === "string" && item.length <= 500)) &&
     Array.isArray(warnings) && warnings.length <= 20 && warnings.every(item => typeof item === "string" && item.length <= 500);
@@ -43,7 +62,7 @@ export function isSpreadsheetExportSnapshot(value: unknown): value is Spreadshee
   const strings = (row: unknown, keys: string[]) => !!row && typeof row === "object" && !Array.isArray(row) && keys.every(key => typeof (row as Record<string, unknown>)[key] === "string");
   const numeric = (row: unknown, keys: string[]) => !!row && typeof row === "object" && !Array.isArray(row) && keys.every(key => (row as Record<string, unknown>)[key] === null || (typeof (row as Record<string, unknown>)[key] === "number" && Number.isFinite((row as Record<string, number>)[key])));
   if (snapshot.version !== 1 || typeof snapshot.fileName !== "string" ||
-      !/^AIASK-(?:invoice-summary|table)-\d{8}\.xlsx$/.test(snapshot.fileName) ||
+    !/^AIASK-(?:invoice-summary|table|workbook)-\d{8}(?:-[0-9a-f]{8})?\.xlsx$/i.test(snapshot.fileName) ||
       !["en", "zh", "de"].includes(String(snapshot.language)) ||
       !Array.isArray(snapshot.sourceDocumentIds) || snapshot.sourceDocumentIds.length > 4 ||
       !snapshot.sourceDocumentIds.every(id => typeof id === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)) ||
@@ -60,6 +79,60 @@ export function isSpreadsheetExportSnapshot(value: unknown): value is Spreadshee
       Array.isArray(columns) && columns.length >= 2 && columns.length <= 12 && columns.every(item => typeof item === "string" && item.length <= 80) &&
       Array.isArray(rows) && rows.length >= 1 && rows.length <= 100 &&
       rows.every(row => Array.isArray(row) && row.length === columns.length && row.every(item => typeof item === "string" && item.length <= 500));
+  }
+  if (snapshot.kind === "custom" || snapshot.kind === "template") {
+    const workbookValue: unknown = snapshot.workbook;
+    if (!workbookValue || typeof workbookValue !== "object" || Array.isArray(workbookValue) || (snapshot.records as unknown[]).length !== 0 ||
+      (snapshot.lineItems as unknown[]).length !== 0 || (snapshot.fields as unknown[]).length !== 0) return false;
+    const workbook = workbookValue as Record<string, unknown>;
+    const title = workbook.title;
+    const sheetName = workbook.sheetName;
+    const columns = workbook.columns;
+    const rows = workbook.rows;
+    const blankRowsValue = workbook.blankRows ?? 0;
+    if (typeof title !== "string" || !title.trim() || title.length > 120 || typeof sheetName !== "string" ||
+      !sheetName.trim() || sheetName.length > 31 || /[\\/?*\[\]:]/.test(sheetName) ||
+      !Array.isArray(columns) || columns.length < 1 || columns.length > 24 || !Array.isArray(rows) || rows.length > 100 ||
+      !Number.isInteger(blankRowsValue) || Number(blankRowsValue) < 0 || Number(blankRowsValue) > 500 || rows.length + Number(blankRowsValue) > 500) return false;
+    const headers = columns.map(column => column && typeof column === "object" && !Array.isArray(column)
+      ? (column as Record<string, unknown>).header : "");
+    if (headers.some(header => typeof header !== "string" || !header.trim() || header.length > 80) ||
+      new Set(headers.map(header => (header as string).trim().toLowerCase())).size !== headers.length) return false;
+    const numericHeaders = new Set(columns.flatMap(column => column && typeof column === "object" && !Array.isArray(column) &&
+      ["number", "currency", "percentage"].includes(String((column as Record<string, unknown>).type))
+      ? [String((column as Record<string, unknown>).header)] : []));
+    const types = new Set(["text", "date", "number", "currency", "percentage"]);
+    for (const rawColumn of columns) {
+      if (!rawColumn || typeof rawColumn !== "object" || Array.isArray(rawColumn)) return false;
+      const column = rawColumn as Record<string, unknown>;
+      const type = column.type;
+      if (typeof type !== "string" || !types.has(type) ||
+        (column.width !== undefined && (!Number.isInteger(column.width) || Number(column.width) < 8 || Number(column.width) > 48)) ||
+        (column.total !== undefined && typeof column.total !== "boolean") ||
+        (column.total && !["number", "currency", "percentage"].includes(type))) return false;
+      if (column.calculation !== undefined) {
+        if (!column.calculation || typeof column.calculation !== "object" || Array.isArray(column.calculation)) return false;
+        const calculation = column.calculation as Record<string, unknown>;
+        const inputs = calculation.inputs;
+        if (!(calculation.operation === "multiply" || calculation.operation === "add") ||
+          !Array.isArray(inputs) || inputs.length !== 2 ||
+          !["number", "currency", "percentage"].includes(type) ||
+          !inputs.every((input: unknown) => typeof input === "string" && numericHeaders.has(input)) ||
+          inputs.some((input: unknown) => input === column.header)) return false;
+      }
+    }
+    if (!rows.every(row => Array.isArray(row) && row.length === columns.length && row.every((cell, index) => {
+      if (cell === null) return true;
+      const type = (columns[index] as Record<string, unknown>).type;
+      if (type === "date") {
+        if (typeof cell !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(cell)) return false;
+        const date = new Date(cell + "T00:00:00Z");
+        return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === cell;
+      }
+      if (type === "text") return typeof cell === "string" && cell.length <= 500;
+      return typeof cell === "number" && Number.isFinite(cell) && Math.abs(cell) <= 1_000_000_000_000;
+    }))) return false;
+    return snapshot.fileName.startsWith("AIASK-workbook-") && (snapshot.kind === "template" ? rows.length === 0 : true);
   }
   if (snapshot.kind !== undefined && snapshot.kind !== "invoice") return false;
   const fileName = snapshot.fileName as string;

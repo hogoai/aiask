@@ -311,10 +311,10 @@ test("conversation route requires persistent AI consent and stores document expo
   assert.match(route, /refreshedDocumentEvidence/);
   assert.match(route, /spreadsheetExport: spreadsheetSnapshot/);
   assert.match(route, /spreadsheetSourceMessage/);
-  assert.match(route, /buildConversationTableExport\(sourceContent/);
+  assert.match(route, /buildConversationTableExport\(spreadsheetSourceContent/);
   assert.match(route, /spreadsheetSnapshot\.kind === "table"/);
-  assert.match(route, /model: "aiask-structured-export"/);
-  assert.match(route, /spreadsheetRequest\) \? undefined : await classifyOverview/);
+  assert.match(route, /spreadsheetModel \?\? "aiask-structured-export"/);
+  assert.match(route, /spreadsheetIntent !== null\) \? undefined : await classifyOverview/);
   assert.match(route, /runRequest\.input\.context, \[\], false\)/);
   const resume = readFileSync("src/app/home/useConversation.ts", "utf8");
   assert.match(resume, /reverse\(\)\.find\(m => isPartnerResponse\(m\.metadata\?\.structuredResponse\)\)/);

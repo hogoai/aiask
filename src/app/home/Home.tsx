@@ -40,6 +40,7 @@ export default function Home() {
   const upload = useRef<HTMLInputElement>(null);
   const feed = useRef<HTMLDivElement>(null);
   const documentHandoff = useRef("");
+  const failedDraft = useRef<{ text: string; source?: File | DocumentRecord; messageCount: number } | undefined>(undefined);
   const talking = chat.messages.length > 0;
   const blocked = chat.busy || Boolean(chat.failure) || loading;
   const name = source instanceof File ? source.name : source?.title;
@@ -85,6 +86,20 @@ export default function Home() {
   useEffect(() => {
     if (feed.current) feed.current.scrollTop = feed.current.scrollHeight;
   }, [chat.messages.length, chat.failure, chat.busy]);
+  useEffect(() => {
+    const draft = chat.failure?.draft;
+    if (draft) {
+      failedDraft.current = { text: draft.text, source: draft.source, messageCount: chat.messages.length };
+      setText(current => current || draft.text);
+      setSource(current => current ?? draft.source);
+      return;
+    }
+    const restored = failedDraft.current;
+    if (!restored || chat.busy || chat.messages.length <= restored.messageCount) return;
+    setText(current => current === restored.text ? "" : current);
+    setSource(current => current === restored.source ? undefined : current);
+    failedDraft.current = undefined;
+  }, [chat.failure, chat.busy, chat.messages.length, setSource, setText]);
 
   useLayoutEffect(() => {
     const field = input.current;
@@ -121,10 +136,11 @@ export default function Home() {
     setNotice("");
   }
   function send(confirmed = false) {
-    if (blocked || (!text.trim() && !source)) return;
+    if (loading || chat.busy || (!text.trim() && !source)) return;
     if (!owner) { setNotice("Sign in to send a message."); return; }
     if (source && !confirmed) { open("confirm"); return; }
     modal.current?.close();
+    failedDraft.current = undefined;
     chat.send(text.trim() || "Explain this file and highlight what needs my attention.", source);
     setText("");
     setSource(undefined);
@@ -164,8 +180,8 @@ export default function Home() {
         {chat.busy && <p role="status">Thinking…</p>}
       </div>}
       {chat.failure && <div className="ch-alert" role="alert">{chat.failure.message}
-        <button onClick={chat.failure.retry}>{chat.failure.saveOnly ? "Retry save" : "Retry"}</button>
-        {!talking && <button onClick={chat.dismissFailure}>Cancel</button>}</div>}
+        {chat.failure.retry && <button onClick={chat.failure.retry}>{chat.failure.saveOnly ? "Retry save" : "Retry"}</button>}
+        <button onClick={chat.dismissFailure}>Dismiss</button></div>}
       {!loading && !owner && <Link href="/login?next=%2Fhome">Sign in to use your workspace</Link>}
       {notice && <div role="alert" className="ch-alert">{notice}<button onClick={() => setNotice("")}>Dismiss</button></div>}
       <div className="ch-box">
@@ -182,7 +198,7 @@ export default function Home() {
           <button aria-label="Camera" title="Camera" onClick={() => camera.current?.click()}><Camera/></button>
           <button aria-label="Attach file" title="Attach file" onClick={() => upload.current?.click()}><Paperclip/></button>
           <button aria-label="Context" title="Context" onClick={() => open("context")}><SlidersHorizontal/></button>
-          <button className="ch-send" aria-label="Send" disabled={blocked || (!text.trim() && !source)} onClick={() => send()}><ArrowUp/></button>
+          <button className="ch-send" aria-label="Send" disabled={loading || chat.busy || (!text.trim() && !source)} onClick={() => send()}><ArrowUp/></button>
         </div>
       </div>
       {!talking && <>

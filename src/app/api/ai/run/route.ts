@@ -7,9 +7,10 @@ import { discussNotePhoto } from "../../../../lib/workspace/note-vision";
 import { analyzeDocument } from "../../../../lib/documents/vision";
 import { DocumentError } from "../../../../lib/documents/visual-source";
 import { loadPersistentDocumentContext, PersistentDocumentContextError, trustedDocumentContextText } from "../../../../lib/documents/persistent-context";
-import { documentFieldsMissing, referencesPreviousDocument, requestsSpreadsheetExport, spreadsheetLanguage, type PersistedDocumentAnalysis } from "../../../../lib/documents/conversation-context";
-import { buildConversationTableExport, buildInvoiceExport, previewInvoiceExport } from "../../../../lib/documents/invoice-export";
-import type { SpreadsheetPreview } from "../../../../lib/documents/spreadsheet-contracts";
+import { classifySpreadsheetIntent, documentFieldsMissing, referencesPreviousDocument, spreadsheetLanguage, type PersistedDocumentAnalysis } from "../../../../lib/documents/conversation-context";
+import { buildConversationTableExport, buildInvoiceExport, generateSpreadsheetFile, previewInvoiceExport, validateSpreadsheetBytes } from "../../../../lib/documents/invoice-export";
+import { createWorkbookFromRequest, spreadsheetCapabilityText, validateExistingWorkbook } from "../../../../lib/documents/spreadsheet-generation";
+import type { SpreadsheetExportSnapshot, SpreadsheetPreview } from "../../../../lib/documents/spreadsheet-contracts";
 
 export const maxDuration = 90;
 import { lookupKind, plannerSnapshot } from "../../../../lib/planner/lookup";
@@ -267,8 +268,9 @@ export async function POST(request: NextRequest) {
   const livePartnerId: PartnerRole | null = runRequest.kind === "structured" ? runRequest.input.partnerRole : null;
   // Legacy client flags cannot grant consent or override server routing.
   const question = runRequest.input.userMessage;
-  const spreadsheetRequest = requestsSpreadsheetExport(question);
-  const documentReferenceRequest = referencesPreviousDocument(question);
+  const spreadsheetIntent = classifySpreadsheetIntent(question);
+  const spreadsheetRequest = spreadsheetIntent !== null && spreadsheetIntent !== "capability";
+  const documentReferenceRequest = spreadsheetIntent !== "create" && spreadsheetIntent !== "capability" && referencesPreviousDocument(question);
   const selectedIdeaId = runRequest.input.context?.ideaId && UUID_PATTERN.test(runRequest.input.context.ideaId)
     ? runRequest.input.context.ideaId
     : undefined;
@@ -370,7 +372,8 @@ export async function POST(request: NextRequest) {
     introduction: !!introduction, document: !!original, proactive: modules.includes("proactive"),
     detailed: runRequest.input.responseMode === "detailed",
   });
-  const firstChat = !followUp && (automatic || ((homePreview || request.headers.get("X-AIASK-Chat") === "1") && (style === "conversation" || style === "document")));
+  const firstChat = !followUp && (automatic || (spreadsheetIntent !== null && !runRequest.input.conversationId) ||
+    ((homePreview || request.headers.get("X-AIASK-Chat") === "1") && (style === "conversation" || style === "document")));
   let idea = followUp?.originalIdea ?? runRequest.input.userMessage;
   let notesContextMarker: string | null = followUp?.notesContextKey
     ? `AIASK context scope: ${followUp.notesContextKey}`
@@ -585,12 +588,15 @@ export async function POST(request: NextRequest) {
 
   const startedAt = Date.now();
   try {
-    const overview = introduction ?? ((automatic || spreadsheetRequest) ? undefined : await classifyOverview(userMessageContent, request.signal));
-    const localReply = overview && { result: overview, answer: overview.perspective, model: "aiask-registry",
-      plannerChange: undefined, notesActions: [], usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 } };
+    const overview = spreadsheetIntent === "capability" ? undefined : introduction ??
+      ((automatic || spreadsheetIntent !== null) ? undefined : await classifyOverview(userMessageContent, request.signal));
+    const localReply = spreadsheetIntent === "capability" ? { answer: spreadsheetCapabilityText(question), model: "aiask-registry",
+      plannerChange: undefined, notesActions: [], usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 } }
+      : overview ? { result: overview, answer: overview.perspective, model: "aiask-registry",
+        plannerChange: undefined, notesActions: [], usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 } } : null;
     // Keep the first user message as the history anchor. Natural replies use
     // the existing prose contract, with no synthetic user turn or role template.
-    const exchange: Extract<AIASKRunRequest, { kind: "follow_up" }> | null = followUp ?? (firstChat ? {
+    const exchange: Extract<AIASKRunRequest, { kind: "follow_up" }> | null = followUp ?? (firstChat || spreadsheetIntent !== null ? {
       kind: "follow_up", input: runRequest.input, originalIdea: userMessageContent, perspectiveContext: "", history: [],
     } : null);
     if (exchange) {
@@ -603,14 +609,20 @@ export async function POST(request: NextRequest) {
         .order("created_at", { ascending: false })
         .limit(spreadsheetRequest || documentReferenceRequest || original ? 16 : 6);
       if (historyError) throw historyError;
-      const spreadsheetSourceMessage = spreadsheetRequest
-        ? (storedMessages ?? []).find(message => message.role === "assistant" && message.status === "completed" &&
-          typeof message.content === "string" && message.content.trim() && !message.metadata?.workspaceContextReceipt)
+      const spreadsheetMessages = spreadsheetRequest ? (storedMessages ?? []).filter(message => message.role === "assistant" &&
+        message.status === "completed" && typeof message.content === "string" && message.content.trim() && !message.metadata?.workspaceContextReceipt) : [];
+      const savedSpreadsheetMessage = spreadsheetMessages.find(message => validateExistingWorkbook(message.metadata?.spreadsheetExport));
+      const tableSourceMessage = spreadsheetIntent === "export" || spreadsheetIntent === "modify"
+        ? spreadsheetMessages.find(message => buildConversationTableExport(
+          typeof message.metadata?.structuredResponse?.perspective === "string" ? message.metadata.structuredResponse.perspective : message.content,
+          now, spreadsheetLanguage(question), []) !== null)
         : undefined;
+      const spreadsheetSourceMessage = tableSourceMessage ?? (spreadsheetIntent === "modify"
+        ? spreadsheetMessages.find(message => typeof message.metadata?.sourceDocumentId === "string") : undefined);
       const spreadsheetSourceId = typeof spreadsheetSourceMessage?.metadata?.sourceDocumentId === "string"
         ? spreadsheetSourceMessage.metadata.sourceDocumentId : null;
       const needsStoredDocument = Boolean(exchange.input.conversationId && ordinary && !selectedIdeaId && !original &&
-        (documentReferenceRequest || (spreadsheetRequest && spreadsheetSourceId)));
+        (documentReferenceRequest || spreadsheetIntent === "document" || (spreadsheetIntent === "modify" && spreadsheetSourceId)));
       const needsRelatedDocumentEvidence = Boolean(exchange.input.conversationId && ordinary && !selectedIdeaId && original && access === true);
       if (needsStoredDocument && access !== true) {
         await setUserMessageStatus(supabase, userId, userMessageId, "failed");
@@ -622,7 +634,7 @@ export async function POST(request: NextRequest) {
           const restored = await loadPersistentDocumentContext(supabase, userId, exchange.input.conversationId!, question,
             { includeRecent: needsRelatedDocumentEvidence });
           persistentDocuments = restored.documents;
-          if (spreadsheetRequest && !restored.referenced) {
+          if (spreadsheetIntent === "document" && !restored.referenced) {
             await setUserMessageStatus(supabase, userId, userMessageId, "failed");
             return jsonError(409, "document_context_required", "Open and analyze the invoice or receipt in this conversation first, then ask for the spreadsheet.", undefined,
               { conversationId, userMessageId, historySaved: true });
@@ -683,23 +695,76 @@ export async function POST(request: NextRequest) {
           throw error;
         }
       }
-      const invoiceSnapshot = spreadsheetRequest ? buildInvoiceExport(persistentDocuments, now, spreadsheetLanguage(question)) : null;
-      const sourceContent = typeof spreadsheetSourceMessage?.metadata?.structuredResponse?.perspective === "string"
+      const spreadsheetSourceContent = typeof spreadsheetSourceMessage?.metadata?.structuredResponse?.perspective === "string"
         ? spreadsheetSourceMessage.metadata.structuredResponse.perspective : spreadsheetSourceMessage?.content ?? "";
-      const genericSnapshot = spreadsheetRequest && !invoiceSnapshot && sourceContent
-        ? buildConversationTableExport(sourceContent, now, spreadsheetLanguage(question), persistentDocuments.map(document => document.id)) : null;
-      const spreadsheetSnapshot = invoiceSnapshot ?? genericSnapshot;
+      let spreadsheetSnapshot: SpreadsheetExportSnapshot | null = null;
+      let spreadsheetBytes: Buffer | undefined;
+      let spreadsheetModel: string | undefined;
+      let spreadsheetUsage: { inputTokens: number | null; outputTokens: number | null; totalTokens: number | null } | undefined;
+      if (spreadsheetIntent === "create") {
+        const generated = await createWorkbookFromRequest(question, userMessageId, now, { signal: request.signal });
+        spreadsheetSnapshot = generated.snapshot;
+        spreadsheetBytes = generated.bytes;
+        spreadsheetModel = generated.model;
+        spreadsheetUsage = generated.usage;
+      } else if (spreadsheetIntent === "document") {
+        spreadsheetSnapshot = buildInvoiceExport(persistentDocuments, now, spreadsheetLanguage(question));
+      } else if (spreadsheetIntent === "export") {
+        spreadsheetSnapshot = savedSpreadsheetMessage && validateExistingWorkbook(savedSpreadsheetMessage.metadata?.spreadsheetExport)
+          ? savedSpreadsheetMessage.metadata.spreadsheetExport
+          : buildInvoiceExport(persistentDocuments, now, spreadsheetLanguage(question)) ??
+            (spreadsheetSourceContent ? buildConversationTableExport(spreadsheetSourceContent, now, spreadsheetLanguage(question), persistentDocuments.map(document => document.id)) : null);
+      } else if (spreadsheetIntent === "modify") {
+        const previous = savedSpreadsheetMessage && validateExistingWorkbook(savedSpreadsheetMessage.metadata?.spreadsheetExport)
+          ? savedSpreadsheetMessage.metadata.spreadsheetExport
+          : buildInvoiceExport(persistentDocuments, now, spreadsheetLanguage(question)) ??
+            (spreadsheetSourceContent ? buildConversationTableExport(spreadsheetSourceContent, now, spreadsheetLanguage(question), persistentDocuments.map(document => document.id)) : null);
+        if (previous) {
+          const generated = await createWorkbookFromRequest(question, userMessageId, now, { previous, signal: request.signal });
+          spreadsheetSnapshot = generated.snapshot;
+          spreadsheetBytes = generated.bytes;
+          spreadsheetModel = generated.model;
+          spreadsheetUsage = generated.usage;
+        }
+      }
+      if (spreadsheetSnapshot?.sourceDocumentIds.length) {
+        if (access !== true) {
+          await setUserMessageStatus(supabase, userId, userMessageId, "failed");
+          return jsonError(403, "access_required", "Enable AI Data Access to use a workbook made from private document analysis.", undefined,
+            { conversationId, userMessageId, historySaved: true });
+        }
+        const { data: ownedSources, error: sourceError } = await supabase.from("documents").select("id,user_id")
+          .eq("user_id", userId).in("id", spreadsheetSnapshot.sourceDocumentIds);
+        if (sourceError) throw sourceError;
+        if (!ownedSources || ownedSources.length !== spreadsheetSnapshot.sourceDocumentIds.length ||
+            ownedSources.some(document => document.user_id !== userId || !spreadsheetSnapshot!.sourceDocumentIds.includes(document.id))) {
+          await setUserMessageStatus(supabase, userId, userMessageId, "failed");
+          return jsonError(404, "source_unavailable", "A workbook source is no longer available to this account.", undefined,
+            { conversationId, userMessageId, historySaved: true });
+        }
+      }
+      if (spreadsheetRequest && spreadsheetSnapshot) {
+        spreadsheetBytes ??= await generateSpreadsheetFile(spreadsheetSnapshot);
+        validateSpreadsheetBytes(spreadsheetSnapshot, spreadsheetBytes);
+      }
       if (spreadsheetRequest && !spreadsheetSnapshot) {
         await setUserMessageStatus(supabase, userId, userMessageId, "failed");
-        const message = /^[\s]*[\p{Script=Han}]/u.test(question)
-          ? "我没有在上一条回复中找到可导出的表格。请先让我生成表格，再请求导出 Excel。"
-          : /[äöüß]/i.test(question) ? "In der vorherigen Antwort wurde keine Tabelle zum Export gefunden. Bitte lass zuerst eine Tabelle erstellen und fordere danach den Excel-Export an."
-            : "I couldn't find a table in the previous reply to export. Ask me to create a table first, then request the Excel file.";
+        const message = spreadsheetIntent === "document"
+          ? /^[\s]*[\p{Script=Han}]/u.test(question) ? "我没有找到这段对话中可授权使用的发票或收据分析。请先分析文件，再转换为 Excel。"
+            : /[äöüß]/i.test(question) ? "Ich habe in diesem Gespräch keine freigegebene Rechnungs- oder Beleganalyse gefunden. Analysiere zuerst das Dokument und wandle es dann in Excel um."
+              : "I couldn't find an authorized invoice or receipt analysis in this conversation. Analyze the document first, then convert it to Excel."
+          : spreadsheetIntent === "modify"
+            ? /^[\s]*[\p{Script=Han}]/u.test(question) ? "我没有找到可修改的已验证工作簿或表格。请先创建工作簿或在对话中生成表格。"
+              : /[äöüß]/i.test(question) ? "Ich habe keine geprüfte Arbeitsmappe oder Tabelle zum Ändern gefunden. Erstelle zuerst eine Arbeitsmappe oder Tabelle im Gespräch."
+                : "I couldn't find a validated workbook or table to modify. Create a workbook or table in this conversation first."
+            : /^[\s]*[\p{Script=Han}]/u.test(question) ? "我没有在之前的回复中找到可导出的表格。请先生成表格，再请求导出 Excel。"
+              : /[äöüß]/i.test(question) ? "In den vorherigen Antworten habe ich keine exportierbare Tabelle gefunden. Erstelle zuerst eine Tabelle und fordere danach den Excel-Export an."
+                : "I couldn't find an exportable table in the previous replies. Create a table first, then request the Excel export.";
         return jsonError(422, "spreadsheet_table_unavailable", message, undefined,
           { conversationId, userMessageId, historySaved: true });
       }
       const spreadsheetPreview: SpreadsheetPreview | undefined = spreadsheetSnapshot
-        ? previewInvoiceExport(spreadsheetSnapshot, userMessageId) : undefined;
+        ? previewInvoiceExport(spreadsheetSnapshot, userMessageId, spreadsheetBytes) : undefined;
       const referencedDocumentIds = new Set([...persistentDocuments.map(document => document.id), ...(original ? [original] : [])]);
       const storedHistory: PartnerFollowUpMessage[] = (storedMessages ?? [])
         .filter(message => {
@@ -745,13 +810,25 @@ export async function POST(request: NextRequest) {
             : /\b(?:ich|bitte|mach|erstelle|tabelle)\b/i.test(question)
               ? "Ich habe die vorherige Antwort als Excel-Tabelle aufbereitet. Bitte prüfe den Inhalt vor dem Download der .xlsx-Datei."
               : "I turned the previous reply into an Excel table preview. Review the content before downloading the .xlsx file."
+          : spreadsheetSnapshot.kind === "template"
+            ? /^[\s]*[\p{Script=Han}]/u.test(question) ? "空白 Excel 模板已生成，包含 100 行输入空间和金额计算公式。请先核对预览再下载。"
+              : /[äöüß]/i.test(question) ? "Die leere Excel-Vorlage mit 100 Eingabezeilen und Betragsformeln ist bereit. Prüfe die Vorschau vor dem Download."
+                : "Your blank Excel template is ready with 100 entry rows and trusted amount formulas. Review the preview before downloading."
+          : spreadsheetSnapshot.kind === "custom" && spreadsheetIntent === "create"
+            ? /^[\s]*[\p{Script=Han}]/u.test(question) ? "Excel 工作簿已生成并通过文件校验。请先核对预览再下载。"
+              : /[äöüß]/i.test(question) ? "Die Excel-Arbeitsmappe wurde erstellt und geprüft. Prüfe die Vorschau vor dem Download."
+                : "The Excel workbook was generated and validated. Review the preview before downloading."
+          : spreadsheetIntent === "modify"
+            ? /^[\s]*[\p{Script=Han}]/u.test(question) ? "已按要求更新工作簿，并通过文件校验。请检查预览后下载。"
+              : /[äöüß]/i.test(question) ? "Die Arbeitsmappe wurde wie gewünscht aktualisiert und geprüft. Prüfe die Vorschau vor dem Download."
+                : "The workbook was updated as requested and validated. Review the preview before downloading."
           : /^[\s]*[\p{Script=Han}]/u.test(question)
             ? "我已根据保存的文档分析生成表格预览。下载 .xlsx 文件前，请核对提取出的内容和提示。"
             : /\b(?:ich|bitte|mach|erstelle|rechnung|tabelle)\b/i.test(question)
               ? "Die Tabellenvorschau basiert auf der gespeicherten Dokumentanalyse. Bitte prüfe die extrahierten Werte und Hinweise vor dem Download der .xlsx-Datei."
               : "I prepared a spreadsheet preview from the saved document analysis. Review the extracted values and warnings before downloading the .xlsx file.",
-        model: "aiask-structured-export", plannerChange: undefined, notesActions: undefined,
-        usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+        model: spreadsheetModel ?? "aiask-structured-export", plannerChange: undefined, notesActions: undefined,
+        usage: spreadsheetUsage ?? { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
       } : photoNote
         ? await discussNotePhoto(userId, photoNote, exchange.input.userMessage, storedHistory, clock.timeZone)
         : original
@@ -790,7 +867,9 @@ export async function POST(request: NextRequest) {
         saved: false,
       };
       if (!validateAIASKOutput(outputCandidate)) throw new AIProviderError("The model provider returned an invalid response.");
-      const sourceDocumentIds = [...new Set([...persistentDocuments.map(document => document.id), ...(original ? [original] : [])])];
+      const sourceDocumentIds = [...new Set([...persistentDocuments.map(document => document.id), ...(original ? [original] : []), ...(spreadsheetSnapshot?.sourceDocumentIds ?? [])])];
+      const primarySourceDocumentId = original ?? persistentDocuments.at(-1)?.id ?? spreadsheetSnapshot?.sourceDocumentIds.at(-1);
+      const primarySourceDocument = persistentDocuments.find(document => document.id === primarySourceDocumentId);
       const refreshedDocumentEvidence = persistentDocuments.filter(document => document.evidenceStatus === "fresh-source-read").map(document => ({
         id: document.id, perspective: document.summary, fields: document.fields, lineItems: document.lineItems, risks: document.risks,
         source: "authorized-original", method: "Vision-First source re-read", coverage: document.coverage, reviewedFields: document.reviewedFields,
@@ -803,8 +882,8 @@ export async function POST(request: NextRequest) {
         "follow_up",
         completion.answer,
         {
-          ...(sourceDocumentIds.length ? { sourceDocumentId: original ?? persistentDocuments.at(-1)!.id,
-            ...(original ? {} : { sourceDocumentTitle: persistentDocuments.at(-1)!.title }), sourceDocumentIds } : {}),
+          ...(sourceDocumentIds.length ? { sourceDocumentId: primarySourceDocumentId,
+            ...(primarySourceDocument ? { sourceDocumentTitle: primarySourceDocument.title } : {}), sourceDocumentIds } : {}),
           ...("result" in completion && original ? { structuredResponse: completion.result } : {}),
           ...(refreshedDocumentEvidence.length ? { documentEvidence: refreshedDocumentEvidence } : {}),
           ...(spreadsheetSnapshot && spreadsheetPreview ? { spreadsheetExport: spreadsheetSnapshot, spreadsheetPreview } : {}),
@@ -836,9 +915,11 @@ export async function POST(request: NextRequest) {
 
     if (!livePartnerId) return jsonError(400, "invalid_partner", "This conversation is unavailable. Reopen AI Partner.");
     runRequest.input.context = { ...runRequest.input.context, currentDate: clock.date, serverZone: clock.timeZone, homePreview: actionSuggestions };
-    const completion = localReply ?? (original
+    const structuredReply = localReply && "result" in localReply ? localReply : undefined;
+    const completion = structuredReply ?? (original
       ? await analyzeDocument(supabase, userId, original, runRequest.input.userMessage, runRequest.input.context, [], false)
       : await runPartnerWithOpenAI(runRequest.input));
+    if (!completion.result) throw new AIProviderError("The structured partner reply did not include its response fields.");
     const parsed = actionSuggestions ? homeReply(completion.result.perspective, runRequest.input.userMessage, clock.timeZone) : undefined;
     if (parsed) {
       completion.result.perspective = parsed.text;

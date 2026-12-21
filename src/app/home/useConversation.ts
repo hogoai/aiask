@@ -14,13 +14,17 @@ import { isSpreadsheetPreview, type SpreadsheetPreview } from "../../lib/documen
 import { referencesPreviousDocument } from "../../lib/documents/conversation-context";
 
 export type Source = File | DocumentRecord;
-type Message = { role: "user" | "assistant"; content: string; detail?: string; receipt?: string; sourceDocuments?: Array<{ id: string; title: string }>; plan?: DraftPlan; spreadsheetPreview?: SpreadsheetPreview; spreadsheetConversationId?: string };
+type Message = { role: "user" | "assistant"; content: string; detail?: string; receipt?: string; sourceDocuments?: Array<{ id: string; title: string }>; plan?: DraftPlan; spreadsheetPreview?: SpreadsheetPreview; spreadsheetConversationId?: string; requestMessageId?: string };
 type Thread = { lastFile?: { id: string; title: string }; id: string; role: PartnerRole; original: string; perspective: string };
 type Turn = {
   text: string; requestId: string;
   source?: Source; thread?: Thread; retryId?: string; role: PartnerRole;
 };
-type Failure = { message: string; retry: () => void; saveOnly?: boolean };
+type Failure = { message: string; retry?: () => void; saveOnly?: boolean; draft?: Turn };
+
+function boundedSignal(signal: AbortSignal, timeoutMs: number) {
+  return AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
+}
 
 function receiptText(raw: unknown) {
   const receipt = readAIContextReceipt(raw);
@@ -54,7 +58,7 @@ export function useConversation(owner: string | null) {
     const signal = begin();
     try {
       const response = await fetch("/api/ai/conversations/" + id, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body, signal,
+        method: "POST", headers: { "Content-Type": "application/json" }, body, signal: boundedSignal(signal, 30_000),
       });
       if (!response.ok) throw new Error();
     } catch {
@@ -76,7 +80,7 @@ export function useConversation(owner: string | null) {
       const doc = turn.source;
       if (signal.aborted) return;
       const response = await fetch("/api/ai/run", {
-        method: "POST", signal, headers: { "X-AIASK-Zone": Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", "X-AIASK-Home": "1", "Content-Type": "application/json" },
+        method: "POST", signal: boundedSignal(signal, 82_000), headers: { "X-AIASK-Zone": Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", "X-AIASK-Home": "1", "Content-Type": "application/json" },
         body: JSON.stringify({
           expectedUserId: owner, partnerRole: turn.role, userMessage: turn.text,
           requestId: turn.retryId ?? turn.requestId, retryMessageId: turn.retryId,
@@ -99,8 +103,13 @@ export function useConversation(owner: string | null) {
         if (payload.historySaved && payload.conversationId && payload.userMessageId) {
           turn.retryId = payload.userMessageId;
           turn.thread ??= { id: payload.conversationId, role: turn.role, original: "", perspective: "" };
+          setThread(turn.thread);
         }
-        throw new Error(response.status === 401 ? "Sign in again to continue." : ["records_unavailable", "unsupported_range", "access_required", "account_changed", "document_context_required", "document_data_incomplete", "document_access_denied", "document_context_unavailable", "spreadsheet_table_unavailable", "missing_reference", "context_unavailable"].includes(payload.error?.code) ? payload.error.message : "Could not get a reply. Please retry.");
+        const error = new Error(response.status === 401 ? "Sign in again to continue." :
+          typeof payload.error?.message === "string" && ["records_unavailable", "unsupported_range", "access_required", "account_changed", "document_context_required", "document_data_incomplete", "document_access_denied", "document_context_unavailable", "spreadsheet_table_unavailable", "missing_reference", "context_unavailable", "source_unavailable"].includes(payload.error?.code)
+            ? payload.error.message : "Could not get a reply. Please retry.") as Error & { retryable?: boolean };
+        error.retryable = response.status >= 500 || response.status === 408 || response.status === 429;
+        throw error;
       }
       const result = validateAIASKOutput(payload);
       if (!result?.conversationId || result.partnerRole !== turn.role || !(result.result || result.answer)) {
@@ -128,9 +137,10 @@ export function useConversation(owner: string | null) {
             title: typeof (item as Record<string, unknown>).title === "string" ? (item as Record<string, string>).title : "Saved document" }] : []) : []),
       ];
       const sourceDocuments = [...new Map(sourceRecords.map(item => [item.id, item])).values()];
-      setMessages(previous => [...previous, { role: "assistant", plan, content: result.answer || result.result!.perspective,
+      setMessages(previous => [...previous.filter(message => !result.userMessageId || message.requestMessageId !== result.userMessageId), { role: "assistant", plan, content: result.answer || result.result!.perspective,
         ...(spreadsheetPreview ? { spreadsheetPreview, spreadsheetConversationId: id } : {}),
-        ...(sourceDocuments.length ? { sourceDocuments } : {}), receipt: receiptText(payload.contextReceipt), detail: result.result && style !== "action" && style !== "introduction" ? additionalDetails(result.result) : undefined }]);
+        ...(sourceDocuments.length ? { sourceDocuments } : {}), requestMessageId: result.userMessageId,
+        receipt: receiptText(payload.contextReceipt), detail: result.result && style !== "action" && style !== "introduction" ? additionalDetails(result.result) : undefined }]);
       if (result.saved === false) {
         if (spreadsheetPreview) setFailure({ message: "The preview is ready, but its conversation record did not save.",
           retry: () => run({ ...turn, thread: turn.thread ?? { id, role: turn.role, original: "", perspective: "" }, retryId: result.userMessageId }) });
@@ -149,12 +159,16 @@ export function useConversation(owner: string | null) {
         }
       }
     } catch (error) {
-      if (!signal.aborted) setFailure({ message: error instanceof Error ? error.message : "Could not send.", retry: () => run(turn) });
+      if (!signal.aborted) {
+        const retryable = !(error instanceof Error && "retryable" in error && error.retryable === false);
+        setFailure({ message: error instanceof Error ? error.message : "Could not send.",
+          ...(retryable ? { retry: () => run(turn) } : {}), draft: turn });
+      }
     } finally { finish(signal); }
   }
 
   function send(text: string, source?: Source) {
-    if (!owner || request.current || failure) return;
+    if (!owner || request.current) return;
     const role = thread?.role ?? (source ? PARTNER_ROLE_ID.knowledgePartner : routeRoles(text)[0]);
     setMessages(previous => [...previous, { role: "user", content: text,
       detail: source instanceof File ? source.name : source?.title }]);
@@ -165,7 +179,7 @@ export function useConversation(owner: string | null) {
     if (!owner || request.current) return;
     const signal = begin();
     try {
-      const response = await fetch("/api/ai/conversations/" + encodeURIComponent(id), { signal, cache: "no-store" });
+      const response = await fetch("/api/ai/conversations/" + encodeURIComponent(id), { signal: boundedSignal(signal, 45_000), cache: "no-store" });
       if (!response.ok) throw new Error();
       const { conversation }: { conversation: AIConversation } = await response.json();
       if (signal.aborted || conversation.id !== id) throw new Error();

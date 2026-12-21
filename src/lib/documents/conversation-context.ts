@@ -76,8 +76,33 @@ export function documentFieldsMissing(message: string, document: PersistedDocume
 }
 
 export function requestsSpreadsheetExport(message: string) {
-  const q = message.normalize("NFKC");
-  return /\b(?:excel|xlsx|spreadsheet|spreadsheet file)\b|(?:make|create|export|put|organize|turn|convert).{0,80}\b(?:excel|spreadsheet|xlsx)\b|\b(?:excel|spreadsheet|xlsx).{0,80}\b(?:make|create|export|organize|turn|convert)\b|\b(?:tabelle|tabellenblatt|excel.datei)\b|(?:导出|生成|整理|做成|制作).{0,30}(?:excel|xlsx|表格)|(?:excel|xlsx|表格).{0,30}(?:导出|生成|整理|做成|制作)/iu.test(q);
+  const intent = classifySpreadsheetIntent(message);
+  return intent !== null && intent !== "capability";
+}
+
+export type SpreadsheetIntent = "capability" | "create" | "export" | "document" | "modify";
+
+export function classifySpreadsheetIntent(message: string): SpreadsheetIntent | null {
+  const q = message.normalize("NFKC").trim();
+  const capability = /^(?:can|could|would) you (?:create|make|generate|build) (?:an? )?(?:excel|spreadsheet|workbook)(?: files?|s)?\??$/i.test(q) ||
+    /^(?:do you|does aiask) (?:support|create|make|export) (?:excel|spreadsheets?|workbooks?)(?: files?)?\??$/i.test(q) ||
+    /^(?:你|你们|aiask).{0,12}(?:能|可以|会).{0,12}(?:制作|创建|生成|导出|做).{0,12}(?:excel|表格)(?:文件)?(?:吗)?[？?]?$/iu.test(q) ||
+    /^(?:kannst du|kann aiask) (?:excel|tabellen|arbeitsmappen)(?:[- ]dateien)? (?:erstellen|machen|exportieren)\??$/i.test(q);
+  if (capability) return "capability";
+
+  const document = /\b(?:invoice|receipt|bill|document|letter|rechnung|beleg|quittung)\b|(?:发票|收据|小票|账单|文件|信件)/iu.test(q) &&
+    /\b(?:convert|turn|export|make|create|put|organize|format)\b|\b(?:in|into|to)\s+(?:an?\s+)?(?:excel|spreadsheet|workbook)\b|(?:转成|转换|做成|整理成|导出|生成).{0,20}(?:excel|表格)|(?:excel|表格).{0,20}(?:发票|收据|账单)|\b(?:umwandeln|exportieren|in excel|als excel)\b|\b(?:mach|erstelle|wandle).{0,80}\b(?:rechnung|beleg)\b.{0,50}\b(?:excel|tabelle)\b/i.test(q);
+  if (document) return "document";
+
+  const modify = /\b(?:add|insert|remove|delete|rename|change|update|reorder|sort|format|edit)\b.{0,70}\b(?:column|row|sheet|worksheet|header|cell|vat|tax|excel|spreadsheet|workbook)\b|\b(?:column|row|sheet|worksheet|header|cell)\b.{0,70}\b(?:add|insert|remove|delete|rename|change|update|reorder|sort|format|edit)\b|(?:添加|增加|删除|移除|修改|调整|更改|排序).{0,20}(?:列|行|工作表|表格)|(?:列|行|工作表|表格).{0,20}(?:添加|增加|删除|移除|修改|调整|更改)/iu.test(q);
+  if (modify) return "modify";
+
+  const exporting = /\b(?:export|download|save)\b.{0,80}\b(?:the|this|above|previous|existing|current)?\s*(?:excel|xlsx|spreadsheet|workbook|table|tabelle)\b|\b(?:excel|xlsx|spreadsheet|workbook|table|tabelle)\b.{0,80}\b(?:export|download|save)\b|(?:导出|下载|保存).{0,30}(?:上面|之前|现有|这个|这张|当前)?(?:excel|表格)|(?:excel|表格).{0,30}(?:导出|下载|保存)|(?:请用|用|以).{0,20}(?:excel|表格).{0,25}(?:方式|格式)?(?:罗列|整理|呈现|列出|输出)/iu.test(q);
+  if (exporting) return "export";
+
+  const creating = /\b(?:create|make|build|generate|design)\b.{0,100}\b(?:excel|xlsx|spreadsheet|workbook|template|table)\b|\b(?:excel|xlsx|spreadsheet|workbook|template)\b.{0,100}\b(?:create|make|build|generate|design)\b|\b(?:erstelle|mach|baue|generiere|gestalte)\b.{0,100}\b(?:excel|tabelle|arbeitsmappe|vorlage)\b|\b(?:excel|tabelle|arbeitsmappe|vorlage)\b.{0,100}\b(?:erstellen|machen|bauen|generieren|gestalten)\b|(?:请|帮我|麻烦)?(?:制作|创建|生成|做一份|做个|建立|设计).{0,100}(?:excel|xlsx|表格|电子表格)|(?:excel|xlsx|表格|电子表格).{0,100}(?:制作|创建|生成|模板|空白)/iu.test(q);
+  if (creating) return "create";
+  return null;
 }
 
 export function spreadsheetLanguage(message: string): "en" | "zh" | "de" {
@@ -87,7 +112,8 @@ export function spreadsheetLanguage(message: string): "en" | "zh" | "de" {
 }
 
 export function selectRelevantDocumentAnalyses(message: string, documents: readonly PersistedDocumentAnalysis[]) {
-  if (!documents.length || (!referencesPreviousDocument(message) && !requestsSpreadsheetExport(message))) return [];
+  const spreadsheetIntent = classifySpreadsheetIntent(message);
+  if (!documents.length || (!referencesPreviousDocument(message) && spreadsheetIntent !== "document" && spreadsheetIntent !== "export" && spreadsheetIntent !== "modify")) return [];
   const normalized = message.normalize("NFKC").toLocaleLowerCase();
   const many = /\b(?:both|all|these|compare|several|multiple|same purchase|same transaction|related documents)\b|(?:这些|这几份|两份|对比|比较|所有|同一笔|相关文件).{0,15}(?:账单|发票|收据|文件|采购|交易|付款)/iu.test(message);
   if (many) return documents.slice(-4);

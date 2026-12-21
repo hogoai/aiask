@@ -37,15 +37,21 @@ export default function SpreadsheetExportCard({ preview, conversationId }: { pre
   }
 
   const isConversationTable = preview.kind === "table";
+  const isTemplate = preview.kind === "template";
   const rowCount = preview.totalRows ?? preview.rows.length;
-  return <section className="ch-export" aria-label={isConversationTable ? "Spreadsheet table preview" : "Invoice spreadsheet preview"}>
-    <header><FileSpreadsheet size={18}/><strong>Spreadsheet preview</strong><span>{isConversationTable ? `${rowCount} rows` : `${rowCount} ${rowCount === 1 ? "document" : "documents"}`}</span></header>
-    <p className="ch-export-note">{isConversationTable ? "Converted from the previous reply. Review the content before downloading." : "AI-extracted values. Check the original document before relying on them."}</p>
+  const size = preview.sizeBytes < 1024 ? `${preview.sizeBytes} B` : `${(preview.sizeBytes / 1024).toFixed(preview.sizeBytes < 10 * 1024 ? 1 : 0)} KB`;
+  const rowSummary = isTemplate ? `${rowCount} blank rows` : isConversationTable || preview.kind === "custom" ? `${rowCount} rows` : `${rowCount} ${rowCount === 1 ? "document" : "documents"}`;
+  return <section className="ch-export" aria-label="Excel workbook preview">
+    <header><FileSpreadsheet size={18}/><strong>Spreadsheet preview</strong><span>{rowSummary}</span></header>
+    <p className="ch-export-note">{isConversationTable ? "Converted from the previous reply. Review the content before downloading." :
+      isTemplate ? "Blank workbook template. No business records were added." : preview.kind === "custom" ? "Generated workbook. Review the content before downloading." :
+        "AI-extracted values. Check the original document before relying on them."}</p>
+    <p className="ch-export-file"><strong>{preview.fileName}</strong><span>Excel workbook · .xlsx · {size}</span></p>
     <div className={"ch-export-table" + (isConversationTable && preview.columns.length <= 4 ? " ch-export-table--compact" : "")}><table><thead><tr>{preview.columns.map(column => <th key={column}>{column}</th>)}</tr></thead>
       <tbody>{preview.rows.map((row, index) => <tr key={index}>{row.map((cell, cellIndex) => <td key={cellIndex}>{cell || "—"}</td>)}</tr>)}</tbody>
     </table></div>
     {!!preview.warnings.length && <ul aria-label="Review notes">{preview.warnings.slice(0, 4).map((warning, index) => <li key={index}>{warning}</li>)}</ul>}
     {error && <p role="alert">{error}</p>}
-    <button type="button" onClick={() => void download()} disabled={busy}><Download size={16}/>{busy ? "Preparing…" : "Download Excel (.xlsx)"}</button>
+    <button type="button" onClick={() => void download()} disabled={busy}><Download size={16}/>{busy ? "Preparing…" : "Download Excel"}</button>
   </section>;
 }

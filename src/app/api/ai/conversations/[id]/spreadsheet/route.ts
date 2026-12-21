@@ -3,7 +3,7 @@ import { createClient } from "../../../../../../lib/supabase/server";
 import { isSupabaseConfigured } from "../../../../../../lib/supabase/config";
 import { accessPreference } from "../../../../../../lib/ai/access";
 import { isSpreadsheetExportSnapshot } from "../../../../../../lib/documents/spreadsheet-contracts";
-import { generateInvoiceWorkbook } from "../../../../../../lib/documents/invoice-export";
+import { generateSpreadsheetFile, validateSpreadsheetBytes } from "../../../../../../lib/documents/invoice-export";
 
 export const runtime = "nodejs";
 
@@ -45,7 +45,8 @@ export async function GET(request: NextRequest, context: RouteContext) {
         return error(404, "source_unavailable", "A source document is no longer available to this account.");
     }
 
-    const bytes = generateInvoiceWorkbook(snapshot);
+    const bytes = await generateSpreadsheetFile(snapshot);
+    validateSpreadsheetBytes(snapshot, bytes);
     return new NextResponse(new Uint8Array(bytes), { status: 200, headers: {
       "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
       "Content-Disposition": `attachment; filename="${snapshot.fileName}"`,

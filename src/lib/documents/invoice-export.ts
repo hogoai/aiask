@@ -1,7 +1,9 @@
 import "server-only";
 import * as XLSX from "xlsx";
+import JSZip from "jszip";
 import type { PersistedDocumentAnalysis } from "./conversation-context";
-import { isSpreadsheetExportSnapshot, type InvoiceExportField, type InvoiceExportLine, type InvoiceExportRecord, type SpreadsheetExportSnapshot, type SpreadsheetPreview } from "./spreadsheet-contracts";
+import { isSpreadsheetExportSnapshot, type InvoiceExportField, type InvoiceExportLine, type InvoiceExportRecord, type SpreadsheetColumnSpec,
+  type SpreadsheetExportSnapshot, type SpreadsheetPreview, type SpreadsheetWorkbookSpec } from "./spreadsheet-contracts";
 export type { InvoiceExportField, InvoiceExportLine, InvoiceExportRecord, SpreadsheetExportSnapshot, SpreadsheetPreview } from "./spreadsheet-contracts";
 
 function value(fields: Record<string, string>, ...keys: string[]) {
@@ -145,16 +147,25 @@ export function buildInvoiceExport(documents: readonly PersistedDocumentAnalysis
     fields, warnings: [...new Set(warnings)].slice(0, 20) };
 }
 
-export function previewInvoiceExport(snapshot: SpreadsheetExportSnapshot, requestMessageId: string): SpreadsheetPreview {
+export function previewInvoiceExport(snapshot: SpreadsheetExportSnapshot, requestMessageId: string, generatedBytes?: Buffer): SpreadsheetPreview {
+  const sizeBytes = (generatedBytes ?? generateSpreadsheetWorkbook(snapshot)).length;
   if (snapshot.kind === "table" && snapshot.table) {
     return { kind: "table", totalRows: snapshot.table.rows.length, fileName: snapshot.fileName, requestMessageId,
-      columns: snapshot.table.columns, rows: snapshot.table.rows.slice(0, 5), warnings: snapshot.warnings };
+      columns: snapshot.table.columns, rows: snapshot.table.rows.slice(0, 5), warnings: snapshot.warnings, sizeBytes };
+  }
+  if ((snapshot.kind === "custom" || snapshot.kind === "template") && snapshot.workbook) {
+    const workbook = snapshot.workbook;
+    const totalRows = workbook.rows.length + (workbook.blankRows ?? 0);
+    const rows = [...workbook.rows, ...Array.from({ length: workbook.blankRows ?? 0 }, () => workbook.columns.map(() => ""))]
+      .slice(0, 5).map(row => row.map(cell => cell === null ? "" : String(cell)));
+    return { kind: snapshot.kind, totalRows, fileName: snapshot.fileName, requestMessageId,
+      columns: workbook.columns.map(column => column.header), rows, warnings: snapshot.warnings, sizeBytes };
   }
   const label = labels[snapshot.language];
   const columns = [label.document, label.number, label.date, label.issuer, label.gross, label.currency];
   const rows = snapshot.records.map(record => [record.document, record.invoiceNumber, record.invoiceDate,
     record.issuer, record.grossAmount === null ? "" : record.grossAmount.toFixed(2), record.currency]);
-  return { kind: "invoice", totalRows: rows.length, fileName: snapshot.fileName, requestMessageId, columns, rows, warnings: snapshot.warnings };
+  return { kind: "invoice", totalRows: rows.length, fileName: snapshot.fileName, requestMessageId, columns, rows, warnings: snapshot.warnings, sizeBytes };
 }
 
 function markdownCells(line: string) {
@@ -248,7 +259,7 @@ function worksheet(rows: Array<Array<string | number | null>>, dateColumn?: numb
   return sheet;
 }
 
-export function generateInvoiceWorkbook(snapshot: SpreadsheetExportSnapshot) {
+function generateInvoiceOrTableWorkbook(snapshot: SpreadsheetExportSnapshot) {
   if (!isSpreadsheetExportSnapshot(snapshot)) throw new Error("This spreadsheet export is invalid.");
   if (snapshot.kind === "table" && snapshot.table) {
     const workbook = XLSX.utils.book_new();
@@ -271,4 +282,192 @@ export function generateInvoiceWorkbook(snapshot: SpreadsheetExportSnapshot) {
   XLSX.utils.book_append_sheet(workbook, worksheet(reviewRows), "Field review");
   const buffer = XLSX.write(workbook, { bookType: "xlsx", type: "buffer", compression: true }) as Buffer;
   return buffer;
+}
+
+function isoDateSerial(value: string) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) return null;
+  const date = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
+  return date.toISOString().slice(0, 10) === value ? date.getTime() / 86_400_000 + 25_569 : null;
+}
+
+function customCell(value: string | number | null, column: SpreadsheetColumnSpec): XLSX.CellObject {
+  if (value === null) return { t: "s", v: "" };
+  if (column.type === "date" && typeof value === "string") {
+    const serial = isoDateSerial(value);
+    return serial === null ? { t: "s", v: safeText(value) } : { t: "n", v: serial, z: "yyyy-mm-dd" };
+  }
+  if (typeof value === "number") {
+    const format = column.type === "percentage" ? "0.00%" : column.type === "currency" ? "#,##0.00;[Red]-#,##0.00" : "#,##0.00;[Red]-#,##0.00";
+    return { t: "n", v: value, ...(column.type === "number" ? {} : { z: format }) };
+  }
+  return { t: "s", v: safeText(value) };
+}
+
+function customWorkbook(snapshot: SpreadsheetExportSnapshot) {
+  if (!snapshot.workbook || !isSpreadsheetExportSnapshot(snapshot)) throw new Error("This spreadsheet specification is invalid.");
+  const spec = snapshot.workbook;
+  const workbook = XLSX.utils.book_new();
+  workbook.Props = { Title: spec.title.slice(0, 120), Subject: "AIASK spreadsheet", Author: "AIASK" };
+  const sheet: XLSX.WorkSheet = {};
+  spec.columns.forEach((column, index) => {
+    const address = XLSX.utils.encode_cell({ r: 0, c: index });
+    sheet[address] = { t: "s", v: safeText(column.header), s: {
+      font: { bold: true, color: { rgb: "FFFFFF" } }, fill: { patternType: "solid", fgColor: { rgb: "6D5CE8" } },
+      alignment: { vertical: "center", wrapText: true },
+    } };
+  });
+  sheet["!rows"] = [{ hpt: 26 }];
+  sheet["!cols"] = spec.columns.map(column => ({ wch: column.width ?? Math.min(32, Math.max(12, column.header.length + 2)) }));
+
+  const dataRows = spec.rows.length + (spec.blankRows ?? 0);
+  const headerIndices = new Map(spec.columns.map((column, index) => [column.header, index]));
+  for (let rowIndex = 0; rowIndex < dataRows; rowIndex++) {
+    const rowNumber = rowIndex + 2;
+    const sourceRow = spec.rows[rowIndex] ?? spec.columns.map(() => null);
+    spec.columns.forEach((column, columnIndex) => {
+      const address = XLSX.utils.encode_cell({ r: rowIndex + 1, c: columnIndex });
+      if (column.calculation) {
+        const [leftIndex, rightIndex] = column.calculation.inputs.map(input => headerIndices.get(input)!);
+        const left = XLSX.utils.encode_col(leftIndex) + rowNumber;
+        const right = XLSX.utils.encode_col(rightIndex) + rowNumber;
+        const formula = column.calculation.operation === "multiply"
+          ? `IF(OR(${left}="",${right}=""),"",ROUND(${left}*${right},2))`
+          : `IF(${left}="","",ROUND(${left}+IF(${right}="",0,${right}),2))`;
+        const format = column.type === "percentage" ? "0.00%" : "#,##0.00;[Red]-#,##0.00";
+        sheet[address] = { t: "str", v: "", f: formula, z: format };
+      } else {
+        sheet[address] = customCell(sourceRow[columnIndex] ?? null, column);
+      }
+    });
+  }
+  const totalColumns = spec.columns.flatMap((column, index) => column.total ? [index] : []);
+  const hasTotal = totalColumns.length > 0;
+  let finalRow = dataRows + 1;
+  if (hasTotal) {
+    const totalRow = dataRows + 1;
+    const labelIndex = spec.columns.findIndex(column => !column.total);
+    if (labelIndex >= 0) sheet[XLSX.utils.encode_cell({ r: totalRow, c: labelIndex })] = {
+      t: "s", v: snapshot.language === "zh" ? "合计" : snapshot.language === "de" ? "Summe" : "Total", s: { font: { bold: true } },
+    };
+    for (const columnIndex of totalColumns) {
+      const letter = XLSX.utils.encode_col(columnIndex);
+      const first = letter + "2";
+      const last = letter + Math.max(2, dataRows + 1);
+      const column = spec.columns[columnIndex];
+      sheet[XLSX.utils.encode_cell({ r: totalRow, c: columnIndex })] = { t: "n", v: 0, f: `SUM(${first}:${last})`,
+        z: column.type === "percentage" ? "0.00%" : "#,##0.00;[Red]-#,##0.00", s: { font: { bold: true } } };
+    }
+    finalRow = totalRow + 1;
+  }
+  sheet["!ref"] = XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: Math.max(0, finalRow - 1), c: spec.columns.length - 1 } });
+  sheet["!autofilter"] = { ref: XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: Math.max(0, dataRows), c: spec.columns.length - 1 } }) };
+  XLSX.utils.book_append_sheet(workbook, sheet, spec.sheetName);
+  return XLSX.write(workbook, { bookType: "xlsx", type: "buffer", compression: true }) as Buffer;
+}
+
+export function generateSpreadsheetWorkbook(snapshot: SpreadsheetExportSnapshot) {
+  if (!isSpreadsheetExportSnapshot(snapshot)) throw new Error("This spreadsheet export is invalid.");
+  if (snapshot.kind === "custom" || snapshot.kind === "template") return customWorkbook(snapshot);
+  return generateInvoiceOrTableWorkbook(snapshot);
+}
+
+function columnIndexFromLetters(letters: string) {
+  let value = 0;
+  for (const letter of letters) value = value * 26 + letter.charCodeAt(0) - 64;
+  return value - 1;
+}
+
+const customStyles = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+<numFmts count="3"><numFmt numFmtId="164" formatCode="#,##0.##;[Red]-#,##0.##"/><numFmt numFmtId="165" formatCode="#,##0.00;[Red]-#,##0.00"/><numFmt numFmtId="166" formatCode="yyyy-mm-dd"/></numFmts>
+<fonts count="3"><font><sz val="11"/><color theme="1"/><name val="Calibri"/><family val="2"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/><family val="2"/></font><font><b/><sz val="11"/><color theme="1"/><name val="Calibri"/><family val="2"/></font></fonts>
+<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF6D5CE8"/><bgColor indexed="64"/></patternFill></fill></fills>
+<borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left/><right/><top/><bottom style="thin"><color rgb="FFB9B0F5"/></bottom><diagonal/></border></borders>
+<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+<cellXfs count="11"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="166" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="10" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf><xf numFmtId="0" fontId="2" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1"/><xf numFmtId="164" fontId="2" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyBorder="1"/><xf numFmtId="166" fontId="2" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyBorder="1"/><xf numFmtId="165" fontId="2" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyBorder="1"/><xf numFmtId="10" fontId="2" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyBorder="1"/></cellXfs>
+<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles><dxfs count="0"/><tableStyles count="0" defaultTableStyle="TableStyleMedium9" defaultPivotStyle="PivotStyleMedium4"/></styleSheet>`;
+
+async function applyCustomWorkbookStyles(bytes: Buffer, snapshot: SpreadsheetExportSnapshot) {
+  if (!snapshot.workbook) throw new Error("This workbook has no validated columns.");
+  const zip = await JSZip.loadAsync(bytes);
+  const sheetFile = zip.file("xl/worksheets/sheet1.xml");
+  if (!sheetFile) throw new Error("The workbook worksheet could not be styled.");
+  let sheetXml = await sheetFile.async("string");
+  const spec = snapshot.workbook;
+  const dataRows = spec.rows.length + (spec.blankRows ?? 0);
+  const totalRow = spec.columns.some(column => column.total) ? dataRows + 2 : -1;
+  const typeStyles: Record<SpreadsheetColumnSpec["type"], number> = { text: 0, number: 1, date: 2, currency: 3, percentage: 4 };
+  const totalStyles: Record<SpreadsheetColumnSpec["type"], number> = { text: 6, number: 7, date: 8, currency: 9, percentage: 10 };
+  sheetXml = sheetXml.replace(/<c\b[^>]*>/g, tag => {
+    const reference = /\br="([A-Z]+)(\d+)"/.exec(tag);
+    if (!reference) return tag;
+    const row = Number(reference[2]);
+    const columnIndex = columnIndexFromLetters(reference[1]);
+    const column = spec.columns[columnIndex];
+    if (!column) return tag;
+    let style: number | undefined;
+    if (row === 1) style = 5;
+    else if (row === totalRow) style = columnIndex === spec.columns.findIndex(item => !item.total) && !column.total
+      ? 6 : totalStyles[column.type];
+    else if (row >= 2 && row <= dataRows + 1) style = typeStyles[column.type];
+    if (style === undefined) return tag;
+    return tag.replace(/\s+s="\d+"/g, "").replace(/^<c\b/, `<c s="${style}"`);
+  });
+  zip.file("xl/styles.xml", customStyles);
+  zip.file("xl/worksheets/sheet1.xml", sheetXml);
+  return zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE", compressionOptions: { level: 6 } });
+}
+
+export async function generateSpreadsheetFile(snapshot: SpreadsheetExportSnapshot) {
+  const base = generateSpreadsheetWorkbook(snapshot);
+  return snapshot.kind === "custom" || snapshot.kind === "template" ? applyCustomWorkbookStyles(base, snapshot) : base;
+}
+
+export function validateSpreadsheetBytes(snapshot: SpreadsheetExportSnapshot, bytes: Buffer) {
+  if (!isSpreadsheetExportSnapshot(snapshot) || bytes.length < 100 || bytes.length > 10 * 1024 * 1024 || bytes[0] !== 0x50 || bytes[1] !== 0x4b)
+    throw new Error("The generated XLSX file failed its size or signature check.");
+  const parsed = XLSX.read(bytes, { type: "buffer", cellFormula: true, cellNF: true, cellStyles: true });
+  if (!parsed.SheetNames.length) throw new Error("The generated XLSX file has no worksheets.");
+  const expected = snapshot.kind === "custom" || snapshot.kind === "template" ? snapshot.workbook?.sheetName
+    : snapshot.kind === "table" ? "Conversation data" : "Invoice summary";
+  if (!expected || !parsed.Sheets[expected]?.["!ref"]) throw new Error("The generated XLSX file could not be read back.");
+  if ((snapshot.kind === "custom" || snapshot.kind === "template") && !/^(?:FF)?6D5CE8$/i.test(parsed.Sheets[expected].A1?.s?.fgColor?.rgb ?? ""))
+    throw new Error("The generated XLSX header style could not be verified.");
+  return { bytes: bytes.length, sheets: parsed.SheetNames.length };
+}
+
+/** Compatibility alias for existing callers while the export service is shared by all workbook types. */
+export const generateInvoiceWorkbook = generateSpreadsheetWorkbook;
+
+export function buildCustomSpreadsheetSnapshot(spec: SpreadsheetWorkbookSpec, now: Date, language: "en" | "zh" | "de",
+  requestMessageId: string, options: { template?: boolean; sourceDocumentIds?: string[]; warnings?: string[] } = {}): SpreadsheetExportSnapshot {
+  const suffix = requestMessageId.replace(/-/g, "").slice(0, 8).toLowerCase();
+  const date = now.toISOString().slice(0, 10).replace(/-/g, "");
+  const snapshot: SpreadsheetExportSnapshot = { version: 1, kind: options.template ? "template" : "custom",
+    fileName: `AIASK-workbook-${date}-${suffix}.xlsx`, language,
+    sourceDocumentIds: [...new Set(options.sourceDocumentIds ?? [])], records: [], lineItems: [], fields: [],
+    warnings: (options.warnings ?? []).slice(0, 20), workbook: spec };
+  if (!isSpreadsheetExportSnapshot(snapshot)) throw new Error("The workbook specification was invalid or exceeded the safe limits.");
+  return snapshot;
+}
+
+export function buildDailyExpenseTemplate(now: Date, language: "en" | "zh" | "de", requestMessageId: string) {
+  const header = language === "zh"
+    ? ["日期", "费用类别", "说明", "供应商", "发票号码", "项目", "未税金额", "增值税率", "增值税金额", "含税总额", "付款方式", "备注"]
+    : language === "de"
+      ? ["Datum", "Ausgabenkategorie", "Beschreibung", "Lieferant", "Rechnungsnummer", "Projekt", "Nettobetrag", "MwSt.-Satz", "MwSt.-Betrag", "Bruttobetrag", "Zahlungsart", "Notizen"]
+      : ["Date", "Expense category", "Description", "Supplier", "Invoice number", "Project", "Net amount", "VAT rate", "VAT amount", "Gross amount", "Payment method", "Notes"];
+  const columns: SpreadsheetColumnSpec[] = header.map((name, index) => ({ header: name,
+    type: index === 0 ? "date" : index === 6 || index === 8 || index === 9 ? "currency" : index === 7 ? "percentage" : "text",
+    width: index === 0 ? 13 : index === 2 || index === 11 ? 24 : index === 6 || index === 8 || index === 9 ? 15 : 18,
+    ...(index === 6 || index === 8 || index === 9 ? { total: true } : {}),
+    ...(index === 8 ? { calculation: { operation: "multiply" as const, inputs: [header[6], header[7]] as [string, string] } } : {}),
+    ...(index === 9 ? { calculation: { operation: "add" as const, inputs: [header[6], header[8]] as [string, string] } } : {}),
+  }));
+  return buildCustomSpreadsheetSnapshot({ title: language === "zh" ? "每日业务开支" : language === "de" ? "Tägliche Geschäftsausgaben" : "Daily business expenses",
+    sheetName: language === "zh" ? "业务开支" : language === "de" ? "Expenses" : "Expenses", columns, rows: [], blankRows: 100 }, now, language, requestMessageId,
+  { template: true, warnings: [language === "zh" ? "空白模板：未添加任何业务记录。金额列将保持空白，合计公式由 AIASK 生成。" :
+    language === "de" ? "Leere Vorlage ohne Geschäftsdaten. Summenformeln werden von AIASK erstellt." :
+      "Blank template. No business records were added; totals use AIASK-generated formulas."] });
 }
