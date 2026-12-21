@@ -2,7 +2,7 @@ import "server-only";
 import * as XLSX from "xlsx";
 import JSZip from "jszip";
 import type { PersistedDocumentAnalysis } from "./conversation-context";
-import { add, decimalNumber, formatDecimal, parseCurrencyAmount, roundCurrency, subtract, validateFinancialValues } from "../tools/calculator";
+import { add, decimalNumber, formatDecimal, lineItemTotal, parseCurrencyAmount, roundCurrency, subtract, validateFinancialValues } from "../tools/calculator";
 import { isSpreadsheetExportSnapshot, type InvoiceExportField, type InvoiceExportLine, type InvoiceExportRecord, type SpreadsheetColumnSpec,
   type SpreadsheetExportSnapshot, type SpreadsheetPreview, type SpreadsheetWorkbookSpec } from "./spreadsheet-contracts";
 export type { InvoiceExportField, InvoiceExportLine, InvoiceExportRecord, SpreadsheetExportSnapshot, SpreadsheetPreview } from "./spreadsheet-contracts";
@@ -19,6 +19,27 @@ function value(fields: Record<string, string>, ...keys: string[]) {
 export function parseDocumentAmount(raw: string) {
   const parsed = parseCurrencyAmount(raw);
   return parsed ? decimalNumber(parsed) : null;
+}
+
+/**
+ * Receipt OCR can attach a one-digit superscript/footnote to a cents value
+ * (for example, `9.40³` -> `9.403`). That shape is ambiguous with a grouped
+ * thousands value, so only interpret it as a trailing source marker when the
+ * two-decimal prefix independently agrees with quantity × unit price. Keep
+ * the original text for review; otherwise retain the normal parser result.
+ */
+export function parseDocumentLineAmount(raw: string, quantityRaw?: string, unitPriceRaw?: string) {
+  const parsed = parseDocumentAmount(raw);
+  const normalized = raw.normalize("NFKC").trim();
+  const marker = /^(.+[.,]\d{2})\s*([0-9])\s*(?:€|EUR)?$/iu.exec(normalized);
+  if (!marker || !quantityRaw || !unitPriceRaw) return { amount: parsed };
+  const prefix = parseCurrencyAmount(marker[1]);
+  const quantity = parseCurrencyAmount(quantityRaw);
+  const unitPrice = parseCurrencyAmount(unitPriceRaw);
+  if (!prefix || !quantity || !unitPrice) return { amount: parsed };
+  const calculated = lineItemTotal(quantity, unitPrice);
+  if (roundCurrency(prefix).coefficient !== calculated.coefficient) return { amount: parsed };
+  return { amount: decimalNumber(roundCurrency(prefix)), ambiguousSourceText: raw.trim().slice(0, 100) };
 }
 
 function parseQuantity(raw?: string) {
@@ -53,9 +74,9 @@ function normalizeDocumentDate(rawValue: string) {
 }
 
 const labels = {
-  en: { document: "Document", type: "Document type", issuer: "Issuer", number: "Invoice number", date: "Invoice date", description: "Description", quantity: "Quantity", unitPrice: "Unit price", net: "Net amount", vatRate: "VAT rate", vat: "VAT", gross: "Gross amount", currency: "Currency", paymentMethod: "Payment method", payment: "Payment status", outstanding: "Outstanding amount", field: "Field", value: "Value", origin: "Origin", review: "Review", source: "Source reference", verified: "Verify against original.", absent: "Checked; not present in source.", unreadable: "Unreadable in source; check original.", uncertain: "Conflicting or uncertain; check original.", notExtracted: "Not extracted; check original.", accessDenied: "Source unavailable; check access.", amount: "Printed amount", calculated: "Calculated amount", totals: "Totals", lineItems: "Line items", arithmetic: "Arithmetic or coverage review" },
-  de: { document: "Dokument", type: "Dokumenttyp", issuer: "Aussteller", number: "Rechnungsnummer", date: "Rechnungsdatum", description: "Beschreibung", quantity: "Menge", unitPrice: "Stückpreis", net: "Nettobetrag", vatRate: "MwSt.-Satz", vat: "MwSt.", gross: "Bruttobetrag", currency: "Währung", paymentMethod: "Zahlungsart", payment: "Zahlungsstatus", outstanding: "Offener Betrag", field: "Feld", value: "Wert", origin: "Quelle", review: "Prüfung", source: "Quellenverweis", verified: "Mit dem Original prüfen.", absent: "Geprüft; in der Quelle nicht vorhanden.", unreadable: "In der Quelle unlesbar; Original prüfen.", uncertain: "Widersprüchlich oder unsicher; Original prüfen.", notExtracted: "Nicht extrahiert; Original prüfen.", accessDenied: "Quelle nicht verfügbar; Zugriff prüfen.", amount: "Gedruckter Betrag", calculated: "Berechneter Betrag", totals: "Summen", lineItems: "Positionen", arithmetic: "Prüfung von Summen und Seiten" },
-  zh: { document: "文件", type: "文件类型", issuer: "开具方", number: "发票号码", date: "开票日期", description: "说明", quantity: "数量", unitPrice: "单价", net: "未税金额", vatRate: "增值税率", vat: "增值税", gross: "总金额", currency: "币种", paymentMethod: "付款方式", payment: "付款状态", outstanding: "未付金额", field: "字段", value: "内容", origin: "来源", review: "核对", source: "来源位置", verified: "请对照原文件核验。", absent: "已检查，原文件中不存在。", unreadable: "原文件中无法辨认，请检查原件。", uncertain: "存在冲突或不确定，请检查原件。", notExtracted: "尚未提取，请检查原件。", accessDenied: "原文件不可用，请检查访问权限。", amount: "原文金额", calculated: "计算金额", totals: "合计", lineItems: "明细", arithmetic: "金额或页数核对" },
+  en: { document: "Document", type: "Document type", issuer: "Issuer", number: "Invoice number", date: "Invoice date", description: "Description", quantity: "Quantity", unitPrice: "Unit price", net: "Net amount", vatRate: "VAT rate", vat: "VAT", gross: "Gross amount", currency: "Currency", paymentMethod: "Payment method", payment: "Payment status", outstanding: "Outstanding amount", field: "Field", value: "Value", origin: "Origin", review: "Review", source: "Source reference", sourceAmountText: "Source amount text", ambiguousAmount: "A trailing digit is ambiguous. The numeric amount matches quantity × unit price; verify the preserved source text against the original.", verified: "Verify against original.", absent: "Checked; not present in source.", unreadable: "Unreadable in source; check original.", uncertain: "Conflicting or uncertain; check original.", notExtracted: "Not extracted; check original.", accessDenied: "Source unavailable; check access.", amount: "Printed amount", calculated: "Calculated amount", totals: "Totals", lineItems: "Line items", arithmetic: "Arithmetic or coverage review" },
+  de: { document: "Dokument", type: "Dokumenttyp", issuer: "Aussteller", number: "Rechnungsnummer", date: "Rechnungsdatum", description: "Beschreibung", quantity: "Menge", unitPrice: "Stückpreis", net: "Nettobetrag", vatRate: "MwSt.-Satz", vat: "MwSt.", gross: "Bruttobetrag", currency: "Währung", paymentMethod: "Zahlungsart", payment: "Zahlungsstatus", outstanding: "Offener Betrag", field: "Feld", value: "Wert", origin: "Quelle", review: "Prüfung", source: "Quellenverweis", sourceAmountText: "Betragstext aus Quelle", ambiguousAmount: "Eine nachgestellte Ziffer ist mehrdeutig. Der Zahlenbetrag stimmt mit Menge × Stückpreis überein; bitte den erhaltenen Quelltext mit dem Original prüfen.", verified: "Mit dem Original prüfen.", absent: "Geprüft; in der Quelle nicht vorhanden.", unreadable: "In der Quelle unlesbar; Original prüfen.", uncertain: "Widersprüchlich oder unsicher; Original prüfen.", notExtracted: "Nicht extrahiert; Original prüfen.", accessDenied: "Quelle nicht verfügbar; Zugriff prüfen.", amount: "Gedruckter Betrag", calculated: "Berechneter Betrag", totals: "Summen", lineItems: "Positionen", arithmetic: "Prüfung von Summen und Seiten" },
+  zh: { document: "文件", type: "文件类型", issuer: "开具方", number: "发票号码", date: "开票日期", description: "说明", quantity: "数量", unitPrice: "单价", net: "未税金额", vatRate: "增值税率", vat: "增值税", gross: "总金额", currency: "币种", paymentMethod: "付款方式", payment: "付款状态", outstanding: "未付金额", field: "字段", value: "内容", origin: "来源", review: "核对", source: "来源位置", sourceAmountText: "原文金额文本", ambiguousAmount: "金额末尾有一位含义不明确的数字。数值部分与数量 × 单价相符；请对照原文件核实，并保留了原文供检查。", verified: "请对照原文件核验。", absent: "已检查，原文件中不存在。", unreadable: "原文件中无法辨认，请检查原件。", uncertain: "存在冲突或不确定，请检查原件。", notExtracted: "尚未提取，请检查原件。", accessDenied: "原文件不可用，请检查访问权限。", amount: "原文金额", calculated: "计算金额", totals: "合计", lineItems: "明细", arithmetic: "金额或页数核对" },
 } as const;
 
 function evidenceReview(state: string | undefined, language: "en" | "zh" | "de") {
@@ -166,15 +187,24 @@ export function buildInvoiceExport(documents: readonly PersistedDocumentAnalysis
       outstandingAmount: parseDocumentAmount(value(document.fields, "outstanding amount", "balance due")),
     };
     records.push(record);
-    const rawLines = document.lineItems.length ? document.lineItems.map(item => ({
-      document: record.document, invoiceNumber: record.invoiceNumber, description: item.description.slice(0, 240),
-      quantity: parseQuantity(item.quantity), unitPrice: parseDocumentAmount(item.unitPrice ?? ""), amount: parseDocumentAmount(item.amount ?? ""),
-    })) : record.description ? [{ document: record.document, invoiceNumber: record.invoiceNumber,
+    const rawLines = document.lineItems.length ? document.lineItems.map(item => {
+      const parsedLineAmount = parseDocumentLineAmount(item.amount ?? "", item.quantity, item.unitPrice);
+      return { document: record.document, invoiceNumber: record.invoiceNumber, description: item.description.slice(0, 240),
+        quantity: parseQuantity(item.quantity), unitPrice: parseDocumentAmount(item.unitPrice ?? ""),
+        amount: parsedLineAmount.amount, ...(parsedLineAmount.ambiguousSourceText ? { ambiguousSourceText: parsedLineAmount.ambiguousSourceText } : {}) };
+    }) : record.description ? [{ document: record.document, invoiceNumber: record.invoiceNumber,
       description: record.description, quantity: record.quantity, unitPrice: record.unitPrice, amount: record.netAmount ?? record.grossAmount }] : [];
     const calculations = validateFinancialValues({ lines: rawLines.map(item => ({ quantity: item.quantity, unitPrice: item.unitPrice, printedAmount: item.amount })) });
-    const docLines: InvoiceExportLine[] = rawLines.map((item, index) => ({ ...item,
+    const docLines: InvoiceExportLine[] = rawLines.map((item, index) => ({ document: item.document,
+      invoiceNumber: item.invoiceNumber, description: item.description, quantity: item.quantity,
+      unitPrice: item.unitPrice, amount: item.amount,
       calculatedAmount: calculations.lines[index]?.calculatedAmount ? decimalNumber(calculations.lines[index].calculatedAmount!) : null }));
     lines.push(...docLines);
+    rawLines.forEach((item, index) => {
+      if ("ambiguousSourceText" in item && item.ambiguousSourceText) fields.push({ document: record.document,
+        field: `${labels[language].sourceAmountText} ${index + 1}`, value: item.ambiguousSourceText,
+        origin: "AI-extracted from source", review: labels[language].ambiguousAmount });
+    });
     for (const [label, raw] of Object.entries(document.fields)) {
       fields.push({ document: record.document, field: label.slice(0, 100), value: raw.slice(0, 500),
         origin: "AI-extracted from source", review: evidenceReview(document.fieldStates?.[label], language),

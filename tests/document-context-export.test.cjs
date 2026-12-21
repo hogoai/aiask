@@ -108,6 +108,43 @@ test("structured invoice export keeps extracted values, normalizes an unambiguou
   assert.ok(missingPages.warnings.some(item => item.includes("Only 2 of 3")));
 });
 
+test("receipt line amounts with an arithmetic-matching trailing marker do not become thousands values", async () => {
+  assert.deepEqual(exportModule.parseDocumentLineAmount("9.403", "4", "2.35"),
+    { amount: 9.4, ambiguousSourceText: "9.403" });
+  assert.deepEqual(exportModule.parseDocumentLineAmount("9.40³", "4", "2.35"),
+    { amount: 9.4, ambiguousSourceText: "9.40³" });
+  assert.deepEqual(exportModule.parseDocumentLineAmount("9.403", "4", "2.36"), { amount: 9403 });
+
+  const amounts = ["9.403", "12.542", "1.523", "7.433", "7.364"];
+  const rows = [
+    { description: "Synthetic fastener kit", quantity: "4", unitPrice: "2.35", amount: amounts[0] },
+    { description: "Synthetic sealant tube", quantity: "3", unitPrice: "4.18", amount: amounts[1] },
+    { description: "Synthetic washer set", quantity: "2", unitPrice: "0.76", amount: amounts[2] },
+    { description: "Synthetic safety glasses", quantity: "1", unitPrice: "7.43", amount: amounts[3] },
+    { description: "Synthetic utility knife", quantity: "2", unitPrice: "3.68", amount: amounts[4] },
+  ];
+  const source = { ...other, title: "Synthetic hardware receipt", fields: {
+    "document type": "Receipt", merchant: "Synthetic Hardware Store", currency: "EUR", total: "38.25 EUR",
+  }, lineItems: rows };
+  const snapshot = exportModule.buildInvoiceExport([source], new Date("2026-12-20T00:00:00Z"), "en");
+  assert.deepEqual(snapshot.lineItems.map(item => item.amount), [9.4, 12.54, 1.52, 7.43, 7.36]);
+  assert.deepEqual(snapshot.lineItems.map(item => item.calculatedAmount), [9.4, 12.54, 1.52, 7.43, 7.36]);
+  assert.equal(snapshot.fields.filter(item => item.field.startsWith("Source amount text ")).length, 5);
+  assert.ok(snapshot.warnings.some(item => item.includes("38.25 EUR")));
+
+  const XLSX = require("xlsx");
+  const bytes = await exportModule.generateSpreadsheetFile(snapshot);
+  assert.deepEqual(exportModule.validateSpreadsheetBytes(snapshot, bytes).sheets, 3);
+  const workbook = XLSX.read(bytes, { type: "buffer", cellNF: true });
+  const lineItems = workbook.Sheets["Line items"];
+  assert.deepEqual([lineItems.F2.v, lineItems.F3.v, lineItems.F4.v, lineItems.F5.v, lineItems.F6.v], [9.4, 12.54, 1.52, 7.43, 7.36]);
+  assert.equal(lineItems.F7.v, 38.25);
+  assert.equal(lineItems.G7.v, 38.25);
+  assert.equal(lineItems.F2.z, "#,##0.00;[Red]-#,##0.00");
+  const review = workbook.Sheets["Field review"];
+  assert.ok(Object.values(review).some(cell => cell && cell.v === "9.403"));
+});
+
 test("conversation tables and numbered explanations export as multilingual generic workbooks", () => {
   const markdown = [
     "| 序号 | 原因 | 简要说明 |", "| --- | --- | --- |",
