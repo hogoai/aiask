@@ -11,6 +11,7 @@ import { hasValidSignature } from "./signature";
 import { extractPrivateOfficeText } from "./extract-private";
 import { DocumentError, visualSource, type SourcePart } from "./visual-source";
 import type { DocumentEvidenceState } from "./conversation-context";
+import { add, formatDecimal, multiply, parseCurrencyAmount, roundCurrency, subtract, validateFinancialValues } from "../tools/calculator";
 
 const extensions: Record<string, string> = {
   "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "application/pdf": "pdf",
@@ -71,7 +72,7 @@ function clean(value: unknown, limit: number) {
   return typeof value === "string" ? value.trim().slice(0, limit) : "";
 }
 
-function parseAnalysis(raw: string, coverage: string) {
+function parseAnalysis(raw: string, coverage: string, question = "") {
   const value = JSON.parse(raw);
   if (!["photo", "document"].includes(value?.kind) || !clean(value.summary, 1500)) throw new Error();
   const applicable = applicableFields(clean(value.fields?.documentType, 180));
@@ -112,9 +113,75 @@ function parseAnalysis(raw: string, coverage: string) {
   const risks: string[] = Array.isArray(value.uncertain)
     ? Array.from(new Set<string>(value.uncertain.map((item: unknown) => clean(item, 300)).filter(Boolean))).slice(0, 3) : [];
   const suggestion = clean(value.nextStep, 900);
-  return { perspective: clean(value.summary, 1500) + "\n\n" + coverage, fields, fieldStates, fieldReferences,
+  const financial = financialDocumentSummary(fields, lineItems ?? [], question);
+  return { perspective: (financial ?? clean(value.summary, 1500)) + "\n\n" + coverage, fields, fieldStates, fieldReferences,
     ...(lineItems?.length ? { lineItems } : {}), questions: [], opportunities: [],
     risks, uncertainty: risks, nextStep: suggestion || "Check the original before relying on these details.", hasSuggestion: !!suggestion };
+}
+
+function financialDocumentSummary(fields: Record<string, string>, lineItems: Array<{ description: string; quantity?: string; unitPrice?: string; amount?: string }>, question: string) {
+  const type = fields["document type"] ?? "";
+  const financial = /invoice|bill|receipt|rechnung|beleg|quittung|kassenbon|发票|收据|小票|账单/i.test(type) ||
+    Boolean(fields["net amount"] || fields["vat"] || fields["gross amount"] || fields["total"] || lineItems.length);
+  if (!financial) return null;
+  const language = /[\p{Script=Han}]/u.test(question) ? "zh" : /\b(?:der|die|das|und|bitte|was|wie|rechnung|beleg|quittung)\b|[äöüß]/iu.test(question) ? "de" : "en";
+  const currency = fields.currency?.trim() || "";
+  const display = (amount: ReturnType<typeof parseCurrencyAmount>) => amount ? `${formatDecimal(roundCurrency(amount), 2)}${currency ? ` ${currency}` : ""}` : "";
+  const net = fields["net amount"] ?? fields.subtotal;
+  const vat = fields.vat ?? fields["vat amount"];
+  const gross = fields["gross amount"] ?? fields.total ?? fields.amount;
+  const validation = validateFinancialValues({ lines: lineItems.map(item => ({
+    quantity: item.quantity, unitPrice: item.unitPrice, printedAmount: item.amount,
+  })), net: net ?? null, vat: vat ?? null, gross: gross ?? null,
+    vatRatePercent: fields["vat rate"] ?? fields["tax rate"] ?? null });
+  const printedValues = lineItems.map(item => parseCurrencyAmount(item.amount));
+  const completePrintedTotal = printedValues.length && printedValues.every((amount): amount is NonNullable<typeof amount> => amount !== null)
+    ? roundCurrency(printedValues.reduce((total, amount) => add(total, amount), { coefficient: BigInt(0), scale: 0 })) : null;
+  const netAmount = parseCurrencyAmount(net);
+  const vatAmount = parseCurrencyAmount(vat);
+  const grossAmount = parseCurrencyAmount(gross);
+  const lines = lineItems.length ? lineItems.map(item => {
+    const printed = parseCurrencyAmount(item.amount);
+    const qty = parseCurrencyAmount(item.quantity);
+    const price = parseCurrencyAmount(item.unitPrice);
+    const calculated = qty && price ? roundCurrency(multiply(qty, price)) : null;
+    const discrepancy = printed && calculated && subtract(roundCurrency(printed), calculated).coefficient !== BigInt(0);
+    return `- ${item.description}${printed ? ` — ${display(printed)} (printed)` : " — amount not confirmed"}${calculated && item.quantity && item.unitPrice
+      ? `; ${item.quantity} × ${item.unitPrice} = ${display(calculated)}${discrepancy ? " (differs from printed amount)" : ""}` : ""}`;
+  }).join("\n") : "";
+  const mathLines: string[] = [];
+  if (completePrintedTotal) mathLines.push(language === "zh" ? `按明细中打印的金额确定性合计：${display(completePrintedTotal)}。`
+    : language === "de" ? `Deterministic sum of the printed line amounts: ${display(completePrintedTotal)}.`
+      : `Deterministic sum of the printed line amounts: ${display(completePrintedTotal)}.`);
+  if (validation.calculatedLineTotal) mathLines.push(language === "zh"
+    ? `按数量 × 单价计算的明细合计：${display(validation.calculatedLineTotal)}。`
+    : language === "de" ? `Calculated line-item total from quantity × unit price: ${display(validation.calculatedLineTotal)}.`
+      : `Calculated line-item total from quantity × unit price: ${display(validation.calculatedLineTotal)}.`);
+  if (netAmount && vatAmount && grossAmount && validation.netPlusVat) {
+    const matches = validation.netVatGrossMatches;
+    mathLines.push(language === "zh"
+      ? `原文金额：未税 ${display(netAmount)} + 增值税 ${display(vatAmount)} = ${display(validation.netPlusVat)}；打印总额 ${display(grossAmount)}${matches ? "，一致。" : "，与计算结果不一致；保留原文金额。"}`
+      : language === "de"
+        ? `Printed totals: netto ${display(netAmount)} + MwSt. ${display(vatAmount)} = ${display(validation.netPlusVat)}; printed gross ${display(grossAmount)}${matches ? " (matches)." : " (does not match; printed values are preserved)."}`
+        : `Printed totals: net ${display(netAmount)} + VAT ${display(vatAmount)} = ${display(validation.netPlusVat)}; printed gross ${display(grossAmount)}${matches ? " (matches)." : " (does not match; printed values are preserved)."}`);
+  }
+  const merchant = fields.merchant ?? fields.issuer ?? fields.vendor;
+  const product = fields.product ?? fields.description;
+  const labels = language === "zh" ? { merchant: "商家", product: "商品或服务", date: "日期", number: "单据编号", net: "未税金额", rate: "增值税率", vat: "增值税", gross: "打印总额", method: "付款方式", status: "付款状态" }
+    : language === "de" ? { merchant: "Händler", product: "Produkt oder Leistung", date: "Datum", number: "Belegnummer", net: "Nettobetrag", rate: "MwSt.-Satz", vat: "MwSt.", gross: "Gedruckter Bruttobetrag", method: "Zahlungsart", status: "Zahlungsstatus" }
+      : { merchant: "Merchant", product: "Product or service", date: "Date", number: "Receipt or invoice number", net: "Printed net amount", rate: "VAT rate", vat: "Printed VAT", gross: "Printed gross amount", method: "Payment method", status: "Payment status" };
+  const intro = language === "zh" ? "已检查授权的财务文件。原文金额会保留；计算结果会单独标明。"
+    : language === "de" ? "Das freigegebene Finanzdokument wurde geprüft. Gedruckte Beträge bleiben erhalten; berechnete Werte werden getrennt ausgewiesen."
+      : "The authorized financial document was reviewed. Printed amounts are preserved; calculated values are labelled separately.";
+  const details = [merchant ? `${labels.merchant}: ${merchant}` : "", product ? `${labels.product}: ${product}` : "",
+    fields.date || fields["invoice date"] ? `${labels.date}: ${fields.date ?? fields["invoice date"]}` : "",
+    fields["invoice number"] || fields["reference number"] ? `${labels.number}: ${fields["invoice number"] ?? fields["reference number"]}` : "",
+    net ? `${labels.net}: ${net}` : "", fields["vat rate"] || fields["tax rate"] ? `${labels.rate}: ${fields["vat rate"] ?? fields["tax rate"]}` : "",
+    vat ? `${labels.vat}: ${vat}` : "", grossAmount ? `${labels.gross}: ${gross}` : "",
+    fields["payment method"] ? `${labels.method}: ${fields["payment method"]}` : "",
+    fields["payment status"] ? `${labels.status}: ${fields["payment status"]}` : "",
+    mathLines.join("\n"), lines].filter(Boolean).join("\n");
+  return details ? `${intro}\n${details}` : intro;
 }
 
 export async function analyzeDocument(client: Awaited<ReturnType<typeof createClient>>, owner: string,
@@ -221,7 +288,7 @@ export async function analyzeParts(parts: SourcePart[], question: string, contex
       }
       try {
         // Never patch missing delimiters or cherry-pick fields from an incomplete object.
-        const result = parseAnalysis(raw.replace(/^\x60{3}(?:json)?\s*|\s*\x60{3}$/gi, ""), parts.map(p => p.label).join(" · "));
+        const result = parseAnalysis(raw.replace(/^\x60{3}(?:json)?\s*|\s*\x60{3}$/gi, ""), parts.map(p => p.label).join(" · "), question);
         if (attempt.limited) {
           result.hasSuggestion = false;
           result.risks = ["Output limit reached. Verify these details against the original.", ...result.risks].slice(0, 3);

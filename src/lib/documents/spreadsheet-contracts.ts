@@ -4,7 +4,7 @@ export type InvoiceExportRecord = {
   currency: string; paymentMethod?: string; paymentStatus: string; outstandingAmount: number | null;
 };
 export type InvoiceExportLine = {
-  document: string; invoiceNumber: string; description: string; quantity: number | null; unitPrice: number | null; amount: number | null;
+  document: string; invoiceNumber: string; description: string; quantity: number | null; unitPrice: number | null; amount: number | null; calculatedAmount?: number | null;
 };
 export type InvoiceExportField = {
   document: string; field: string; value: string; origin: "AI-extracted from source" | "Calculated by AIASK"; review: string; sourceReference?: string;
@@ -146,7 +146,8 @@ export function isSpreadsheetExportSnapshot(value: unknown): value is Spreadshee
       ((row as Record<string, unknown>).paymentMethod === undefined || typeof (row as Record<string, unknown>).paymentMethod === "string") &&
       numeric(row, ["quantity", "unitPrice", "netAmount", "vat", "grossAmount", "outstandingAmount"]) &&
       ((row as Record<string, unknown>).vatRate === undefined || numeric(row, ["vatRate"]))) &&
-    lineItems.length <= 120 && lineItems.every(row => strings(row, ["document", "invoiceNumber", "description"]) && numeric(row, ["quantity", "unitPrice", "amount"])) &&
+    lineItems.length <= 120 && lineItems.every(row => strings(row, ["document", "invoiceNumber", "description"]) && numeric(row, ["quantity", "unitPrice", "amount"]) &&
+      ((row as Record<string, unknown>).calculatedAmount === undefined || numeric(row, ["calculatedAmount"]))) &&
     fields.length <= 400 && fields.every(row => strings(row, ["document", "field", "value", "review"]) && !!row && typeof row === "object" &&
       ["AI-extracted from source", "Calculated by AIASK"].includes(String((row as Record<string, unknown>).origin)) &&
       ((row as Record<string, unknown>).sourceReference === undefined || (typeof (row as Record<string, unknown>).sourceReference === "string" && String((row as Record<string, unknown>).sourceReference).length <= 120))) &&

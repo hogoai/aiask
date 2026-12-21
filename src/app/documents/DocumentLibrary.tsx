@@ -542,7 +542,7 @@ export default function DocumentLibrary({
           <small>Saved to Files by default. Choose Note &amp; Idea to save text only.</small>
         </details>
         <label htmlFor="document-title">Title <span>Optional</span></label><input id="document-title" maxLength={180} value={title} onChange={event => { setTitle(event.target.value); if (event.target.value.trim() !== captureAutoTitle.current) captureAutoTitle.current = null; }} placeholder="Give this capture a useful name" />
-        <label htmlFor="document-note">Note or context <span>Optional</span></label><textarea id="document-note" maxLength={4000} value={noteText} onChange={event => setNoteText(event.target.value)} placeholder="Add a short note for later…" rows={3}/>
+        <label htmlFor="document-note">Note or context <span>Optional</span></label><textarea id="document-note" maxLength={4000} value={noteText} onChange={event => setNoteText(event.target.value)} placeholder="Add a short note for later…" rows={5}/>
         <p className="documents-privacy-note">Files stay in private storage. Text extraction runs on this device; AI analysis shares selected content with DeepSeek only when requested.</p>
         {!accountReady && <p className="documents-auth-help" role="status">Checking your sign-in…</p>}
         {accountReady && (!userId || userId !== ownerId) && !error && isSupabaseConfigured() && <div className="documents-auth-help" role="status"><p>Sign in to save this capture. After signing in, choose the file again.</p><button type="button" onClick={() => router.push(`/login?next=${encodeURIComponent("/?view=documents&captureDocument=1")}`)}>Sign in to continue <ArrowRight size={13}/></button></div>}

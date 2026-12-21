@@ -18,6 +18,7 @@ const contracts = require("../src/lib/documents/spreadsheet-contracts.ts");
 const persistent = require("../src/lib/documents/persistent-context.ts");
 const vision = require("../src/lib/documents/vision.ts");
 const directSource = require("../src/lib/documents/direct-spreadsheet-source.ts");
+const calculator = require("../src/lib/tools/calculator.ts");
 const visual = require("../src/lib/documents/visual-source.ts");
 const { extractPrivateOfficeText } = require("../src/lib/documents/extract-private.ts");
 Module._load = original;
@@ -168,7 +169,30 @@ test("Vision invoice analysis retains bounded structured fields and multilingual
   assert.equal(analyzed.result.fieldStates["payment method"], "NOT_EXTRACTED");
   assert.equal(analyzed.result.fieldReferences.vat, "Page 1, totals block");
   assert.equal(analyzed.result.lineItems[0].description, "Service");
-  assert.match(analyzed.answer, /23,80 EUR/);
+  assert.match(analyzed.answer, /23\.80 EUR/);
+});
+
+test("financial document responses replace an incorrect model-generated total with deterministic evidence", async t => {
+  process.env.DEEPSEEK_API_KEY = "synthetic-test-key";
+  process.env.DEEPSEEK_BASE_URL = "https://api.deepseek.com";
+  process.env.DEEPSEEK_MODEL = "deepseek-flash";
+  const reply = { kind: "document", summary: "Printed line items add to EUR 44.01.", fields: {
+    documentType: "Receipt", merchant: "Synthetic Hardware Shop", netAmount: "38.13 EUR", vatRate: "19%", vat: "7.25 EUR",
+    grossAmount: "45.38 EUR", currency: "EUR",
+  }, lineItems: [
+    { description: "Cable", quantity: "1", unitPrice: "9.47 EUR", amount: "9.47 EUR" },
+    { description: "Adapter", quantity: "2", unitPrice: "6.04 EUR", amount: "12.08 EUR" },
+    { description: "Fasteners", quantity: "1", unitPrice: "3.64 EUR", amount: "3.64 EUR" },
+    { description: "Tape", quantity: "1", unitPrice: "5.19 EUR", amount: "5.19 EUR" },
+    { description: "Tool", quantity: "1", unitPrice: "15.00 EUR", amount: "15.00 EUR" },
+  ] };
+  t.mock.method(global, "fetch", async () => Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify(reply) } }] }));
+  const analyzed = await vision.analyzeParts([{ label: "Page 1/1", jpeg: Buffer.from("synthetic image") }], "Please review this receipt", undefined, [], false);
+  assert.match(analyzed.result.perspective, /45\.38 EUR/);
+  assert.doesNotMatch(analyzed.result.perspective, /44\.01/);
+  assert.match(analyzed.result.perspective, /38\.13 EUR \+ VAT 7\.25 EUR = 45\.38 EUR/);
+  assert.equal(analyzed.result.fields["gross amount"], "45.38 EUR");
+  assert.equal(analyzed.result.lineItems.length, 5);
 });
 
 test("targeted visual reread keeps a bounded high-detail crop for small printed fields", async () => {
@@ -408,12 +432,18 @@ test("selected authorized receipt converts directly to an actual XLSX without a 
   const bytes = await exportModule.generateSpreadsheetFile(snapshot);
   assert.ok(bytes.length >= 100);
   exportModule.validateSpreadsheetBytes(snapshot, bytes);
-  const workbook = require("xlsx").read(bytes, { type: "buffer" });
+  const workbook = require("xlsx").read(bytes, { type: "buffer", cellNF: true });
   const sheet = workbook.Sheets["Invoice summary"];
   assert.equal(sheet.I2.v, 50.41);
   assert.equal(sheet.J2.v, 0.19);
   assert.equal(sheet.K2.v, 9.58);
   assert.equal(sheet.L2.v, 59.99);
+  const lineItems = workbook.Sheets["Line items"];
+  assert.equal(lineItems.G2.t, "n");
+  assert.equal(lineItems.G2.v, 50.41);
+  assert.equal(lineItems.F3.v, 50.41);
+  assert.equal(lineItems.G3.v, 50.41);
+  assert.equal(lineItems.G3.z, "#,##0.00;[Red]-#,##0.00");
   assert.equal(result.model, "synthetic-test-model");
 });
 
@@ -426,6 +456,28 @@ test("direct spreadsheet source rejects a document owned by another account befo
   await assert.rejects(directSource.prepareDirectSpreadsheetSource(client, "account-a", id, "Convert this invoice to Excel", undefined, undefined,
     { analyze: async () => { calls++; throw new Error("must not run"); } }), { status: 404 });
   assert.equal(calls, 0);
+});
+
+test("a partially extracted selected receipt still produces a useful workbook with unknown cells blank", () => {
+  const partial = { ...other, fields: { "document type": "Receipt", merchant: "Synthetic Tool Shop", product: "Garden gloves" },
+    lineItems: [{ description: "Garden gloves", quantity: "2", unitPrice: "4.65 EUR" }] };
+  const snapshot = exportModule.buildInvoiceExport([partial]);
+  assert.ok(snapshot);
+  assert.equal(snapshot.records[0].issuer, "Synthetic Tool Shop");
+  assert.equal(snapshot.records[0].grossAmount, null);
+  assert.equal(snapshot.lineItems[0].calculatedAmount, 9.3);
+  assert.equal(contracts.isSpreadsheetExportSnapshot(snapshot), true);
+});
+
+test("calculator output and document export share deterministic decimal arithmetic", () => {
+  assert.equal(calculator.formatDecimal(calculator.add(calculator.parseCurrencyAmount("17.28"), calculator.parseCurrencyAmount("24.19"))), "41.47");
+  const snapshot = exportModule.buildInvoiceExport([{ ...invoice,
+    fields: { "document type": "Receipt", merchant: "Synthetic Market", total: "41.47 EUR", currency: "EUR" },
+    lineItems: [{ description: "Supplies", quantity: "1", unitPrice: "17.28 EUR", amount: "17.28 EUR" },
+      { description: "Parts", quantity: "1", unitPrice: "24.19 EUR", amount: "24.19 EUR" }] }]);
+  assert.ok(snapshot.warnings.some(item => item.includes("41.47 EUR")));
+  const preview = exportModule.previewInvoiceExport(snapshot, "123e4567-e89b-42d3-a456-426614174097");
+  assert.ok(preview.warnings.some(item => item.includes("41.47 EUR")));
 });
 
 test("private Office extraction is bounded and retains actual spreadsheet cells", async () => {

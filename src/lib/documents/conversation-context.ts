@@ -214,7 +214,9 @@ export function classifySpreadsheetIntent(message: string): SpreadsheetIntent | 
 /** Treat an explicitly selected file as the source for a direct spreadsheet request. */
 export function classifySelectedDocumentSpreadsheetIntent(message: string, selectedDocument: boolean): SpreadsheetIntent | null {
   const intent = classifySpreadsheetIntent(message);
-  if (!selectedDocument || intent === "capability" || intent === "create" || intent === "modify") return intent;
+  if (!selectedDocument || intent === "capability" || intent === "modify") return intent;
+  const explicitlyBlank = /\b(?:blank|empty|template|expense template|empty workbook)\b|(?:空白|模板|费用模板)/iu.test(message);
+  if (intent === "create" && explicitlyBlank) return intent;
   const asksForWorkbook = /\b(?:excel|xlsx|spreadsheet|workbook|table)\b|(?:excel|表格|电子表格|工作簿)/iu.test(message);
   const asksToConvert = /\b(?:convert|turn|make|create|export|put|extract|copy|transcribe)\b|(?:转换|转成|做成|导出|抄录|整理|罗列)/iu.test(message);
   return asksForWorkbook && asksToConvert ? "document" : intent;

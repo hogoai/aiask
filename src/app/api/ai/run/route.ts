@@ -12,6 +12,7 @@ import { classifySelectedDocumentSpreadsheetIntent, documentFieldsMissing, merge
 import { buildConversationTableExport, buildInvoiceExport, generateSpreadsheetFile, previewInvoiceExport, validateSpreadsheetBytes } from "../../../../lib/documents/invoice-export";
 import { createWorkbookFromRequest, spreadsheetCapabilityText, validateExistingWorkbook } from "../../../../lib/documents/spreadsheet-generation";
 import type { SpreadsheetExportSnapshot, SpreadsheetPreview } from "../../../../lib/documents/spreadsheet-contracts";
+import { calculateArithmeticQuestion } from "../../../../lib/tools/calculator";
 
 export const maxDuration = 90;
 import { lookupKind, plannerSnapshot } from "../../../../lib/planner/lookup";
@@ -592,10 +593,15 @@ export async function POST(request: NextRequest) {
 
   const startedAt = Date.now();
   try {
-    const overview = spreadsheetIntent === "capability" ? undefined : introduction ??
+    const arithmeticResult = !original && spreadsheetIntent === null ? calculateArithmeticQuestion(question) : null;
+    const overview = spreadsheetIntent === "capability" || arithmeticResult !== null ? undefined : introduction ??
       ((automatic || spreadsheetIntent !== null) ? undefined : await classifyOverview(userMessageContent, request.signal));
     const localReply = spreadsheetIntent === "capability" ? { answer: spreadsheetCapabilityText(question), model: "aiask-registry",
       plannerChange: undefined, notesActions: [], usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 } }
+      : arithmeticResult !== null ? { answer: /[\p{Script=Han}]/u.test(question) ? `计算结果：${arithmeticResult}`
+        : /\b(?:der|die|das|und|bitte|was|wie)\b|[äöüß]/iu.test(question) ? `Das Ergebnis ist ${arithmeticResult}.`
+          : `The result is ${arithmeticResult}.`, model: "aiask-calculator", plannerChange: undefined, notesActions: [],
+        usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 } }
       : overview ? { result: overview, answer: overview.perspective, model: "aiask-registry",
         plannerChange: undefined, notesActions: [], usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 } } : null;
     // Keep the first user message as the history anchor. Natural replies use
@@ -743,12 +749,27 @@ export async function POST(request: NextRequest) {
       // bounded, owner-verified Vision-First reread of the original.
       if (spreadsheetIntent === "document" && original) {
         const selected = persistentDocuments.find(document => document.id === original);
-        const prepared = await prepareDirectSpreadsheetSource(supabase, userId, original, question,
-          exchange.input.context, selected, { now });
-        persistentDocuments = [prepared.document];
-        if (prepared.reanalyzed) {
-          spreadsheetModel = prepared.model;
-          spreadsheetUsage = prepared.usage;
+        const evidenceStarted = Date.now();
+        console.info("ai.document_spreadsheet.stage", { requestId: requestId ?? userMessageId, stage: "evidence_acquisition",
+          selectedDocumentCount: 1, authorization: access === true ? "granted" : "required" });
+        try {
+          const prepared = await prepareDirectSpreadsheetSource(supabase, userId, original, question,
+            exchange.input.context, selected, { now });
+          persistentDocuments = [prepared.document];
+          if (prepared.reanalyzed) {
+            spreadsheetModel = prepared.model;
+            spreadsheetUsage = prepared.usage;
+          }
+          console.info("ai.document_spreadsheet.stage", { requestId: requestId ?? userMessageId, stage: "evidence_acquired",
+            sourceRetrieval: prepared.reanalyzed ? "owner_verified_original" : "saved_evidence_reused",
+            visionExtraction: prepared.reanalyzed ? "completed" : "not_needed",
+            validatedFieldCount: Object.keys(prepared.document.fields).length, lineItemCount: prepared.document.lineItems.length,
+            durationMs: Date.now() - evidenceStarted });
+        } catch (error) {
+          console.warn("ai.document_spreadsheet.stage", { requestId: requestId ?? userMessageId, stage: "evidence_acquisition",
+            status: "failed", errorCategory: error instanceof DocumentError ? `document_http_${error.status}` : "evidence_failure",
+            durationMs: Date.now() - evidenceStarted });
+          throw error;
         }
         exchange.perspectiveContext = trustedDocumentContextText(persistentDocuments);
         exchange.input.context = { ...exchange.input.context, priorDocumentEvidence: exchange.perspectiveContext };
@@ -799,8 +820,18 @@ export async function POST(request: NextRequest) {
         }
       }
       if (spreadsheetRequest && spreadsheetSnapshot) {
-        spreadsheetBytes ??= await generateSpreadsheetFile(spreadsheetSnapshot);
-        validateSpreadsheetBytes(spreadsheetSnapshot, spreadsheetBytes);
+        const generationStarted = Date.now();
+        try {
+          spreadsheetBytes ??= await generateSpreadsheetFile(spreadsheetSnapshot);
+          const validation = validateSpreadsheetBytes(spreadsheetSnapshot, spreadsheetBytes);
+          console.info("ai.document_spreadsheet.stage", { requestId: requestId ?? userMessageId, stage: "workbook_validation",
+            status: "passed", workbookKind: spreadsheetSnapshot.kind ?? "invoice", sheetCount: validation.sheets,
+            lineItemCount: spreadsheetSnapshot.lineItems.length, durationMs: Date.now() - generationStarted });
+        } catch (error) {
+          console.warn("ai.document_spreadsheet.stage", { requestId: requestId ?? userMessageId, stage: "workbook_validation",
+            status: "failed", errorCategory: "generation_or_validation_failure", durationMs: Date.now() - generationStarted });
+          throw error;
+        }
       }
       if (spreadsheetRequest && !spreadsheetSnapshot) {
         await setUserMessageStatus(supabase, userId, userMessageId, "failed");
