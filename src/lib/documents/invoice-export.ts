@@ -5,8 +5,8 @@ import type { PersistedDocumentAnalysis } from "./conversation-context";
 import { parseDocumentLineAmount as parseSourceLineAmount, validateDocumentLineItems } from "./financial-consistency";
 import { add, decimalNumber, formatDecimal, parseCurrencyAmount, roundCurrency, subtract, validateFinancialValues } from "../tools/calculator";
 import { isSpreadsheetExportSnapshot, type InvoiceExportField, type InvoiceExportLine, type InvoiceExportRecord, type SpreadsheetColumnSpec,
-  type SpreadsheetExportSnapshot, type SpreadsheetPreview, type SpreadsheetWorkbookSpec } from "./spreadsheet-contracts";
-export type { InvoiceExportField, InvoiceExportLine, InvoiceExportRecord, SpreadsheetExportSnapshot, SpreadsheetPreview } from "./spreadsheet-contracts";
+  type SpreadsheetColumnType, type SpreadsheetExportSnapshot, type SpreadsheetPreview, type SpreadsheetWorkbookSpec } from "./spreadsheet-contracts";
+export type { InvoiceExportField, InvoiceExportLine, InvoiceExportRecord, SpreadsheetExportSnapshot, SpreadsheetLineItemColumn, SpreadsheetPreview } from "./spreadsheet-contracts";
 
 function value(fields: Record<string, string>, ...keys: string[]) {
   const index = new Map(Object.entries(fields).map(([key, item]) => [key.normalize("NFKC").toLocaleLowerCase().replace(/[_\s-]+/g, " ").trim(), item.trim()]));
@@ -230,7 +230,8 @@ export function previewInvoiceExport(snapshot: SpreadsheetExportSnapshot, reques
   const sizeBytes = (generatedBytes ?? generateSpreadsheetWorkbook(snapshot)).length;
   if (snapshot.kind === "table" && snapshot.table) {
     return { kind: "table", totalRows: snapshot.table.rows.length, fileName: snapshot.fileName, requestMessageId,
-      columns: snapshot.table.columns, rows: snapshot.table.rows.slice(0, 5), warnings: snapshot.warnings, sizeBytes };
+      columns: snapshot.table.columns, rows: snapshot.table.rows.slice(0, 5), warnings: snapshot.warnings, sizeBytes,
+      ...(snapshot.artifact ? { artifactId: snapshot.artifact.id, artifactVersion: snapshot.artifact.version } : {}) };
   }
   if ((snapshot.kind === "custom" || snapshot.kind === "template") && snapshot.workbook) {
     const workbook = snapshot.workbook;
@@ -238,7 +239,8 @@ export function previewInvoiceExport(snapshot: SpreadsheetExportSnapshot, reques
     const rows = [...workbook.rows, ...Array.from({ length: workbook.blankRows ?? 0 }, () => workbook.columns.map(() => ""))]
       .slice(0, 5).map(row => row.map(cell => cell === null ? "" : String(cell)));
     return { kind: snapshot.kind, totalRows, fileName: snapshot.fileName, requestMessageId,
-      columns: workbook.columns.map(column => column.header), rows, warnings: snapshot.warnings, sizeBytes };
+      columns: workbook.columns.map(column => column.header), rows, warnings: snapshot.warnings, sizeBytes,
+      ...(snapshot.artifact ? { artifactId: snapshot.artifact.id, artifactVersion: snapshot.artifact.version } : {}) };
   }
   const label = labels[snapshot.language];
   const columns = [label.document, label.number, label.date, label.issuer, label.net, label.vatRate, label.vat, label.gross, label.currency, label.paymentMethod, label.payment];
@@ -246,22 +248,22 @@ export function previewInvoiceExport(snapshot: SpreadsheetExportSnapshot, reques
     record.issuer, record.netAmount === null ? "" : record.netAmount.toFixed(2), record.vatRate === null || record.vatRate === undefined ? "" : `${(record.vatRate * 100).toFixed(2)}%`,
     record.vat === null ? "" : record.vat.toFixed(2), record.grossAmount === null ? "" : record.grossAmount.toFixed(2), record.currency,
     record.paymentMethod ?? "", record.paymentStatus]);
-  const detailColumns = [label.document, label.number, label.description, label.quantity, label.unitPrice,
-    label.amount, label.calculated, label.difference, label.validation, label.reviewNote];
-  const statusLabels = { matches: label.matches, discrepancy: label.discrepancy, rounding: label.rounding,
-    "possible-adjustment": label.adjustment, incomplete: label.incomplete, conflict: label.uncertain };
+  const lineColumns = invoiceLineColumns(snapshot);
+  const detailColumns = lineColumns.map(column => column.header);
   const details = snapshot.lineItems.length ? {
     totalRows: snapshot.lineItems.length,
     columns: detailColumns,
-    rows: snapshot.lineItems.slice(0, 5).map(item => [item.document, item.invoiceNumber, item.description,
-      item.quantity === null ? "" : Number.isInteger(item.quantity) ? String(item.quantity) : item.quantity.toFixed(8).replace(/0+$/, "").replace(/\.$/, ""),
-      item.unitPrice === null ? "" : item.unitPrice.toFixed(2), item.amount === null ? "" : item.amount.toFixed(2),
-      item.calculatedAmount === null || item.calculatedAmount === undefined ? "" : item.calculatedAmount.toFixed(2),
-      item.difference === null || item.difference === undefined ? "" : item.difference.toFixed(2),
-      item.validationStatus ? statusLabels[item.validationStatus] : "", item.reviewNote ?? ""]),
+    rows: snapshot.lineItems.slice(0, 5).map((item, index) => lineColumns.map(column => {
+      const value = column.value(item, index);
+      return typeof value === "number" && column.type === "currency" ? value.toFixed(2)
+        : typeof value === "number" && column.type === "percentage" ? `${(value * 100).toFixed(2)}%`
+          : typeof value === "number" ? Number.isInteger(value) ? String(value) : value.toFixed(8).replace(/0+$/, "").replace(/\.$/, "")
+          : value ?? "";
+    })),
     validationStatuses: snapshot.lineItems.slice(0, 5).map(item => item.validationStatus),
   } : undefined;
   return { kind: "invoice", totalRows: rows.length, fileName: snapshot.fileName, requestMessageId, columns, rows, warnings: snapshot.warnings, sizeBytes,
+    ...(snapshot.artifact ? { artifactId: snapshot.artifact.id, artifactVersion: snapshot.artifact.version } : {}),
     ...(details ? { details } : {}) };
 }
 
@@ -341,7 +343,7 @@ function safeText(value: string) {
 }
 
 function worksheet(rows: Array<Array<string | number | null>>, dateColumn?: number,
-  options: { widths?: number[]; currencyColumns?: number[]; percentageColumns?: number[]; numericColumns?: number[] } = {}) {
+  options: { widths?: number[]; currencyColumns?: number[]; percentageColumns?: number[]; numericColumns?: number[]; dateColumns?: number[] } = {}) {
   const sheet: XLSX.WorkSheet = {};
   let width = 0;
   rows.forEach((row, r) => {
@@ -349,11 +351,12 @@ function worksheet(rows: Array<Array<string | number | null>>, dateColumn?: numb
     row.forEach((value, c) => {
       const address = XLSX.utils.encode_cell({ r, c });
       if (typeof value === "number" && Number.isFinite(value)) {
-        const format = c === dateColumn ? "yyyy-mm-dd" : options.percentageColumns?.includes(c) ? "0.00%" :
+        const format = c === dateColumn || options.dateColumns?.includes(c) ? "yyyy-mm-dd" : options.percentageColumns?.includes(c) ? "0.00%" :
           options.currencyColumns?.includes(c) ? "#,##0.00;[Red]-#,##0.00" : options.numericColumns?.includes(c) ? "0.########;[Red]-0.########" : undefined;
         sheet[address] = { t: "n", v: value, ...(format ? { z: format } : {}) };
       }
-      else if (typeof value === "string" && c === dateColumn && excelSerial(value) !== null) sheet[address] = { t: "n", v: excelSerial(value)!, z: "yyyy-mm-dd" };
+      else if (typeof value === "string" && (c === dateColumn || options.dateColumns?.includes(c)) && excelSerial(value) !== null)
+        sheet[address] = { t: "n", v: excelSerial(value)!, z: "yyyy-mm-dd" };
       else sheet[address] = { t: "s", v: typeof value === "string" ? safeText(value) : "" };
     });
   });
@@ -361,6 +364,43 @@ function worksheet(rows: Array<Array<string | number | null>>, dateColumn?: numb
   if (rows.length) sheet["!rows"] = [{ hpt: 26 }];
   if (rows.length && width) sheet["!ref"] = XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: rows.length - 1, c: width - 1 } });
   return sheet;
+}
+
+type InvoiceLineColumn = { key: string; header: string; type: SpreadsheetColumnType; width: number; value: (item: InvoiceExportLine, index: number) => string | number | null };
+
+function invoiceLineColumns(snapshot: SpreadsheetExportSnapshot): InvoiceLineColumn[] {
+  const label = labels[snapshot.language];
+  const base: InvoiceLineColumn[] = [
+    { key: "document", header: label.document, type: "text", width: 25, value: item => item.document },
+    { key: "invoiceNumber", header: label.number, type: "text", width: 20, value: item => item.invoiceNumber },
+    { key: "description", header: label.description, type: "text", width: 54, value: item => item.description },
+    { key: "quantity", header: label.quantity, type: "number", width: 12, value: item => item.quantity },
+    { key: "unitPrice", header: label.unitPrice, type: "currency", width: 18, value: item => item.unitPrice },
+    { key: "amount", header: label.amount, type: "currency", width: 18, value: item => item.amount },
+    { key: "calculatedAmount", header: label.calculated, type: "currency", width: 20, value: item => item.calculatedAmount ?? null },
+    { key: "difference", header: label.difference, type: "currency", width: 18, value: item => item.difference ?? null },
+    { key: "validationStatus", header: label.validation, type: "text", width: 22, value: item => item.validationStatus ? ({
+      matches: label.matches, discrepancy: label.discrepancy, rounding: label.rounding,
+      "possible-adjustment": label.adjustment, incomplete: label.incomplete, conflict: label.uncertain,
+    } as const)[item.validationStatus] : "" },
+    { key: "reviewNote", header: label.reviewNote, type: "text", width: 58, value: item => item.reviewNote ?? "" },
+  ];
+  const extra = (snapshot.lineItemColumns ?? []).map((column, index): InvoiceLineColumn => ({
+    key: `extra:${index}`, header: column.header,
+    type: column.type,
+    width: Math.min(42, Math.max(14, column.header.length + 2)),
+    value: (_item, rowIndex) => column.values[rowIndex] ?? "",
+  }));
+  const all = [...base, ...extra].map(column => ({ ...column,
+    header: snapshot.lineItemHeaderOverrides?.[column.key] ?? column.header }));
+  const order = snapshot.lineItemColumnOrder;
+  if (!order?.length) return all;
+  const byKey = new Map(all.map(column => [column.key, column]));
+  return [...order.flatMap(key => byKey.has(key) ? [byKey.get(key)!] : []), ...all.filter(column => !order.includes(column.key))];
+}
+
+export function invoiceLineItemColumnHeaders(snapshot: SpreadsheetExportSnapshot) {
+  return invoiceLineColumns(snapshot).map(column => column.header);
 }
 
 function generateInvoiceOrTableWorkbook(snapshot: SpreadsheetExportSnapshot) {
@@ -378,13 +418,12 @@ function generateInvoiceOrTableWorkbook(snapshot: SpreadsheetExportSnapshot) {
     record.grossAmount, record.currency, record.paymentMethod ?? "", record.paymentStatus, record.outstandingAmount]);
   XLSX.utils.book_append_sheet(workbook, worksheet(summaryRows, 4, { widths: [25, 16, 24, 18, 15, 42, 12, 18, 18, 14, 18, 18, 12, 22, 20, 18],
     currencyColumns: [7, 8, 10, 11, 15], numericColumns: [6], percentageColumns: [9] }), "Invoice summary");
-  const statusLabels = { matches: label.matches, discrepancy: label.discrepancy, rounding: label.rounding,
-    "possible-adjustment": label.adjustment, incomplete: label.incomplete, conflict: label.uncertain };
-  const itemRows: Array<Array<string | number | null>> = [[label.document, label.number, label.description, label.quantity, label.unitPrice,
-    label.amount, label.calculated, label.difference, label.validation, label.reviewNote]];
-  for (const item of snapshot.lineItems) itemRows.push([item.document, item.invoiceNumber, item.description, item.quantity, item.unitPrice,
-    item.amount, item.calculatedAmount ?? null, item.difference ?? null,
-    item.validationStatus ? statusLabels[item.validationStatus] : "", item.reviewNote ?? ""]);
+  const lineColumns = invoiceLineColumns(snapshot);
+  const itemRows: Array<Array<string | number | null>> = [lineColumns.map(column => column.header)];
+  for (let index = 0; index < snapshot.lineItems.length; index++) {
+    const item = snapshot.lineItems[index];
+    itemRows.push(lineColumns.map(column => column.value(item, index)));
+  }
   if (snapshot.lineItems.length) {
     const printed = snapshot.lineItems.map(item => parseCurrencyAmount(item.amount));
     const calculated = snapshot.lineItems.map(item => parseCurrencyAmount(item.calculatedAmount));
@@ -392,9 +431,14 @@ function generateInvoiceOrTableWorkbook(snapshot: SpreadsheetExportSnapshot) {
       ? decimalNumber(roundCurrency(printed.reduce((total, item) => add(total, item), { coefficient: BigInt(0), scale: 0 }))) : null;
     const calculatedTotal = calculated.every((item): item is NonNullable<typeof item> => item !== null)
       ? decimalNumber(roundCurrency(calculated.reduce((total, item) => add(total, item), { coefficient: BigInt(0), scale: 0 }))) : null;
-    itemRows.push(["", "", label.totals, null, null, printedTotal, calculatedTotal, null, "", ""]);
+    itemRows.push(lineColumns.map(column => column.key === "description" ? label.totals : column.key === "amount" ? printedTotal
+      : column.key === "calculatedAmount" ? calculatedTotal : column.type === "text" ? "" : null));
   }
-  XLSX.utils.book_append_sheet(workbook, worksheet(itemRows, undefined, { widths: [25, 20, 54, 12, 18, 18, 20, 18, 22, 58], currencyColumns: [4, 5, 6, 7], numericColumns: [3] }), "Line items");
+  const currencyColumns = lineColumns.flatMap((column, index) => column.type === "currency" ? [index] : []);
+  const numericColumns = lineColumns.flatMap((column, index) => column.type === "number" ? [index] : []);
+  const percentageColumns = lineColumns.flatMap((column, index) => column.type === "percentage" ? [index] : []);
+  const dateColumns = lineColumns.flatMap((column, index) => column.type === "date" ? [index] : []);
+  XLSX.utils.book_append_sheet(workbook, worksheet(itemRows, undefined, { widths: lineColumns.map(column => column.width), currencyColumns, numericColumns, percentageColumns, dateColumns }), "Line items");
   const reviewRows: Array<Array<string | number | null>> = [[label.document, label.field, label.value, label.origin, label.review, label.source]];
   for (const item of snapshot.fields) reviewRows.push([item.document, item.field, item.value, item.origin, item.review, item.sourceReference ?? ""]);
   for (const warning of snapshot.warnings) reviewRows.push(["", label.arithmetic, warning, "AIASK", "Review against the original before relying on values.", ""]);
@@ -543,9 +587,11 @@ async function applyInvoiceWorkbookStyles(bytes: Buffer, snapshot: SpreadsheetEx
   zip.file("xl/styles.xml", customStyles);
   const reviewLineRows = new Set(snapshot.lineItems.flatMap((item, index) =>
     item.validationStatus === "discrepancy" || item.validationStatus === "conflict" ? [index + 2] : []));
+  const invoiceLineDescriptors = invoiceLineColumns(snapshot);
   const plans = [
     { sheet: "xl/worksheets/sheet1.xml", currency: new Set([7, 8, 10, 11, 15]), percent: new Set([9]), date: new Set([4]), numeric: new Set([6]) },
-    { sheet: "xl/worksheets/sheet2.xml", currency: new Set([4, 5, 6, 7]), percent: new Set<number>(), date: new Set<number>(), numeric: new Set([3]) },
+    { sheet: "xl/worksheets/sheet2.xml", currency: new Set(invoiceLineDescriptors.flatMap((column, index) => column.type === "currency" ? [index] : [])),
+      percent: new Set<number>(), date: new Set<number>(), numeric: new Set(invoiceLineDescriptors.flatMap((column, index) => column.type === "number" ? [index] : [])) },
     { sheet: "xl/worksheets/sheet3.xml", currency: new Set<number>(), percent: new Set<number>(), date: new Set<number>(), numeric: new Set<number>() },
   ];
   for (const plan of plans) {
@@ -587,6 +633,9 @@ export function validateSpreadsheetBytes(snapshot: SpreadsheetExportSnapshot, by
   const expected = snapshot.kind === "custom" || snapshot.kind === "template" ? snapshot.workbook?.sheetName
     : snapshot.kind === "table" ? "Conversation data" : "Invoice summary";
   if (!expected || !parsed.Sheets[expected]?.["!ref"]) throw new Error("The generated XLSX file could not be read back.");
+  if (snapshot.artifact && (parsed.SheetNames.length !== snapshot.artifact.worksheetNames.length ||
+      snapshot.artifact.worksheetNames.some(name => !parsed.Sheets[name]?.["!ref"])))
+    throw new Error("The generated workbook does not contain its saved worksheet structure.");
   if ((snapshot.kind === "custom" || snapshot.kind === "template") && !/^(?:FF)?6D5CE8$/i.test(parsed.Sheets[expected].A1?.s?.fgColor?.rgb ?? ""))
     throw new Error("The generated XLSX header style could not be verified.");
   if ((snapshot.kind === "invoice" || snapshot.kind === undefined) &&
@@ -595,6 +644,21 @@ export function validateSpreadsheetBytes(snapshot: SpreadsheetExportSnapshot, by
        parsed.Sheets["Invoice summary"]?.I2?.z !== "#,##0.00;[Red]-#,##0.00" ||
        Number(parsed.Sheets["Invoice summary"]?.["!cols"]?.[0]?.wch ?? 0) < 20))
     throw new Error("The generated invoice workbook formatting could not be verified.");
+  if ((snapshot.kind === "invoice" || snapshot.kind === undefined) && snapshot.lineItemColumns?.length) {
+    const sheet = parsed.Sheets["Line items"];
+    const columns = invoiceLineColumns(snapshot);
+    if (!sheet || columns.some((column, index) => String(sheet[XLSX.utils.encode_cell({ r: 0, c: index })]?.v ?? "") !== column.header))
+      throw new Error("The generated workbook is missing a requested line-item column.");
+    for (let rowIndex = 0; rowIndex < snapshot.lineItems.length; rowIndex++) {
+      for (let columnIndex = 0; columnIndex < columns.length; columnIndex++) {
+        if (!columns[columnIndex].key.startsWith("extra:")) continue;
+        const expectedValue = columns[columnIndex].value(snapshot.lineItems[rowIndex], rowIndex);
+        const actualValue = sheet[XLSX.utils.encode_cell({ r: rowIndex + 1, c: columnIndex })]?.v;
+        if (String(actualValue ?? "") !== String(expectedValue ?? ""))
+          throw new Error("The generated workbook did not preserve the requested line-item values.");
+      }
+    }
+  }
   return { bytes: bytes.length, sheets: parsed.SheetNames.length };
 }
 

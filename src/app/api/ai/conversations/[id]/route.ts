@@ -140,6 +140,8 @@ export async function POST(request: NextRequest, context: RouteContext) {
   if (reply.spreadsheetExport !== undefined) {
     if (!isSpreadsheetExportSnapshot(reply.spreadsheetExport)) return jsonError(400, "invalid_reply", "The spreadsheet artifact is invalid.");
     const snapshot = reply.spreadsheetExport;
+    if (snapshot.artifact && (snapshot.artifact.ownerId !== auth.userId || snapshot.artifact.conversationId !== id))
+      return jsonError(403, "artifact_access_denied", "This spreadsheet artifact is not available in the current account or conversation.");
     if (snapshot.sourceDocumentIds.some(sourceId => !sourceIds.includes(sourceId)))
       return jsonError(400, "invalid_reply", "The spreadsheet source reference is invalid.");
     if (snapshot.sourceDocumentIds.length && accessPreference(auth.user) !== true)

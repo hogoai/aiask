@@ -109,9 +109,9 @@ export function useConversation(owner: string | null) {
           turn.thread ??= { id: payload.conversationId, role: turn.role, original: "", perspective: "" };
           setThread(turn.thread);
         }
-        const error = new Error(response.status === 401 ? "Sign in again to continue." :
-          typeof payload.error?.message === "string" && ["records_unavailable", "unsupported_range", "access_required", "account_changed", "document_context_required", "document_data_incomplete", "document_access_denied", "document_context_unavailable", "spreadsheet_table_unavailable", "missing_reference", "context_unavailable", "source_unavailable"].includes(payload.error?.code)
-            ? payload.error.message : "Could not get a reply. Please retry.") as Error & { retryable?: boolean };
+        const serverMessage = typeof payload.error?.message === "string" && payload.error.message.trim().length <= 500
+          ? payload.error.message.trim() : "";
+        const error = new Error(response.status === 401 ? "Sign in again to continue." : serverMessage || "Could not get a reply. Please retry.") as Error & { retryable?: boolean };
         error.retryable = response.status >= 500 || response.status === 408 || response.status === 429;
         throw error;
       }
@@ -142,7 +142,7 @@ export function useConversation(owner: string | null) {
       ];
       const sourceDocuments = [...new Map(sourceRecords.map(item => [item.id, item])).values()];
       setMessages(previous => [...previous.filter(message => !result.userMessageId || message.requestMessageId !== result.userMessageId), { role: "assistant", plan, content: result.answer || result.result!.perspective,
-        ...(spreadsheetPreview ? { spreadsheetPreview, spreadsheetConversationId: id } : {}),
+        ...(spreadsheetPreview && result.saved === true ? { spreadsheetPreview, spreadsheetConversationId: id } : {}),
         ...(sourceDocuments.length ? { sourceDocuments } : {}), requestMessageId: result.userMessageId,
         receipt: receiptText(payload.contextReceipt), detail: result.result && style !== "action" && style !== "introduction" ? additionalDetails(result.result) : undefined }]);
       if (result.saved === false) {

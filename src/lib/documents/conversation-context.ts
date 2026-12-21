@@ -266,7 +266,7 @@ export function classifySpreadsheetIntent(message: string): SpreadsheetIntent | 
   const modify = /\b(?:add|insert|remove|delete|rename|change|update|reorder|sort|format|edit)\b.{0,70}\b(?:column|row|sheet|worksheet|header|cell|vat|tax|excel|spreadsheet|workbook)\b|\b(?:column|row|sheet|worksheet|header|cell)\b.{0,70}\b(?:add|insert|remove|delete|rename|change|update|reorder|sort|format|edit)\b|(?:添加|增加|删除|移除|修改|调整|更改|排序).{0,20}(?:列|行|工作表|表格)|(?:列|行|工作表|表格).{0,20}(?:添加|增加|删除|移除|修改|调整|更改)/iu.test(q);
   if (modify) return "modify";
 
-  const exporting = /\b(?:export|download|save)\b.{0,80}\b(?:the|this|above|previous|existing|current)?\s*(?:excel|xlsx|spreadsheet|workbook|table|tabelle)\b|\b(?:excel|xlsx|spreadsheet|workbook|table|tabelle)\b.{0,80}\b(?:export|download|save)\b|(?:导出|下载|保存).{0,30}(?:上面|之前|现有|这个|这张|当前)?(?:excel|表格)|(?:excel|表格).{0,30}(?:导出|下载|保存)|(?:请用|用|以).{0,20}(?:excel|表格).{0,25}(?:方式|格式)?(?:罗列|整理|呈现|列出|输出)/iu.test(q);
+  const exporting = /\b(?:export|download|save)\b.{0,80}\b(?:the|this|above|previous|existing|current|new|updated|modified)?\s*(?:excel|xlsx|spreadsheet|workbook|table|file|tabelle|datei)\b|\b(?:excel|xlsx|spreadsheet|workbook|table|file|tabelle|datei)\b.{0,80}\b(?:export|download|save)\b|\b(?:download|export|save|open)\s+(?:it|that|this|the\s+latest\s+one)\b|(?:导出|下载|保存|重新生成|再生成).{0,30}(?:上面|之前|现有|这个|这张|当前|刚才|刚生成的)?(?:excel|表格|文件|工作簿)?|(?:excel|表格|文件|工作簿).{0,30}(?:导出|下载|保存)|(?:请用|用|以).{0,20}(?:excel|表格).{0,25}(?:方式|格式)?(?:罗列|整理|呈现|列出|输出)|\b(?:lade|exportiere|speichere|öffne)\s+(?:es|die\s+datei|die\s+arbeitsmappe)\b/iu.test(q);
   if (exporting) return "export";
 
   const creating = /\b(?:create|make|build|generate|design)\b.{0,100}\b(?:excel|xlsx|spreadsheet|workbook|template|table)\b|\b(?:excel|xlsx|spreadsheet|workbook|template)\b.{0,100}\b(?:create|make|build|generate|design)\b|\b(?:erstelle|mach|baue|generiere|gestalte)\b.{0,100}\b(?:excel|tabelle|arbeitsmappe|vorlage)\b|\b(?:excel|tabelle|arbeitsmappe|vorlage)\b.{0,100}\b(?:erstellen|machen|bauen|generieren|gestalten)\b|(?:请|帮我|麻烦)?(?:制作|创建|生成|做一份|做个|建立|设计).{0,100}(?:excel|xlsx|表格|电子表格)|(?:excel|xlsx|表格|电子表格).{0,100}(?:制作|创建|生成|模板|空白)/iu.test(q);
@@ -286,7 +286,11 @@ export function classifySelectedDocumentSpreadsheetIntent(message: string, selec
 }
 
 export function referencesPreviousSpreadsheetArtifact(message: string) {
-  return /\b(?:previous|earlier|last|existing|generated)\s+(?:excel|spreadsheet|workbook|table|file)\b|\b(?:the|that)\s+(?:workbook|spreadsheet|excel file|table)\b|(?:刚才|之前|上次|上一份|刚生成的).{0,20}(?:excel|表格|工作簿|文件)|(?:excel|表格|工作簿).{0,20}(?:刚才|之前|上次|上一份)|(?:上一个|之前的|刚才的)(?:工作簿|表格|Excel)/iu.test(message.normalize("NFKC"));
+  const q = message.normalize("NFKC");
+  const workbook = /\b(?:excel|xlsx|spreadsheet|workbook|table|file|tabelle|arbeitsmappe|datei)\b|(?:表格|工作簿|文件|Excel)/iu.test(q);
+  const previous = /\b(?:previous|earlier|last|existing|generated|recent|just\s+(?:made|created|generated)|the\s+one\s+from\s+before|newest|latest)\b|(?:刚才|刚生成|刚做|之前|上次|上一份|上一个|最新的|刚才那个|前面那个)|\b(?:gerade|soeben|vorherige|letzte|zuletzt|erstellte|generierte|aktuelle)\b/iu.test(q);
+  if (workbook && previous) return true;
+  return /(?:workbook|spreadsheet|excel|file|table|tabelle|arbeitsmappe|datei).{0,45}(?:you\s+just|we\s+just|i\s+just|just\s+(?:made|created|generated)|gerade\s+(?:erstellt|generiert)|soeben|刚才|刚生成|之前|上次|上一份|上一个)|(?:the\s+one\s+you\s+made|the\s+file\s+from\s+before|die\s+gerade\s+erstellte|die\s+zuletzt\s+generierte|刚才生成的(?:Excel|表格|工作簿)|之前的(?:Excel|表格|工作簿)|上一个(?:Excel|表格|工作簿))/iu.test(q);
 }
 
 export function referencesRecentDocument(message: string) {

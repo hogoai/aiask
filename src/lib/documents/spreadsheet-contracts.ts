@@ -26,15 +26,32 @@ export type SpreadsheetWorkbookSpec = {
   rows: Array<Array<string | number | null>>;
   blankRows?: number;
 };
+export type SpreadsheetArtifactMetadata = {
+  id: string;
+  conversationId: string;
+  ownerId: string;
+  artifactType: "xlsx";
+  createdAt: string;
+  version: number;
+  parentArtifactId?: string;
+  worksheetNames: string[];
+  availability: "available";
+};
+export type SpreadsheetLineItemColumn = { header: string; values: Array<string | number | null>; type: SpreadsheetColumnType };
 export type SpreadsheetExportSnapshot = {
   version: 1; kind?: "invoice" | "table" | "custom" | "template"; fileName: string; language: "en" | "zh" | "de"; sourceDocumentIds: string[]; records: InvoiceExportRecord[];
   lineItems: InvoiceExportLine[]; fields: InvoiceExportField[]; warnings: string[];
   table?: { name: string; columns: string[]; rows: string[][] };
   workbook?: SpreadsheetWorkbookSpec;
+  artifact?: SpreadsheetArtifactMetadata;
+  lineItemColumns?: SpreadsheetLineItemColumn[];
+  lineItemColumnOrder?: string[];
+  lineItemHeaderOverrides?: Record<string, string>;
 };
 export type SpreadsheetPreview = {
   fileName: string; requestMessageId: string; columns: string[]; rows: string[][]; warnings: string[];
   kind?: "invoice" | "table" | "custom" | "template"; totalRows?: number; sizeBytes: number;
+  artifactId?: string; artifactVersion?: number;
   details?: { totalRows: number; columns: string[]; rows: string[][]; validationStatuses?: Array<InvoiceExportLine["validationStatus"]> };
 };
 
@@ -47,15 +64,15 @@ export function isSpreadsheetPreview(value: unknown): value is SpreadsheetPrevie
   const rawDetails = preview.details;
   const details = rawDetails && typeof rawDetails === "object" && !Array.isArray(rawDetails) ? rawDetails as Record<string, unknown> : undefined;
   const fileNameValid = typeof preview.fileName === "string" &&
-    (preview.kind === "table" ? /^AIASK-table-\d{8}\.xlsx$/.test(preview.fileName) :
-      preview.kind === "invoice" ? /^AIASK-invoice-summary-\d{8}\.xlsx$/.test(preview.fileName) :
-        preview.kind === "custom" || preview.kind === "template" ? /^AIASK-workbook-\d{8}-[0-9a-f]{8}\.xlsx$/.test(preview.fileName) :
-          /^AIASK-(?:invoice-summary|table)-\d{8}\.xlsx$/.test(preview.fileName));
+      (preview.kind === "table" ? /^AIASK-table-\d{8}(?:-v\d+)?\.xlsx$/.test(preview.fileName) :
+      preview.kind === "invoice" ? /^AIASK-invoice-summary-\d{8}(?:-v\d+)?\.xlsx$/.test(preview.fileName) :
+        preview.kind === "custom" || preview.kind === "template" ? /^AIASK-workbook-\d{8}-[0-9a-f]{8}(?:-v\d+)?\.xlsx$/.test(preview.fileName) :
+          /^AIASK-(?:invoice-summary|table)-\d{8}(?:-v\d+)?\.xlsx$/.test(preview.fileName));
   const detailColumns = details?.columns;
   const detailRows = details?.rows;
   const validationStatuses = details?.validationStatuses;
   const detailsValid = rawDetails === undefined || (!!details && Number.isInteger(details.totalRows) && Number(details.totalRows) >= 0 && Number(details.totalRows) <= 120 &&
-    Array.isArray(detailColumns) && detailColumns.length >= 2 && detailColumns.length <= 12 && detailColumns.every(item => typeof item === "string" && item.length <= 80) &&
+    Array.isArray(detailColumns) && detailColumns.length >= 2 && detailColumns.length <= 24 && detailColumns.every(item => typeof item === "string" && item.length <= 80) &&
     Array.isArray(detailRows) && detailRows.length <= 5 && detailRows.every(row => Array.isArray(row) && row.length === detailColumns.length && row.every(item => typeof item === "string" && item.length <= 500)) &&
     (validationStatuses === undefined || (Array.isArray(validationStatuses) && validationStatuses.length === detailRows.length &&
       validationStatuses.every(status => ["matches", "discrepancy", "rounding", "possible-adjustment", "incomplete", "conflict"].includes(String(status))))));
@@ -63,6 +80,8 @@ export function isSpreadsheetPreview(value: unknown): value is SpreadsheetPrevie
     typeof preview.requestMessageId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(preview.requestMessageId) &&
     (preview.kind === undefined || preview.kind === "invoice" || preview.kind === "table" || preview.kind === "custom" || preview.kind === "template") &&
     Number.isInteger(preview.sizeBytes) && Number(preview.sizeBytes) > 0 && Number(preview.sizeBytes) <= 10 * 1024 * 1024 &&
+    (preview.artifactId === undefined || (typeof preview.artifactId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(preview.artifactId))) &&
+    (preview.artifactVersion === undefined || (Number.isInteger(preview.artifactVersion) && Number(preview.artifactVersion) >= 1 && Number(preview.artifactVersion) <= 10000)) &&
     (preview.totalRows === undefined || (Number.isInteger(preview.totalRows) && Number(preview.totalRows) >= 0 && Number(preview.totalRows) <= 500)) &&
     Array.isArray(columns) && columns.length > 0 && columns.length <= 12 && columns.every(item => typeof item === "string" && item.length <= 80) &&
     Array.isArray(rows) && rows.length > 0 && rows.length <= 6 && rows.every(row => Array.isArray(row) && row.length === columns.length && row.every(item => typeof item === "string" && item.length <= 500)) &&
@@ -72,10 +91,24 @@ export function isSpreadsheetPreview(value: unknown): value is SpreadsheetPrevie
 export function isSpreadsheetExportSnapshot(value: unknown): value is SpreadsheetExportSnapshot {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const snapshot = value as Record<string, unknown>;
+  const artifactValue = snapshot.artifact;
+  const artifact = artifactValue && typeof artifactValue === "object" && !Array.isArray(artifactValue)
+    ? artifactValue as Record<string, unknown> : undefined;
+  const artifactValid = artifactValue === undefined || (!!artifact &&
+    typeof artifact.id === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(artifact.id) &&
+    typeof artifact.conversationId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(artifact.conversationId) &&
+    typeof artifact.ownerId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(artifact.ownerId) &&
+    artifact.artifactType === "xlsx" && typeof artifact.createdAt === "string" && Number.isFinite(Date.parse(artifact.createdAt)) &&
+    Number.isInteger(artifact.version) && Number(artifact.version) >= 1 && Number(artifact.version) <= 10000 &&
+    (artifact.parentArtifactId === undefined || (typeof artifact.parentArtifactId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(artifact.parentArtifactId))) &&
+    (Number(artifact.version) === 1 ? artifact.parentArtifactId === undefined : typeof artifact.parentArtifactId === "string") &&
+    artifact.availability === "available" && Array.isArray(artifact.worksheetNames) && artifact.worksheetNames.length > 0 &&
+    artifact.worksheetNames.length <= 8 && artifact.worksheetNames.every(name => typeof name === "string" && name.length <= 31 && !/[\\/?*\[\]:]/.test(name)) &&
+    new Set(artifact.worksheetNames).size === artifact.worksheetNames.length);
   const strings = (row: unknown, keys: string[]) => !!row && typeof row === "object" && !Array.isArray(row) && keys.every(key => typeof (row as Record<string, unknown>)[key] === "string");
   const numeric = (row: unknown, keys: string[]) => !!row && typeof row === "object" && !Array.isArray(row) && keys.every(key => (row as Record<string, unknown>)[key] === null || (typeof (row as Record<string, unknown>)[key] === "number" && Number.isFinite((row as Record<string, number>)[key])));
-  if (snapshot.version !== 1 || typeof snapshot.fileName !== "string" ||
-    !/^AIASK-(?:invoice-summary|table|workbook)-\d{8}(?:-[0-9a-f]{8})?\.xlsx$/i.test(snapshot.fileName) ||
+  if (snapshot.version !== 1 || !artifactValid || typeof snapshot.fileName !== "string" ||
+    !/^AIASK-(?:invoice-summary|table)-\d{8}(?:-v\d+)?\.xlsx$|^AIASK-workbook-\d{8}-[0-9a-f]{8}(?:-v\d+)?\.xlsx$/i.test(snapshot.fileName) ||
       !["en", "zh", "de"].includes(String(snapshot.language)) ||
       !Array.isArray(snapshot.sourceDocumentIds) || snapshot.sourceDocumentIds.length > 4 ||
       !snapshot.sourceDocumentIds.every(id => typeof id === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)) ||
@@ -90,6 +123,7 @@ export function isSpreadsheetExportSnapshot(value: unknown): value is Spreadshee
     return snapshot.fileName.startsWith("AIASK-table-") && (snapshot.records as unknown[]).length === 0 && (snapshot.lineItems as unknown[]).length === 0 &&
       (snapshot.fields as unknown[]).length === 0 && typeof tableRecord.name === "string" && tableRecord.name.length <= 31 &&
       Array.isArray(columns) && columns.length >= 2 && columns.length <= 12 && columns.every(item => typeof item === "string" && item.length <= 80) &&
+      snapshot.lineItemColumns === undefined && snapshot.lineItemColumnOrder === undefined && snapshot.lineItemHeaderOverrides === undefined &&
       Array.isArray(rows) && rows.length >= 1 && rows.length <= 100 &&
       rows.every(row => Array.isArray(row) && row.length === columns.length && row.every(item => typeof item === "string" && item.length <= 500));
   }
@@ -97,6 +131,7 @@ export function isSpreadsheetExportSnapshot(value: unknown): value is Spreadshee
     const workbookValue: unknown = snapshot.workbook;
     if (!workbookValue || typeof workbookValue !== "object" || Array.isArray(workbookValue) || (snapshot.records as unknown[]).length !== 0 ||
       (snapshot.lineItems as unknown[]).length !== 0 || (snapshot.fields as unknown[]).length !== 0) return false;
+    if (snapshot.lineItemColumns !== undefined || snapshot.lineItemColumnOrder !== undefined || snapshot.lineItemHeaderOverrides !== undefined) return false;
     const workbook = workbookValue as Record<string, unknown>;
     const title = workbook.title;
     const sheetName = workbook.sheetName;
@@ -153,6 +188,28 @@ export function isSpreadsheetExportSnapshot(value: unknown): value is Spreadshee
   const records = snapshot.records as unknown[];
   const lineItems = snapshot.lineItems as unknown[];
   const fields = snapshot.fields as unknown[];
+  const lineItemColumns = snapshot.lineItemColumns;
+  const lineItemColumnOrder = snapshot.lineItemColumnOrder;
+  const lineItemHeaderOverrides = snapshot.lineItemHeaderOverrides;
+  if (lineItemColumns !== undefined && (!Array.isArray(lineItemColumns) || lineItemColumns.length > 12 ||
+      !lineItemColumns.every(column => {
+        if (!column || typeof column !== "object" || Array.isArray(column)) return false;
+        const item = column as Record<string, unknown>;
+        const validType = ["text", "date", "number", "currency", "percentage"].includes(String(item.type));
+        const validValues = Array.isArray(item.values) && item.values.length === lineItems.length && item.values.every(value => {
+          if (value === null) return true;
+          if (item.type === "text") return typeof value === "string" && value.length <= 500;
+          if (item.type === "date") return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+            Number.isFinite(Date.parse(value + "T00:00:00Z")) && new Date(value + "T00:00:00Z").toISOString().slice(0, 10) === value;
+          return typeof value === "number" && Number.isFinite(value) && Math.abs(value) <= 1_000_000_000_000;
+        });
+        return typeof item.header === "string" && item.header.length > 0 && item.header.length <= 80 && validType && validValues;
+      }))) return false;
+  if (lineItemColumnOrder !== undefined && (!Array.isArray(lineItemColumnOrder) || lineItemColumnOrder.length > 24 ||
+      lineItemColumnOrder.some(item => typeof item !== "string" || item.length > 120) || new Set(lineItemColumnOrder).size !== lineItemColumnOrder.length)) return false;
+  if (lineItemHeaderOverrides !== undefined && (!lineItemHeaderOverrides || typeof lineItemHeaderOverrides !== "object" || Array.isArray(lineItemHeaderOverrides) ||
+      Object.entries(lineItemHeaderOverrides as Record<string, unknown>).length > 24 ||
+      Object.entries(lineItemHeaderOverrides as Record<string, unknown>).some(([key, header]) => key.length > 120 || typeof header !== "string" || !header.trim() || header.length > 80))) return false;
   return fileName.startsWith("AIASK-invoice-summary-") && sourceDocumentIds.length > 0 &&
     records.length > 0 && records.length <= 4 &&
     records.every(row => strings(row, ["document", "documentType", "issuer", "invoiceNumber", "invoiceDate", "description", "currency", "paymentStatus"]) &&

@@ -3,6 +3,10 @@ import createNextIntlPlugin from "next-intl/plugin";
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
+  // The managed Linux runner does not return piped stdout from child Node
+  // processes, which makes Next's CLI-based --showConfig parser see an empty
+  // result. The TypeScript compiler API provides the same build-time check.
+  experimental: { useTypeScriptCli: false },
   serverExternalPackages: ["pdfjs-dist", "@napi-rs/canvas", "sharp"],
   outputFileTracingIncludes: {
     "/api/documents/explain": ["./node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs"],

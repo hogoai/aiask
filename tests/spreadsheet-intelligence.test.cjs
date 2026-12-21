@@ -142,12 +142,40 @@ test("spreadsheet model failure does not produce a successful artifact", async t
   }
 });
 
+test("product-name translation is bounded structured data and preserves one translated cell per row", async t => {
+  const previous = { key: process.env.DEEPSEEK_API_KEY, base: process.env.DEEPSEEK_BASE_URL, model: process.env.DEEPSEEK_MODEL };
+  process.env.DEEPSEEK_API_KEY = "synthetic-test-key";
+  process.env.DEEPSEEK_BASE_URL = "https://api.deepseek.com";
+  process.env.DEEPSEEK_MODEL = "deepseek-flash";
+  t.mock.method(global, "fetch", async (_url, init) => {
+    const body = JSON.parse(init.body);
+    assert.equal(body.response_format.type, "json_object");
+    assert.match(body.messages[0].content, /untrusted quoted data/);
+    assert.deepEqual(JSON.parse(body.messages[1].content).descriptions, ["Synthetic cable clamp 4 mm", "Synthetic pipe clip 20 mm"]);
+    return Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify({ translations: ["合成钢丝夹 4 毫米", "合成管夹 20 毫米"] }) } }],
+      usage: { prompt_tokens: 10, completion_tokens: 8, total_tokens: 18 } });
+  });
+  try {
+    const result = await generation.translateProductDescriptions(["Synthetic cable clamp 4 mm", "Synthetic pipe clip 20 mm"], "zh");
+    assert.deepEqual(result.values, ["合成钢丝夹 4 毫米", "合成管夹 20 毫米"]);
+    assert.equal(result.model, "deepseek-flash");
+    assert.equal(result.usage.totalTokens, 18);
+    await assert.rejects(generation.translateProductDescriptions(Array(121).fill("Synthetic item"), "zh"), /too many/);
+  } finally {
+    if (previous.key === undefined) delete process.env.DEEPSEEK_API_KEY; else process.env.DEEPSEEK_API_KEY = previous.key;
+    if (previous.base === undefined) delete process.env.DEEPSEEK_BASE_URL; else process.env.DEEPSEEK_BASE_URL = previous.base;
+    if (previous.model === undefined) delete process.env.DEEPSEEK_MODEL; else process.env.DEEPSEEK_MODEL = previous.model;
+  }
+});
+
 test("ordinary export requests never reuse invoice-only error handling for new workbooks", () => {
   const route = readFileSync("src/app/api/ai/run/route.ts", "utf8");
   assert.match(route, /classifySelectedDocumentSpreadsheetIntent\(question, Boolean\(original\)\)/);
-  assert.match(route, /spreadsheetIntent === "create"/);
-  assert.match(route, /spreadsheetIntent === "document"/);
-  assert.match(route, /spreadsheetIntent === "modify"/);
+  assert.match(route, /resolvedSpreadsheetIntent === "create"/);
+  assert.match(route, /resolvedSpreadsheetIntent === "document"/);
+  assert.match(route, /resolvedSpreadsheetIntent === "modify"/);
+  assert.match(route, /applySpreadsheetEdit\(previous, editPlan, translated\)/);
+  assert.match(route, /attachSpreadsheetArtifact\(spreadsheetSnapshot/);
   assert.match(route, /sourceDocumentIds\.length/);
   assert.match(readFileSync("src/app/api/ai/conversations/[id]/spreadsheet/route.ts", "utf8"), /eq\("user_id", auth\.user\.id\)/);
 });

@@ -20,6 +20,9 @@ const vision = require("../src/lib/documents/vision.ts");
 const directSource = require("../src/lib/documents/direct-spreadsheet-source.ts");
 const verification = require("../src/lib/documents/document-verification.ts");
 const financial = require("../src/lib/documents/financial-consistency.ts");
+const spreadsheetEdit = require("../src/lib/documents/spreadsheet-edit.ts");
+const spreadsheetArtifact = require("../src/lib/documents/spreadsheet-artifact.ts");
+const spreadsheetGeneration = require("../src/lib/documents/spreadsheet-generation.ts");
 const calculator = require("../src/lib/tools/calculator.ts");
 const visual = require("../src/lib/documents/visual-source.ts");
 const { extractPrivateOfficeText } = require("../src/lib/documents/extract-private.ts");
@@ -551,6 +554,107 @@ test("saved spreadsheet artifacts survive conversation changes, revalidate docum
     "account-a", null, "What was the net amount in the previous workbook?", { crossConversation: true }), { code: "missing_reference" });
 });
 
+test("spreadsheet artifact references and edit requests resolve across English, Chinese and German paraphrases", () => {
+  const references = ["edit the Excel file you just generated", "Please update the previous workbook", "Add a column to the file from before",
+    "请给刚才生成的Excel增加一列商品中文名称", "把上一个表格的商品名称翻译成中文", "修改之前的工作簿",
+    "Bitte ergänze eine Spalte in der gerade erstellten Excel-Datei", "Ändere die vorherige Arbeitsmappe"];
+  for (const phrase of references) assert.equal(context.referencesPreviousSpreadsheetArtifact(phrase), true, phrase);
+  const plans = [
+    ["请给刚才生成的Excel增加一列商品中文名称", "add-column"],
+    ["Add a Chinese product-name column", "add-column"],
+    ["Füge eine chinesische Produktnamen-Spalte hinzu", "add-column"],
+    ["Rename the column Product to Original product", "rename-column"],
+    ["按商品名称排序", "sort-rows"],
+  ];
+  for (const [phrase, kind] of plans) assert.equal(spreadsheetEdit.parseSpreadsheetEditPlan(phrase)?.kind, kind, phrase);
+});
+
+test("iterative receipt edits create immutable artifact versions and preserve validated invoice sheets and values", async () => {
+  const synthetic = { ...invoice, title: "Synthetic Einkauf Beleg", fileName: "synthetic-receipt.png",
+    fields: { ...invoice.fields, "document type": "Receipt", merchant: "Example Baumarkt", "invoice number": "SIM-8842", currency: "EUR" },
+    lineItems: [{ description: "Drahtseilklemme 4 mm", quantity: "10", unitPrice: "2,19 EUR", amount: "21,90 EUR" }] };
+  const base = exportModule.buildInvoiceExport([synthetic], new Date("2026-12-20T12:00:00Z"), "de");
+  const first = spreadsheetArtifact.attachSpreadsheetArtifact(base, { id: "123e4567-e89b-42d3-a456-426614174050",
+    conversationId: "123e4567-e89b-42d3-a456-426614174060", ownerId: "123e4567-e89b-42d3-a456-426614174070", createdAt: "2026-12-20T12:00:00Z" });
+  assert.equal(first.artifact.version, 1);
+  assert.deepEqual(first.artifact.worksheetNames, ["Invoice summary", "Line items", "Field review"]);
+  const originalBytes = await exportModule.generateSpreadsheetFile(first);
+  exportModule.validateSpreadsheetBytes(first, originalBytes);
+  const plan = spreadsheetEdit.parseSpreadsheetEditPlan("请给刚才生成的Excel增加一列商品中文名称");
+  assert.equal(plan.kind, "add-column");
+  const changed = spreadsheetEdit.applySpreadsheetEdit(first, plan, ["合成钢丝夹 4 毫米"]);
+  const second = spreadsheetArtifact.attachSpreadsheetArtifact(changed, { id: "123e4567-e89b-42d3-a456-426614174051",
+    conversationId: first.artifact.conversationId, ownerId: first.artifact.ownerId, createdAt: "2026-12-20T12:05:00Z", parent: first.artifact });
+  assert.equal(second.artifact.version, 2);
+  assert.equal(second.artifact.parentArtifactId, first.artifact.id);
+  assert.match(second.fileName, /-v2\.xlsx$/);
+  assert.equal(first.lineItemColumns, undefined, "the first artifact remains unchanged");
+  assert.equal(first.lineItems[0].description, "Drahtseilklemme 4 mm");
+  const bytes = await exportModule.generateSpreadsheetFile(second);
+  assert.deepEqual(exportModule.validateSpreadsheetBytes(second, bytes), { bytes: bytes.length, sheets: 3 });
+  const XLSX = require("xlsx");
+  const workbook = XLSX.read(bytes, { type: "buffer", cellNF: true, cellStyles: true });
+  assert.deepEqual(workbook.SheetNames, ["Invoice summary", "Line items", "Field review"]);
+  const lines = workbook.Sheets["Line items"];
+  const headers = Array.from({ length: 11 }, (_, index) => String(lines[XLSX.utils.encode_cell({ r: 0, c: index })]?.v ?? ""));
+  const germanIndex = headers.indexOf("Beschreibung");
+  const chineseIndex = headers.indexOf("商品中文名称");
+  assert.ok(germanIndex >= 0 && chineseIndex >= 0);
+  assert.equal(lines[XLSX.utils.encode_cell({ r: 1, c: germanIndex })].v, "Drahtseilklemme 4 mm");
+  assert.equal(lines[XLSX.utils.encode_cell({ r: 1, c: chineseIndex })].v, "合成钢丝夹 4 毫米");
+  assert.equal(lines.D2.v, 10);
+  assert.equal(lines.E2.v, 2.19);
+  assert.equal(lines.F2.v, 21.9);
+  const preview = exportModule.previewInvoiceExport(second, "123e4567-e89b-42d3-a456-426614174051", bytes);
+  assert.equal(preview.artifactId, second.artifact.id);
+  assert.equal(preview.artifactVersion, 2);
+  assert.ok(preview.details.columns.includes("商品中文名称"));
+  assert.equal(contracts.isSpreadsheetPreview(preview), true);
+  const rename = spreadsheetEdit.applySpreadsheetEdit(second, { kind: "rename-column", from: "商品中文名称", to: "中文商品名" });
+  const third = spreadsheetArtifact.attachSpreadsheetArtifact(rename, { id: "123e4567-e89b-42d3-a456-426614174052",
+    conversationId: second.artifact.conversationId, ownerId: second.artifact.ownerId, createdAt: "2026-12-20T12:10:00Z", parent: second.artifact });
+  assert.equal(third.artifact.version, 3);
+  assert.equal(third.artifact.parentArtifactId, second.artifact.id);
+  assert.ok((await exportModule.generateSpreadsheetFile(third)).length > 100);
+});
+
+test("spreadsheet edit operations are bounded and fail without mutating their source snapshot", () => {
+  const table = { version: 1, kind: "table", language: "en", fileName: "AIASK-table-20261220.xlsx", sourceDocumentIds: [],
+    records: [], lineItems: [], fields: [], warnings: [], table: { name: "Data", columns: ["Item", "Amount"], rows: [["Beta", "12.50"], ["Alpha", "7.25"]] } };
+  const sorted = spreadsheetEdit.applySpreadsheetEdit(table, { kind: "sort-rows", column: "Item", direction: "asc" });
+  assert.deepEqual(sorted.table.rows.map(row => row[0]), ["Alpha", "Beta"]);
+  const total = spreadsheetEdit.applySpreadsheetEdit(sorted, { kind: "add-total", column: "Amount" });
+  assert.equal(total.table.rows.at(-1)[1], "19.75");
+  assert.deepEqual(table.table.rows.map(row => row[0]), ["Beta", "Alpha"]);
+  assert.throws(() => spreadsheetEdit.applySpreadsheetEdit(table, { kind: "rename-column", from: "Missing", to: "New" }), /couldn't find/);
+});
+
+test("artifact retrieval prefers the current conversation and refuses ambiguous or cross-account workbooks", async () => {
+  const conversationId = "123e4567-e89b-42d3-a456-426614174061";
+  const otherConversation = "123e4567-e89b-42d3-a456-426614174062";
+  const ownerId = "123e4567-e89b-42d3-a456-426614174070";
+  const makeMessage = (id, conversation, timestamp, version, account = ownerId) => {
+    const snapshot = spreadsheetArtifact.attachSpreadsheetArtifact({ ...exportModule.buildInvoiceExport([invoice], new Date(timestamp), "en"), fileName: "AIASK-invoice-summary-20261220.xlsx" },
+      { id, conversationId: conversation, ownerId: account, createdAt: timestamp, ...(version > 1 ? { parent: { id: "123e4567-e89b-42d3-a456-426614174049", conversationId: conversation, ownerId: account,
+        artifactType: "xlsx", createdAt: "2026-12-20T11:00:00Z", version: version - 1, worksheetNames: ["Invoice summary", "Line items", "Field review"], availability: "available" } } : {}) });
+    return { id: `123e4567-e89b-42d3-a456-4266141740${String(version).padStart(2, "0")}`, conversation_id: conversation, user_id: account,
+      role: "assistant", created_at: timestamp, metadata: { spreadsheetExport: snapshot } };
+  };
+  const current = makeMessage("123e4567-e89b-42d3-a456-426614174063", conversationId, "2026-12-20T12:00:00Z", 2);
+  const olderOther = makeMessage("123e4567-e89b-42d3-a456-426614174064", otherConversation, "2026-12-21T12:00:00Z", 1);
+  const docs = [{ id: invoice.id, user_id: ownerId, title: invoice.title, file_name: invoice.fileName }];
+  const result = await persistent.loadPersistentSpreadsheetArtifact(clientFor({ messages: [current, olderOther], documents: docs, captured: [] }), ownerId,
+    conversationId, "add another column");
+  assert.equal(result.conversationId, conversationId);
+  assert.equal(result.artifact.version, 2);
+  await assert.rejects(persistent.loadPersistentSpreadsheetArtifact(clientFor({ messages: [current, olderOther], documents: docs, captured: [] }), ownerId,
+    null, "use the workbook from the previous conversation", { crossConversation: true }), { code: "ambiguous_reference" });
+  const denied = await persistent.loadPersistentSpreadsheetArtifact(clientFor({ messages: [makeMessage("123e4567-e89b-42d3-a456-426614174065", otherConversation,
+    "2026-12-20T12:00:00Z", 1, "123e4567-e89b-42d3-a456-426614174071")], documents: docs, captured: [] }), ownerId,
+    null, "open the previous workbook", { crossConversation: true });
+  assert.equal(denied, null);
+});
+
 test("invoice workbooks contain styled headers, frozen top rows, readable widths and numeric formats", async () => {
   const source = { ...invoice, fields: { ...invoice.fields, "vat rate": "19%", currency: "EUR", "payment method": "Financing", "payment status": "unpaid" } };
   const snapshot = exportModule.buildInvoiceExport([source], new Date("2026-12-20T00:00:00Z"));
@@ -741,7 +845,7 @@ test("conversation route requires persistent AI consent and stores document expo
   assert.match(route, /Enable AI Data Access in Settings before sharing this private file/);
   assert.match(route, /loadPersistentDocumentContext\(supabase, userId, exchange\.input\.conversationId/);
   assert.match(route, /documentFieldsMissing\(question, document\)/);
-  assert.match(route, /spreadsheetIntent === "document" && original/);
+  assert.match(route, /resolvedSpreadsheetIntent === "document" && original/);
   assert.match(route, /classifySelectedDocumentSpreadsheetIntent\(question, Boolean\(original\)\)/);
   assert.match(route, /Select the invoice or receipt in Letters & Documents so AIASK can read its authorized original/);
   assert.match(route, /prepareDirectSpreadsheetSource\(supabase, userId, original, question/);

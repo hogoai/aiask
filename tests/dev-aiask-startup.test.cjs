@@ -61,9 +61,17 @@ test('does not fall back to inherited DeepSeek credentials when DEV config omits
   assert.equal(child.DEEPSEEK_BASE_URL,'http://127.0.0.1:1');
   assert.equal(child.DEEPSEEK_MODEL,'dev-disabled');
 });
-test('socket conflict and HTTP readiness use real local responses',async()=>{
+test('socket conflict and HTTP readiness use real local responses',async t=>{
   const server=http.createServer((req,res)=>res.writeHead(req.url==='/login'?307:200).end());
-  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  try {
+    await new Promise((resolve,reject)=>{
+      server.once('error',reject);
+      server.listen(0,'127.0.0.1',resolve);
+    });
+  } catch (error) {
+    if (error?.code === 'EPERM') { t.skip('This execution environment does not permit loopback sockets.'); return; }
+    throw error;
+  }
   try {
     const port=server.address().port;
     assert.equal(await portFree(port,'127.0.0.1'),false);

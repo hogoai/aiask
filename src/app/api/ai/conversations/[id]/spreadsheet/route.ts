@@ -33,6 +33,8 @@ export async function GET(request: NextRequest, context: RouteContext) {
     if (replyError) throw replyError;
     const snapshot = reply?.metadata?.spreadsheetExport;
     if (!isSpreadsheetExportSnapshot(snapshot)) return error(404, "spreadsheet_not_found", "This spreadsheet is no longer available in the conversation.");
+    if (snapshot.artifact && (snapshot.artifact.ownerId !== auth.user.id || snapshot.artifact.conversationId !== conversationId))
+      return error(403, "artifact_access_denied", "This spreadsheet is not available in the current account or conversation.");
 
     if (snapshot.sourceDocumentIds.length) {
       if (accessPreference(auth.user) !== true)
