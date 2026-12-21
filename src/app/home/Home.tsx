@@ -177,7 +177,7 @@ export default function Home() {
             {m.spreadsheetPreview && m.spreadsheetConversationId && <SpreadsheetExportCard preview={m.spreadsheetPreview} conversationId={m.spreadsheetConversationId}/>}
             {m.receipt && <small>{m.receipt}</small>}
             {m.detail && <details><summary>More details</summary><MarkdownContent content={m.detail}/></details>}</div></article>)}
-        {chat.busy && <p role="status">Thinking…</p>}
+        {chat.busy && <p role="status">{chat.progress ?? "Thinking…"}</p>}
       </div>}
       {chat.failure && <div className="ch-alert" role="alert">{chat.failure.message}
         {chat.failure.retry && <button onClick={chat.failure.retry}>{chat.failure.saveOnly ? "Retry save" : "Retry"}</button>}

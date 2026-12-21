@@ -17,6 +17,8 @@ const exportModule = require("../src/lib/documents/invoice-export.ts");
 const contracts = require("../src/lib/documents/spreadsheet-contracts.ts");
 const persistent = require("../src/lib/documents/persistent-context.ts");
 const vision = require("../src/lib/documents/vision.ts");
+const directSource = require("../src/lib/documents/direct-spreadsheet-source.ts");
+const visual = require("../src/lib/documents/visual-source.ts");
 const { extractPrivateOfficeText } = require("../src/lib/documents/extract-private.ts");
 Module._load = original;
 require.extensions[".ts"] = loader;
@@ -52,7 +54,35 @@ test("multilingual document references and spreadsheet requests select only rele
   assert.deepEqual(context.selectRelevantDocumentAnalyses("Export all these receipts to Excel", [invoice, other]).map(item => item.id), [invoice.id, other.id]);
   assert.deepEqual(context.selectRelevantDocumentAnalyses("What should I cook tonight?", [invoice, other]), []);
   assert.deepEqual(context.documentFieldsMissing("What VAT and total are on this receipt?", other), ["vat"]);
-  assert.deepEqual(context.documentFieldsMissing("What VAT and total are on this receipt?", { ...other, reviewedFields: ["vat"] }), []);
+  assert.deepEqual(context.documentFieldsMissing("What VAT and total are on this receipt?", { ...other, reviewedFields: ["vat"] }), ["vat"]);
+  assert.deepEqual(context.documentFieldsMissing("What VAT is on this receipt?", { ...other, fieldStates: { vat: "NOT_PRESENT" } }), []);
+  assert.deepEqual(context.documentFieldsMissing("What VAT is on this receipt? The original clearly shows it.", { ...other, fieldStates: { vat: "NOT_PRESENT" } }), ["vat"]);
+  assert.deepEqual(context.documentFieldsMissing("What VAT is on this receipt?", { ...other, fieldStates: { vat: "ACCESS_DENIED" } }), []);
+  assert.deepEqual(context.documentFieldsMissing("What VAT is on this receipt?", { ...other, fieldStates: { vat: "UNREADABLE" }, reanalysisAttempts: { vat: 2 } }), ["vat"]);
+  assert.deepEqual(context.documentFieldsMissing("What VAT is on this receipt?", { ...other, fieldStates: { vat: "UNREADABLE" }, reanalysisAttempts: { vat: 3 } }), []);
+  assert.deepEqual(context.documentFieldsMissing("Please recheck the VAT on this receipt", { ...other, fieldStates: { vat: "NOT_PRESENT" } }), ["vat"]);
+  assert.deepEqual(context.documentFieldsMissing("How did I pay for this receipt?", other), ["payment method"]);
+  assert.deepEqual(context.documentFieldsMissing("这张收据上的分期付款方式是什么？", other), ["payment method"]);
+  assert.deepEqual(context.documentFieldsMissing("Wie hoch war der Restbetrag auf diesem Beleg?", other), ["outstanding amount"]);
+});
+
+test("document evidence merge supplements omitted fields, preserves conflicts and bounds rereads", () => {
+  const prior = { ...other, fields: { ...other.fields, "net amount": "100.00 EUR", "gross amount": "119.00 EUR" },
+    fieldStates: { "net amount": "VERIFIED", "gross amount": "VERIFIED", vat: "NOT_EXTRACTED" },
+    reanalysisAttempts: { vat: 0 } };
+  const merged = context.mergeDocumentEvidence(prior, { summary: "Reread source", fields: { vat: "19.00 EUR", "net amount": "101.00 EUR" },
+    lineItems: [], risks: [], coverage: "Page 1/1", fieldStates: { vat: "VERIFIED", "net amount": "VERIFIED" },
+    fieldReferences: { vat: "Page 1, totals section" } }, ["vat", "net amount"]);
+  assert.equal(merged.fields.vat, "19.00 EUR");
+  assert.equal(merged.fields["net amount"], "100.00 EUR");
+  assert.equal(merged.fieldStates.vat, "VERIFIED");
+  assert.equal(merged.fieldStates["net amount"], "UNCERTAIN");
+  assert.equal(merged.fieldReferences.vat, "Page 1, totals section");
+  assert.equal(merged.reanalysisAttempts.vat, 1);
+  const bounded = context.mergeDocumentEvidence({ ...merged, reanalysisAttempts: { vat: 2 } },
+    { summary: "Another check", fields: {}, lineItems: [], risks: [], coverage: "Page 1/1", fieldStates: { vat: "NOT_EXTRACTED" } }, ["vat"]);
+  assert.equal(bounded.reanalysisAttempts.vat, 3);
+  assert.deepEqual(context.documentFieldsMissing("What VAT is on this receipt?", bounded), []);
 });
 
 test("structured invoice export keeps extracted values, normalizes an unambiguous German date and reports math issues", () => {
@@ -113,14 +143,37 @@ test("Vision invoice analysis retains bounded structured fields and multilingual
   const reply = { kind: "document", summary: "Eine synthetische Rechnung über 23,80 EUR.", fields: {
     documentType: "Invoice", issuer: "Beispiel GmbH", invoiceNumber: "R-17", invoiceDate: "19.12.2026",
     description: "Service", quantity: "2", unitPrice: "10,00 EUR", netAmount: "20,00 EUR", vat: "3,80 EUR",
-    grossAmount: "23,80 EUR", currency: "EUR", paymentStatus: "unpaid",
-  }, lineItems: [{ description: "Service", quantity: "2", unitPrice: "10,00 EUR", amount: "20,00 EUR" }] };
+    vatRate: "19%", grossAmount: "23,80 EUR", currency: "EUR", paymentStatus: "unpaid",
+  }, fieldEvidence: { vat: { status: "VERIFIED", sourceReference: "Page 1, totals block" }, vatRate: { status: "VERIFIED", value: "19%", sourceReference: "Page 1, totals block" },
+    netAmount: { status: "UNCERTAIN", value: "20,00 EUR" },
+    paymentStatus: { status: "NOT_PRESENT" }, outstandingAmount: { status: "UNREADABLE" } },
+    lineItems: [{ description: "Service", quantity: "2", unitPrice: "10,00 EUR", amount: "20,00 EUR" }] };
   t.mock.method(global, "fetch", async () => Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify(reply) } }] }));
   const analyzed = await vision.analyzeParts([{ label: "Page 1/1", jpeg: Buffer.from("synthetic image") }], "Summarize this invoice", undefined, [], false);
   assert.equal(analyzed.result.fields["invoice number"], "R-17");
   assert.equal(analyzed.result.fields["gross amount"], "23,80 EUR");
+  assert.equal(analyzed.result.fields["vat rate"], "19%");
+  assert.equal(analyzed.result.fieldStates.vat, "VERIFIED");
+  assert.equal(analyzed.result.fieldStates["net amount"], "UNCERTAIN");
+  assert.equal(analyzed.result.fieldStates["payment status"], "NOT_PRESENT");
+  assert.equal(analyzed.result.fieldStates["outstanding amount"], "UNREADABLE");
+  assert.equal(analyzed.result.fieldStates["payment method"], "NOT_EXTRACTED");
+  assert.equal(analyzed.result.fieldReferences.vat, "Page 1, totals block");
   assert.equal(analyzed.result.lineItems[0].description, "Service");
   assert.match(analyzed.answer, /23,80 EUR/);
+});
+
+test("targeted visual reread keeps a bounded high-detail crop for small printed fields", async () => {
+  const sharp = require("sharp");
+  const image = await sharp({ create: { width: 5000, height: 3200, channels: 3, background: "white" } }).jpeg({ quality: 85 }).toBuffer();
+  const ordinary = await visual.visualSource(image, "image/jpeg", "Summarize this document");
+  const targeted = await visual.visualSource(image, "image/jpeg", "Recheck the printed VAT amount", { highDetail: true });
+  assert.equal(ordinary.length, 1);
+  assert.equal(targeted.length, 2);
+  const ordinarySize = await sharp(ordinary[0].jpeg).metadata();
+  const targetedSize = await sharp(targeted[0].jpeg).metadata();
+  assert.ok(Math.max(targetedSize.width, targetedSize.height) > Math.max(ordinarySize.width, ordinarySize.height));
+  assert.equal(targeted[0].label, "Overlapping region 1/2");
 });
 
 test("Vision keeps financing and official notice fields source-scoped without adding unseen facts", async t => {
@@ -140,7 +193,8 @@ test("Vision keeps financing and official notice fields source-scoped without ad
 });
 
 test("XLSX has three valid sheets, numeric amounts, typed dates and formula-safe multilingual text", () => {
-  const snapshot = exportModule.buildInvoiceExport([invoice, other], new Date("2026-12-20T00:00:00Z"), "zh");
+  const financiallyComplete = { ...invoice, fields: { ...invoice.fields, "vat rate": "19%" }, fieldReferences: { vat: "Page 1, totals section" } };
+  const snapshot = exportModule.buildInvoiceExport([financiallyComplete, other], new Date("2026-12-20T00:00:00Z"), "zh");
   const bytes = exportModule.generateInvoiceWorkbook(snapshot);
   assert.equal(bytes.subarray(0, 2).toString(), "PK");
   const XLSX = require("xlsx");
@@ -148,12 +202,17 @@ test("XLSX has three valid sheets, numeric amounts, typed dates and formula-safe
   assert.deepEqual(workbook.SheetNames, ["Invoice summary", "Line items", "Field review"]);
   const sheet = workbook.Sheets["Invoice summary"];
   assert.equal(sheet.E2.t, "n");
+  assert.equal(sheet.J2.t, "n");
+  assert.equal(sheet.J2.v, 0.19);
   assert.equal(sheet.K2.t, "n");
-  assert.equal(sheet.K2.v, 23.8);
+  assert.equal(sheet.K2.v, 3.8);
+  assert.equal(sheet.L2.t, "n");
+  assert.equal(sheet.L2.v, 23.8);
   const review = workbook.Sheets["Field review"];
   assert.equal(review.C3.t, "s");
   assert.match(review.C3.v, /^'=HYPERLINK/);
   assert.equal(review.C3.f, undefined);
+  assert.equal(review.F10.v, "Page 1, totals section");
   assert.equal(contracts.isSpreadsheetExportSnapshot(snapshot), true);
   const preview = exportModule.previewInvoiceExport(snapshot, "123e4567-e89b-42d3-a456-426614174099");
   assert.equal(contracts.isSpreadsheetPreview(preview), true);
@@ -191,6 +250,8 @@ test("persistent document recovery is account-scoped, bounded to saved analysis,
   assert.equal(captured[1].owner, "account-a");
   const text = persistent.trustedDocumentContextText(result.documents);
   assert.match(text, /untrusted evidence/);
+  assert.match(text, /NOT_EXTRACTED means the source field has not been checked/);
+  assert.doesNotMatch(text, /reviewedUnavailable/);
   assert.doesNotMatch(text, /base64|data:image/);
   await assert.rejects(persistent.loadPersistentDocumentContext(clientFor({ messages: [message], documents: [], captured: [] }), "account-a", "123e4567-e89b-42d3-a456-426614174044", "Make this invoice an Excel table"), { code: "missing_reference" });
   await assert.rejects(persistent.loadPersistentDocumentContext(clientFor({ messages: [message], documents: [{ ...docs[0], user_id: "account-b" }], captured: [] }), "account-a", "123e4567-e89b-42d3-a456-426614174044", "Make this invoice an Excel table"), { code: "missing_reference" });
@@ -222,6 +283,75 @@ test("document recovery selects the newest bounded analysis and restores multi-s
   assert.deepEqual(new Set(related.documents.map(document => document.id)), new Set([id, relatedId]));
   assert.equal(related.documents.find(document => document.id === relatedId).fields.total, "23.80 EUR");
   assert.match(persistent.trustedDocumentContextText(related.documents), /Candidate relations are not confirmed record merges/);
+});
+
+test("persistent direct-conversion evidence for the primary source survives a refresh", async () => {
+  const message = { created_at: "2026-12-21T12:00:00.000Z", content: "Spreadsheet ready", metadata: {
+    sourceDocumentId: invoice.id, sourceDocumentIds: [invoice.id],
+    documentEvidence: [{ id: invoice.id, summary: "Fresh receipt evidence", fields: { "net amount": "42.70 EUR", vat: "8.11 EUR" },
+      lineItems: [], risks: [], fieldStates: { "net amount": "VERIFIED", vat: "VERIFIED" },
+      fieldReferences: { vat: "Page 1" }, reanalysisAttempts: { vat: 1 }, source: "authorized-original" }],
+  } };
+  const restored = await persistent.loadPersistentDocumentContext(clientFor({ messages: [message], documents: [
+    { id: invoice.id, user_id: "account-a", title: invoice.title, file_name: invoice.fileName },
+  ], captured: [] }), "account-a", "123e4567-e89b-42d3-a456-426614174044", "Convert this receipt to Excel");
+  assert.equal(restored.documents[0].fields.vat, "8.11 EUR");
+  assert.equal(restored.documents[0].fieldStates.vat, "VERIFIED");
+  assert.equal(restored.documents[0].fieldReferences.vat, "Page 1");
+  assert.equal(restored.documents[0].reanalysisAttempts.vat, 1);
+});
+
+test("selected authorized receipt converts directly to an actual XLSX without a prior analysis", async () => {
+  const id = "123e4567-e89b-42d3-a456-426614174096";
+  const owner = "account-a";
+  const captured = [];
+  const client = { from(table) { return { select() { return this; }, eq(key, value) { captured.push([table, key, value]); return this; },
+    async maybeSingle() { return { data: { id, user_id: owner, title: "Synthetic Market Receipt", file_name: "receipt.pdf" }, error: null }; } }; } };
+  let analyzeCount = 0;
+  const result = await directSource.prepareDirectSpreadsheetSource(client, owner, id, "把这张收据做成Excel", undefined, undefined, {
+    now: new Date("2026-12-20T12:00:00Z"),
+    analyze: async (...args) => {
+      analyzeCount++;
+      assert.equal(args[1], owner);
+      assert.equal(args[2], id);
+      assert.equal(args[6], false);
+      assert.equal(args[7], true);
+      return { result: { perspective: "Synthetic receipt totals read from page 1.", fields: {
+        "document type": "Receipt", merchant: "Synthetic Market", date: "2026-12-19", product: "Trail shoes",
+        "net amount": "50.41 EUR", "vat rate": "19%", vat: "9.58 EUR", total: "59.99 EUR", currency: "EUR", "payment method": "Card",
+      }, fieldStates: { "net amount": "VERIFIED", "vat rate": "VERIFIED", vat: "VERIFIED", total: "VERIFIED" },
+      fieldReferences: { vat: "Page 1, totals section" }, lineItems: [{ description: "Trail shoes", quantity: "1", unitPrice: "50.41 EUR", amount: "50.41 EUR" }], risks: [] },
+      model: "synthetic-test-model", usage: { inputTokens: 10, outputTokens: 20, totalTokens: 30 } };
+    },
+  });
+  assert.equal(analyzeCount, 1);
+  assert.ok(captured.some(([table, key, value]) => table === "documents" && key === "user_id" && value === owner));
+  assert.equal(result.document.id, id);
+  assert.equal(result.document.fields.vat, "9.58 EUR");
+  assert.equal(result.document.fieldReferences.vat, "Page 1, totals section");
+  const snapshot = exportModule.buildInvoiceExport([result.document], new Date("2026-12-20T12:00:00Z"));
+  assert.equal(contracts.isSpreadsheetExportSnapshot(snapshot), true);
+  const bytes = await exportModule.generateSpreadsheetFile(snapshot);
+  assert.ok(bytes.length >= 100);
+  exportModule.validateSpreadsheetBytes(snapshot, bytes);
+  const workbook = require("xlsx").read(bytes, { type: "buffer" });
+  const sheet = workbook.Sheets["Invoice summary"];
+  assert.equal(sheet.I2.v, 50.41);
+  assert.equal(sheet.J2.v, 0.19);
+  assert.equal(sheet.K2.v, 9.58);
+  assert.equal(sheet.L2.v, 59.99);
+  assert.equal(result.model, "synthetic-test-model");
+});
+
+test("direct spreadsheet source rejects a document owned by another account before analysis", async () => {
+  const id = "123e4567-e89b-42d3-a456-426614174095";
+  let calls = 0;
+  const client = { from() { return { select() { return this; }, eq() { return this; }, async maybeSingle() {
+    return { data: { id, user_id: "account-b", title: "Other account", file_name: "private.pdf" }, error: null };
+  } }; } };
+  await assert.rejects(directSource.prepareDirectSpreadsheetSource(client, "account-a", id, "Convert this invoice to Excel", undefined, undefined,
+    { analyze: async () => { calls++; throw new Error("must not run"); } }), { status: 404 });
+  assert.equal(calls, 0);
 });
 
 test("private Office extraction is bounded and retains actual spreadsheet cells", async () => {
@@ -304,8 +434,15 @@ test("conversation route requires persistent AI consent and stores document expo
   const route = readFileSync("src/app/api/ai/run/route.ts", "utf8");
   const download = readFileSync("src/app/api/ai/conversations/[id]/spreadsheet/route.ts", "utf8");
   assert.match(route, /needsStoredDocument && access !== true/);
+  assert.match(route, /if \(original && access !== true\)/);
+  assert.match(route, /Enable AI Data Access in Settings before sharing this private file/);
   assert.match(route, /loadPersistentDocumentContext\(supabase, userId, exchange\.input\.conversationId/);
   assert.match(route, /documentFieldsMissing\(question, document\)/);
+  assert.match(route, /spreadsheetIntent === "document" && original/);
+  assert.match(route, /Select the invoice or receipt in Letters & Documents so AIASK can read its authorized original/);
+  assert.match(route, /prepareDirectSpreadsheetSource\(supabase, userId, original, question/);
+  assert.match(route, /selectedDocumentId: original/);
+  assert.doesNotMatch(route, /reviewedFields: \[\.\.\.new Set/);
   assert.match(route, /analyzeDocument\(supabase, userId, document\.id/);
   assert.match(route, /sourceDocumentIds/);
   assert.match(route, /refreshedDocumentEvidence/);
@@ -325,4 +462,8 @@ test("conversation route requires persistent AI consent and stores document expo
   assert.match(download, /snapshot\.sourceDocumentIds/);
   const client = readFileSync("src/lib/documents/persistent-context.ts", "utf8");
   assert.doesNotMatch(client, /storage\.from\([^)]*\)\.download/);
+  const direct = readFileSync("src/lib/documents/direct-spreadsheet-source.ts", "utf8");
+  assert.match(direct, /documentFieldsMissing\(question, prior\)/);
+  assert.match(direct, /options\.analyze \?\? analyzeDocument/);
+  assert.match(direct, /false, true/);
 });

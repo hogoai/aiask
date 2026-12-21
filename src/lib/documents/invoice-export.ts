@@ -45,6 +45,13 @@ function parseQuantity(raw?: string) {
   return result !== null && result >= 0 ? result : null;
 }
 
+function parseRate(raw: string) {
+  if (!raw) return null;
+  const parsed = parseDocumentAmount(raw);
+  if (parsed === null) return null;
+  return /%|percent|prozent/i.test(raw) || parsed > 1 ? parsed / 100 : parsed;
+}
+
 function isIsoDate(value: string) {
   return /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(`${value}T00:00:00Z`)) &&
     new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value;
@@ -64,10 +71,20 @@ function normalizeDocumentDate(rawValue: string) {
 }
 
 const labels = {
-  en: { document: "Document", type: "Document type", issuer: "Issuer", number: "Invoice number", date: "Invoice date", description: "Description", quantity: "Quantity", unitPrice: "Unit price", net: "Net amount", vat: "VAT", gross: "Gross amount", currency: "Currency", payment: "Payment status", outstanding: "Outstanding amount", field: "Field", value: "Value", origin: "Origin", review: "Review", amount: "Amount", lineItems: "Line items", arithmetic: "Arithmetic or coverage review" },
-  de: { document: "Dokument", type: "Dokumenttyp", issuer: "Aussteller", number: "Rechnungsnummer", date: "Rechnungsdatum", description: "Beschreibung", quantity: "Menge", unitPrice: "Stückpreis", net: "Nettobetrag", vat: "MwSt.", gross: "Bruttobetrag", currency: "Währung", payment: "Zahlungsstatus", outstanding: "Offener Betrag", field: "Feld", value: "Wert", origin: "Quelle", review: "Prüfung", amount: "Betrag", lineItems: "Positionen", arithmetic: "Prüfung von Summen und Seiten" },
-  zh: { document: "文件", type: "文件类型", issuer: "开具方", number: "发票号码", date: "开票日期", description: "说明", quantity: "数量", unitPrice: "单价", net: "未税金额", vat: "增值税", gross: "总金额", currency: "币种", payment: "付款状态", outstanding: "未付金额", field: "字段", value: "内容", origin: "来源", review: "核对", amount: "金额", lineItems: "明细", arithmetic: "金额或页数核对" },
+  en: { document: "Document", type: "Document type", issuer: "Issuer", number: "Invoice number", date: "Invoice date", description: "Description", quantity: "Quantity", unitPrice: "Unit price", net: "Net amount", vatRate: "VAT rate", vat: "VAT", gross: "Gross amount", currency: "Currency", payment: "Payment status", outstanding: "Outstanding amount", field: "Field", value: "Value", origin: "Origin", review: "Review", source: "Source reference", verified: "Verify against original.", absent: "Checked; not present in source.", unreadable: "Unreadable in source; check original.", uncertain: "Conflicting or uncertain; check original.", notExtracted: "Not extracted; check original.", accessDenied: "Source unavailable; check access.", amount: "Amount", lineItems: "Line items", arithmetic: "Arithmetic or coverage review" },
+  de: { document: "Dokument", type: "Dokumenttyp", issuer: "Aussteller", number: "Rechnungsnummer", date: "Rechnungsdatum", description: "Beschreibung", quantity: "Menge", unitPrice: "Stückpreis", net: "Nettobetrag", vatRate: "MwSt.-Satz", vat: "MwSt.", gross: "Bruttobetrag", currency: "Währung", payment: "Zahlungsstatus", outstanding: "Offener Betrag", field: "Feld", value: "Wert", origin: "Quelle", review: "Prüfung", source: "Quellenverweis", verified: "Mit dem Original prüfen.", absent: "Geprüft; in der Quelle nicht vorhanden.", unreadable: "In der Quelle unlesbar; Original prüfen.", uncertain: "Widersprüchlich oder unsicher; Original prüfen.", notExtracted: "Nicht extrahiert; Original prüfen.", accessDenied: "Quelle nicht verfügbar; Zugriff prüfen.", amount: "Betrag", lineItems: "Positionen", arithmetic: "Prüfung von Summen und Seiten" },
+  zh: { document: "文件", type: "文件类型", issuer: "开具方", number: "发票号码", date: "开票日期", description: "说明", quantity: "数量", unitPrice: "单价", net: "未税金额", vatRate: "增值税率", vat: "增值税", gross: "总金额", currency: "币种", payment: "付款状态", outstanding: "未付金额", field: "字段", value: "内容", origin: "来源", review: "核对", source: "来源位置", verified: "请对照原文件核验。", absent: "已检查，原文件中不存在。", unreadable: "原文件中无法辨认，请检查原件。", uncertain: "存在冲突或不确定，请检查原件。", notExtracted: "尚未提取，请检查原件。", accessDenied: "原文件不可用，请检查访问权限。", amount: "金额", lineItems: "明细", arithmetic: "金额或页数核对" },
 } as const;
+
+function evidenceReview(state: string | undefined, language: "en" | "zh" | "de") {
+  const label = labels[language];
+  if (state === "NOT_PRESENT") return label.absent;
+  if (state === "UNREADABLE") return label.unreadable;
+  if (state === "UNCERTAIN") return label.uncertain;
+  if (state === "NOT_EXTRACTED") return label.notExtracted;
+  if (state === "ACCESS_DENIED") return label.accessDenied;
+  return label.verified;
+}
 
 function warningsFor(document: PersistedDocumentAnalysis, record: InvoiceExportRecord, lineItems: InvoiceExportLine[]) {
   const warnings = [...document.risks.slice(0, 4)];
@@ -81,6 +98,10 @@ function warningsFor(document: PersistedDocumentAnalysis, record: InvoiceExportR
     Math.abs(record.netAmount + record.vat - record.grossAmount) > 0.02) {
     warnings.push("AIASK arithmetic check: net amount plus VAT does not match the extracted gross amount. Values were not changed.");
   }
+  if (record.netAmount !== null && record.vatRate !== null && record.vat !== null &&
+    Math.abs(record.netAmount * record.vatRate - record.vat) > 0.02) {
+    warnings.push("AIASK arithmetic check: the extracted VAT rate and net amount do not match the printed VAT amount. Values were not changed.");
+  }
   for (const line of lineItems.filter(item => item.quantity !== null && item.unitPrice !== null && item.amount !== null)) {
     if (Math.abs(line.quantity! * line.unitPrice! - line.amount!) > 0.02) {
       warnings.push(`AIASK arithmetic check: quantity × unit price does not match an extracted line amount in ${document.title}.`);
@@ -90,11 +111,26 @@ function warningsFor(document: PersistedDocumentAnalysis, record: InvoiceExportR
   if (record.outstandingAmount !== null && record.grossAmount !== null && record.outstandingAmount > record.grossAmount + 0.02) {
     warnings.push("AIASK arithmetic check: outstanding amount is greater than gross amount. Values were not changed.");
   }
-  const missing = [
+  const missing = ([
     ["issuer", record.issuer], ["invoice number", record.invoiceNumber], ["invoice date", record.invoiceDate],
-    ["description", record.description], ["gross amount", record.grossAmount], ["currency", record.currency],
-  ].filter(([, item]) => item === "" || item === null).map(([key]) => key);
-  if (missing.length) warnings.push(`Not present in the analysis and left blank: ${missing.slice(0, 5).join(", ")}${missing.length > 5 ? ", …" : ""}.`);
+    ["description", record.description], ["net amount", record.netAmount], ["VAT rate", record.vatRate], ["VAT amount", record.vat],
+    ["gross amount", record.grossAmount], ["currency", record.currency],
+  ] as Array<[string, string | number | null]>).filter(([, item]) => item === "" || item === null).map(([key]) => key);
+  const states = new Map(Object.entries(document.fieldStates ?? {}).map(([key, state]) => [key.toLocaleLowerCase().replace(/[_-]+/g, " "), state]));
+  const stateForMissing = (field: string) => {
+    const aliases: Record<string, string[]> = {
+      "invoice date": ["invoice date", "date"], "VAT rate": ["vat rate", "tax rate", "mwst rate", "mwst satz"],
+      "VAT amount": ["vat", "vat amount", "tax", "tax amount"], "gross amount": ["gross amount", "gross total", "total", "amount"],
+      "net amount": ["net amount", "subtotal"],
+    };
+    return (aliases[field] ?? [field]).map(key => states.get(key)).find(Boolean);
+  };
+  const explicitlyAbsent = missing.filter(field => stateForMissing(field) === "NOT_PRESENT");
+  const notConfirmed = missing.filter(field => stateForMissing(field) !== "NOT_PRESENT");
+  if (explicitlyAbsent.length) warnings.push(`Confirmed not present in the source and left blank: ${explicitlyAbsent.slice(0, 5).join(", ")}${explicitlyAbsent.length > 5 ? ", …" : ""}.`);
+  if (notConfirmed.length) warnings.push(`Not extracted or not confirmed and left blank: ${notConfirmed.slice(0, 5).join(", ")}${notConfirmed.length > 5 ? ", …" : ""}.`);
+  const uncertain = Object.entries(document.fieldStates ?? {}).filter(([, state]) => state === "UNCERTAIN" || state === "UNREADABLE").map(([field]) => field);
+  if (uncertain.length) warnings.push(`Needs source review: ${uncertain.slice(0, 5).join(", ")}${uncertain.length > 5 ? ", …" : ""}.`);
   return warnings;
 }
 
@@ -120,6 +156,7 @@ export function buildInvoiceExport(documents: readonly PersistedDocumentAnalysis
       quantity: parseQuantity(value(document.fields, "quantity")),
       unitPrice: parseDocumentAmount(value(document.fields, "unit price")),
       netAmount: parseDocumentAmount(value(document.fields, "net amount", "subtotal")),
+      vatRate: parseRate(value(document.fields, "vat rate", "tax rate", "mwst rate", "mwst satz", "umsatzsteuersatz")),
       vat: parseDocumentAmount(value(document.fields, "vat", "tax", "sales tax")),
       grossAmount: parseDocumentAmount(grossText),
       currency: value(document.fields, "currency"),
@@ -135,7 +172,8 @@ export function buildInvoiceExport(documents: readonly PersistedDocumentAnalysis
     lines.push(...docLines);
     for (const [label, raw] of Object.entries(document.fields)) {
       fields.push({ document: record.document, field: label.slice(0, 100), value: raw.slice(0, 500),
-        origin: "AI-extracted from source", review: "Verify against the original document." });
+        origin: "AI-extracted from source", review: evidenceReview(document.fieldStates?.[label], language),
+        ...(document.fieldReferences?.[label] ? { sourceReference: document.fieldReferences[label].slice(0, 120) } : {}) });
     }
     const documentWarnings = warningsFor(document, record, docLines);
     warnings.push(...documentWarnings.map(item => `${record.document}: ${item}`));
@@ -162,9 +200,10 @@ export function previewInvoiceExport(snapshot: SpreadsheetExportSnapshot, reques
       columns: workbook.columns.map(column => column.header), rows, warnings: snapshot.warnings, sizeBytes };
   }
   const label = labels[snapshot.language];
-  const columns = [label.document, label.number, label.date, label.issuer, label.gross, label.currency];
+  const columns = [label.document, label.number, label.date, label.issuer, label.net, label.vatRate, label.vat, label.gross, label.currency];
   const rows = snapshot.records.map(record => [record.document, record.invoiceNumber, record.invoiceDate,
-    record.issuer, record.grossAmount === null ? "" : record.grossAmount.toFixed(2), record.currency]);
+    record.issuer, record.netAmount === null ? "" : record.netAmount.toFixed(2), record.vatRate === null || record.vatRate === undefined ? "" : `${(record.vatRate * 100).toFixed(2)}%`,
+    record.vat === null ? "" : record.vat.toFixed(2), record.grossAmount === null ? "" : record.grossAmount.toFixed(2), record.currency]);
   return { kind: "invoice", totalRows: rows.length, fileName: snapshot.fileName, requestMessageId, columns, rows, warnings: snapshot.warnings, sizeBytes };
 }
 
@@ -268,17 +307,17 @@ function generateInvoiceOrTableWorkbook(snapshot: SpreadsheetExportSnapshot) {
   }
   const label = labels[snapshot.language];
   const workbook = XLSX.utils.book_new();
-  const summaryRows: Array<Array<string | number | null>> = [[label.document, label.type, label.issuer, label.number, label.date, label.description, label.quantity, label.unitPrice, label.net, label.vat, label.gross, label.currency, label.payment, label.outstanding]];
+  const summaryRows: Array<Array<string | number | null>> = [[label.document, label.type, label.issuer, label.number, label.date, label.description, label.quantity, label.unitPrice, label.net, label.vatRate, label.vat, label.gross, label.currency, label.payment, label.outstanding]];
   for (const record of snapshot.records) summaryRows.push([record.document, record.documentType, record.issuer, record.invoiceNumber,
-    record.invoiceDate, record.description, record.quantity, record.unitPrice, record.netAmount, record.vat,
+    record.invoiceDate, record.description, record.quantity, record.unitPrice, record.netAmount, record.vatRate, record.vat,
     record.grossAmount, record.currency, record.paymentStatus, record.outstandingAmount]);
   XLSX.utils.book_append_sheet(workbook, worksheet(summaryRows, 4), "Invoice summary");
   const itemRows: Array<Array<string | number | null>> = [[label.document, label.number, label.description, label.quantity, label.unitPrice, label.amount]];
   for (const item of snapshot.lineItems) itemRows.push([item.document, item.invoiceNumber, item.description, item.quantity, item.unitPrice, item.amount]);
   XLSX.utils.book_append_sheet(workbook, worksheet(itemRows), "Line items");
-  const reviewRows: Array<Array<string | number | null>> = [[label.document, label.field, label.value, label.origin, label.review]];
-  for (const item of snapshot.fields) reviewRows.push([item.document, item.field, item.value, item.origin, item.review]);
-  for (const warning of snapshot.warnings) reviewRows.push(["", label.arithmetic, warning, "AIASK", "Review against the original before relying on values."]);
+  const reviewRows: Array<Array<string | number | null>> = [[label.document, label.field, label.value, label.origin, label.review, label.source]];
+  for (const item of snapshot.fields) reviewRows.push([item.document, item.field, item.value, item.origin, item.review, item.sourceReference ?? ""]);
+  for (const warning of snapshot.warnings) reviewRows.push(["", label.arithmetic, warning, "AIASK", "Review against the original before relying on values.", ""]);
   XLSX.utils.book_append_sheet(workbook, worksheet(reviewRows), "Field review");
   const buffer = XLSX.write(workbook, { bookType: "xlsx", type: "buffer", compression: true }) as Buffer;
   return buffer;

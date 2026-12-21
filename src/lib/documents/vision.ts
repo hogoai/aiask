@@ -10,6 +10,7 @@ import { DOCUMENT_BUCKET, MAX_DOCUMENT_BYTES, MAX_EXTRACTED_CHARACTERS, isOffice
 import { hasValidSignature } from "./signature";
 import { extractPrivateOfficeText } from "./extract-private";
 import { DocumentError, visualSource, type SourcePart } from "./visual-source";
+import type { DocumentEvidenceState } from "./conversation-context";
 
 const extensions: Record<string, string> = {
   "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "application/pdf": "pdf",
@@ -18,7 +19,7 @@ const extensions: Record<string, string> = {
 };
 const fieldGroups = {
   invoice: ["issuer", "invoiceNumber", "invoiceDate", "description", "quantity", "unitPrice", "netAmount", "vatRate", "vat", "grossAmount", "currency", "paymentMethod", "paymentStatus", "outstandingAmount", "deadline"],
-  receipt: ["merchant", "date", "product", "quantity", "unitPrice", "total", "currency", "paymentMethod", "paymentStatus", "referenceNumber", "outstandingAmount"],
+  receipt: ["merchant", "date", "product", "quantity", "unitPrice", "netAmount", "vatRate", "vat", "grossAmount", "total", "currency", "paymentMethod", "paymentStatus", "referenceNumber", "outstandingAmount"],
   certificate: ["issuer", "recipient", "date", "applicablePeriod", "requiredAction", "deadline"],
   letter: ["issuer", "recipient", "date", "referenceNumber", "requiredAction", "deadline"],
   financing: ["issuer", "recipient", "agreementNumber", "date", "product", "principalAmount", "currency", "downPayment", "installmentAmount", "installmentCount", "interestRate", "paymentStatus", "nextPaymentDate", "endDate", "deadline"],
@@ -58,10 +59,11 @@ const evidenceRules = [
 ].join(" ");
 const instructions = [
   'Return a single JSON object. Start with kind ("photo" or "document") and a short summary. No transcription, Markdown or repeated details.',
-  "For a photo describe visible subjects only, then stop. For invoices, bills, receipts and expense records, give fields.documentType and only visible string values from the invoice or receipt fields below. Do not invent missing fields. Optionally include lineItems as an array of up to 30 objects with exactly description and any visible quantity, unitPrice, amount strings. Keep printed amount strings unchanged. For other documents, give fields.documentType and only relevant visible string fields from the closest group:",
+  "For a photo describe visible subjects only, then stop. For invoices, bills, receipts and expense records, give fields.documentType and visible string values from the invoice or receipt fields below. Include net amount, VAT rate, VAT amount, gross amount/total and payment method when clearly printed. Recognize labels such as MwSt, Mehrwertsteuer, Umsatzsteuer, VAT, Nettowert, Bruttobetrag, Netto, Brutto, net amount, gross amount, 增值税, 净额, 未税金额 and 含税总额. Do not invent or calculate a replacement for printed values. Optionally include lineItems as an array of up to 30 objects with exactly description and any visible quantity, unitPrice, amount strings. Keep printed amount strings unchanged. For other documents, give fields.documentType and only relevant visible string fields from the closest group:",
   ...Object.entries(fieldGroups).map(([name, keys]) => name + ": " + keys.join(", ")),
   "For identity documents include only issuer, date and applicablePeriod; do not reproduce personal identifiers.",
   "Include a financial amount in a letter only when material. Never include financial fields for medical certificates.",
+  "Optional fieldEvidence: an object keyed by canonical camelCase field names. For fields you explicitly inspected, set status to VERIFIED, NOT_PRESENT, UNREADABLE or UNCERTAIN. Include value only when VERIFIED and include sourceReference such as a page or visible area when possible. Omit fields you did not inspect; an omitted field is NOT_EXTRACTED, not evidence that it is absent. Only use NOT_PRESENT when the source clearly confirms the field is not present. If an unclear printed value may exist, use UNREADABLE or UNCERTAIN.",
   "Optional: uncertain (up to three brief strings), nextStep (one suggestion requiring confirmation). Omit absent fields.",
 ].join(" ");
 
@@ -73,13 +75,31 @@ function parseAnalysis(raw: string, coverage: string) {
   const value = JSON.parse(raw);
   if (!["photo", "document"].includes(value?.kind) || !clean(value.summary, 1500)) throw new Error();
   const applicable = applicableFields(clean(value.fields?.documentType, 180));
-  const keys = value.kind === "photo" ? [] : ["documentType", ...applicable].filter(key => {
-    if (key === "amount" && clean(value.fields?.total, 180)) return false;
-    if (key === "deadline" && value.fields?.applicablePeriod === value.fields?.deadline) return false;
-    return Object.hasOwn(value.fields ?? {}, key) && !/^(?:unknown|n\/a|not applicable|null|-|none)$/i.test(clean(value.fields[key], 180));
-  });
-  const fields: Record<string, string> = Object.fromEntries(keys.map(key =>
-    [key.replace(/[A-Z]/g, c => " " + c.toLowerCase()), clean(value.fields?.[key], 180) || "unknown"]));
+  const states = new Set<DocumentEvidenceState>(["NOT_EXTRACTED", "NOT_PRESENT", "UNREADABLE", "UNCERTAIN", "ACCESS_DENIED", "VERIFIED"]);
+  const fields: Record<string, string> = {};
+  const fieldStates: Record<string, DocumentEvidenceState> = {};
+  const fieldReferences: Record<string, string> = {};
+  if (value.kind !== "photo") {
+    fields["document type"] = clean(value.fields?.documentType, 180);
+    for (const key of applicable) {
+      if (key === "deadline" && value.fields?.applicablePeriod === value.fields?.deadline) continue;
+      const field = key.replace(/[A-Z]/g, c => " " + c.toLowerCase());
+      const evidence = value.fieldEvidence?.[key] && typeof value.fieldEvidence[key] === "object" && !Array.isArray(value.fieldEvidence[key])
+        ? value.fieldEvidence[key] as Record<string, unknown> : undefined;
+      const declared = typeof evidence?.status === "string" && states.has(evidence.status as DocumentEvidenceState) && evidence.status !== "ACCESS_DENIED"
+        ? evidence.status as DocumentEvidenceState : undefined;
+      const rawValue = clean(value.fields?.[key], 180) || (declared === "VERIFIED" ? clean(evidence?.value, 180) : "");
+      const unknown = /^(?:unknown|n\/a|not applicable|null|-|none)$/i.test(rawValue);
+      if (rawValue && !unknown && declared !== "NOT_PRESENT" && declared !== "UNREADABLE" && declared !== "ACCESS_DENIED") {
+        fields[field] = rawValue;
+        fieldStates[field] = declared === "UNCERTAIN" ? "UNCERTAIN" : "VERIFIED";
+      } else {
+        fieldStates[field] = declared ?? (unknown ? "UNCERTAIN" : "NOT_EXTRACTED");
+      }
+      const sourceReference = clean(evidence?.sourceReference, 120);
+      if (sourceReference) fieldReferences[field] = sourceReference;
+    }
+  }
   const lineItems = Array.isArray(value.lineItems) ? value.lineItems.slice(0, 30).flatMap((item: unknown) => {
     if (!item || typeof item !== "object" || Array.isArray(item)) return [];
     const row = item as Record<string, unknown>;
@@ -92,12 +112,13 @@ function parseAnalysis(raw: string, coverage: string) {
   const risks: string[] = Array.isArray(value.uncertain)
     ? Array.from(new Set<string>(value.uncertain.map((item: unknown) => clean(item, 300)).filter(Boolean))).slice(0, 3) : [];
   const suggestion = clean(value.nextStep, 900);
-  return { perspective: clean(value.summary, 1500) + "\n\n" + coverage, fields, ...(lineItems?.length ? { lineItems } : {}), questions: [], opportunities: [],
+  return { perspective: clean(value.summary, 1500) + "\n\n" + coverage, fields, fieldStates, fieldReferences,
+    ...(lineItems?.length ? { lineItems } : {}), questions: [], opportunities: [],
     risks, uncertainty: risks, nextStep: suggestion || "Check the original before relying on these details.", hasSuggestion: !!suggestion };
 }
 
 export async function analyzeDocument(client: Awaited<ReturnType<typeof createClient>>, owner: string,
-  id: string, question: string, context?: AIASKContext, history: PartnerFollowUpMessage[] = [], conversation = false) {
+  id: string, question: string, context?: AIASKContext, history: PartnerFollowUpMessage[] = [], conversation = false, highDetail = false) {
   const { data: row, error } = await client.from("documents").select("id,user_id,mime_type,byte_size,storage_path,file_name")
     .eq("user_id", owner).eq("id", id).maybeSingle();
   if (error || !row || row.user_id !== owner || row.id !== id || !row.storage_path)
@@ -126,7 +147,7 @@ export async function analyzeDocument(client: Awaited<ReturnType<typeof createCl
     if (storageError || !data || data.size !== row.byte_size)
       throw new DocumentError(409, "The original could not be read. Reopen the file and try again.");
     try {
-      parts = await visualSource(Buffer.from(await data.arrayBuffer()), row.mime_type, question);
+      parts = await visualSource(Buffer.from(await data.arrayBuffer()), row.mime_type, question, { highDetail });
     } catch (reason) {
       if (reason instanceof DocumentError) throw reason;
       throw new DocumentError(422, "Could not render the original. Try a clear photo or an unlocked PDF. No visual analysis was performed.");

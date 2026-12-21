@@ -5,9 +5,10 @@ import { localClock, homeReply } from "../../../../lib/ai/temporal";
 import { productIntroduction } from "../../../../lib/ai/capabilities";
 import { discussNotePhoto } from "../../../../lib/workspace/note-vision";
 import { analyzeDocument } from "../../../../lib/documents/vision";
+import { prepareDirectSpreadsheetSource } from "../../../../lib/documents/direct-spreadsheet-source";
 import { DocumentError } from "../../../../lib/documents/visual-source";
 import { loadPersistentDocumentContext, PersistentDocumentContextError, trustedDocumentContextText } from "../../../../lib/documents/persistent-context";
-import { classifySpreadsheetIntent, documentFieldsMissing, referencesPreviousDocument, spreadsheetLanguage, type PersistedDocumentAnalysis } from "../../../../lib/documents/conversation-context";
+import { classifySpreadsheetIntent, documentFieldsMissing, mergeDocumentEvidence, referencesPreviousDocument, spreadsheetLanguage, type PersistedDocumentAnalysis } from "../../../../lib/documents/conversation-context";
 import { buildConversationTableExport, buildInvoiceExport, generateSpreadsheetFile, previewInvoiceExport, validateSpreadsheetBytes } from "../../../../lib/documents/invoice-export";
 import { createWorkbookFromRequest, spreadsheetCapabilityText, validateExistingWorkbook } from "../../../../lib/documents/spreadsheet-generation";
 import type { SpreadsheetExportSnapshot, SpreadsheetPreview } from "../../../../lib/documents/spreadsheet-contracts";
@@ -281,6 +282,9 @@ export async function POST(request: NextRequest) {
   const original = runRequest.input.context?.readOriginal && selectedDocumentId;
   if (original && (!isObject(body) || body.expectedUserId !== userId || followUp?.notesChat || followUp?.plannerChat || followUp?.workspaceNotesScope)) {
     return jsonError(400, "invalid_document_context", "Select the file in Letters & Documents.");
+  }
+  if (original && access !== true) {
+    return jsonError(403, "access_required", "Enable AI Data Access in Settings before sharing this private file with the AI service.");
   }
   const ordinary = !followUp?.notesChat && !followUp?.plannerChat && !followUp?.workspaceNotesScope;
   const chat = request.headers.get("X-AIASK-Chat");
@@ -632,14 +636,14 @@ export async function POST(request: NextRequest) {
       if (needsStoredDocument || needsRelatedDocumentEvidence) {
         try {
           const restored = await loadPersistentDocumentContext(supabase, userId, exchange.input.conversationId!, question,
-            { includeRecent: needsRelatedDocumentEvidence });
+            { includeRecent: needsRelatedDocumentEvidence && !original, ...(original ? { selectedDocumentId: original } : {}) });
           persistentDocuments = restored.documents;
-          if (spreadsheetIntent === "document" && !restored.referenced) {
+          if (spreadsheetIntent === "document" && !restored.referenced && !original) {
             await setUserMessageStatus(supabase, userId, userMessageId, "failed");
-            return jsonError(409, "document_context_required", "Open and analyze the invoice or receipt in this conversation first, then ask for the spreadsheet.", undefined,
+            return jsonError(409, "document_context_required", "Select the invoice or receipt in Letters & Documents so AIASK can read its authorized original and create the spreadsheet.", undefined,
               { conversationId, userMessageId, historySaved: true });
           }
-          if (persistentDocuments.length) {
+          if (persistentDocuments.length && !original) {
             // Re-read the owner-verified source only when the user's question
             // requires fields that the saved analysis did not contain. This is
             // bounded and consent-gated; the same private source is not uploaded again.
@@ -650,13 +654,14 @@ export async function POST(request: NextRequest) {
               try {
                 const result = await analyzeDocument(supabase, userId, document.id,
                   "Re-read the original and extract only the visible invoice or receipt type, issuer, dates, purchase or line items, net, VAT, total and payment status requested by the user. Mark unreadable or absent fields as unknown. Do not provide tax advice or infer missing values.",
-                  exchange.input.context, [], false);
+                  exchange.input.context, [], false, true);
                 if (!result.result) continue;
-                const updated = { ...document, summary: result.result.perspective.slice(0, 1600),
-                  fields: { ...document.fields, ...result.result.fields },
-                  lineItems: "lineItems" in result.result && result.result.lineItems?.length ? result.result.lineItems : document.lineItems,
-                  risks: result.result.risks, coverage: result.result.perspective, evidenceStatus: "fresh-source-read" as const,
-                  reviewedFields: [...new Set([...(document.reviewedFields ?? []), ...missingFields])] };
+                const updated = mergeDocumentEvidence(document, { summary: result.result.perspective.slice(0, 1600),
+                  fields: result.result.fields,
+                  lineItems: "lineItems" in result.result && result.result.lineItems?.length ? result.result.lineItems : [],
+                  risks: result.result.risks, coverage: result.result.perspective,
+                  fieldStates: "fieldStates" in result.result ? result.result.fieldStates : undefined,
+                  fieldReferences: "fieldReferences" in result.result ? result.result.fieldReferences : undefined }, missingFields);
                 refreshed.push(updated);
               } catch {
                 console.warn("ai.document_context.original_reread_failed", {
@@ -671,7 +676,10 @@ export async function POST(request: NextRequest) {
             const refreshedById = new Map(refreshed.map(document => [document.id, document]));
             persistentDocuments = persistentDocuments.map(document => refreshedById.get(document.id) ?? document);
             exchange.perspectiveContext = trustedDocumentContextText(persistentDocuments);
-            if (original) exchange.input.context = { ...exchange.input.context, priorDocumentEvidence: exchange.perspectiveContext };
+          }
+          if (persistentDocuments.length && original) {
+            exchange.perspectiveContext = trustedDocumentContextText(persistentDocuments);
+            exchange.input.context = { ...exchange.input.context, priorDocumentEvidence: exchange.perspectiveContext };
           }
           console.info("ai.document_context.retrieved", {
             requestId: requestId ?? userMessageId,
@@ -695,12 +703,28 @@ export async function POST(request: NextRequest) {
           throw error;
         }
       }
-      const spreadsheetSourceContent = typeof spreadsheetSourceMessage?.metadata?.structuredResponse?.perspective === "string"
-        ? spreadsheetSourceMessage.metadata.structuredResponse.perspective : spreadsheetSourceMessage?.content ?? "";
       let spreadsheetSnapshot: SpreadsheetExportSnapshot | null = null;
       let spreadsheetBytes: Buffer | undefined;
       let spreadsheetModel: string | undefined;
       let spreadsheetUsage: { inputTokens: number | null; outputTokens: number | null; totalTokens: number | null } | undefined;
+      // An explicitly selected source is the primary evidence for direct Excel
+      // conversion. A prior analysis is optional; missing fields cause one
+      // bounded, owner-verified Vision-First reread of the original.
+      if (spreadsheetIntent === "document" && original) {
+        const selected = persistentDocuments.find(document => document.id === original);
+        const prepared = await prepareDirectSpreadsheetSource(supabase, userId, original, question,
+          exchange.input.context, selected, { now });
+        persistentDocuments = [prepared.document];
+        if (prepared.reanalyzed) {
+          spreadsheetModel = prepared.model;
+          spreadsheetUsage = prepared.usage;
+        }
+        exchange.perspectiveContext = trustedDocumentContextText(persistentDocuments);
+        exchange.input.context = { ...exchange.input.context, priorDocumentEvidence: exchange.perspectiveContext };
+      }
+      const spreadsheetSourceContent = typeof spreadsheetSourceMessage?.metadata?.structuredResponse?.perspective === "string"
+        ? spreadsheetSourceMessage.metadata.structuredResponse.perspective : spreadsheetSourceMessage?.content ?? "";
+      const freshDocumentSource = persistentDocuments.some(document => document.evidenceStatus === "fresh-source-read");
       if (spreadsheetIntent === "create") {
         const generated = await createWorkbookFromRequest(question, userMessageId, now, { signal: request.signal });
         spreadsheetSnapshot = generated.snapshot;
@@ -750,9 +774,9 @@ export async function POST(request: NextRequest) {
       if (spreadsheetRequest && !spreadsheetSnapshot) {
         await setUserMessageStatus(supabase, userId, userMessageId, "failed");
         const message = spreadsheetIntent === "document"
-          ? /^[\s]*[\p{Script=Han}]/u.test(question) ? "我没有找到这段对话中可授权使用的发票或收据分析。请先分析文件，再转换为 Excel。"
-            : /[äöüß]/i.test(question) ? "Ich habe in diesem Gespräch keine freigegebene Rechnungs- oder Beleganalyse gefunden. Analysiere zuerst das Dokument und wandle es dann in Excel um."
-              : "I couldn't find an authorized invoice or receipt analysis in this conversation. Analyze the document first, then convert it to Excel."
+          ? /^[\s]*[\p{Script=Han}]/u.test(question) ? "我无法从当前选定或已授权的文件中确认发票/收据字段。请重新选择原文件，或检查文件是否清晰后重试。"
+            : /[äöüß]/i.test(question) ? "Ich konnte aus der ausgewählten oder freigegebenen Datei keine verlässlichen Rechnungs- oder Belegdaten bestätigen. Wähle das Original erneut aus oder prüfe die Lesbarkeit und versuche es noch einmal."
+              : "I couldn't verify invoice or receipt fields from the selected or authorized file. Select the original again, check that it is readable, and retry."
           : spreadsheetIntent === "modify"
             ? /^[\s]*[\p{Script=Han}]/u.test(question) ? "我没有找到可修改的已验证工作簿或表格。请先创建工作簿或在对话中生成表格。"
               : /[äöüß]/i.test(question) ? "Ich habe keine geprüfte Arbeitsmappe oder Tabelle zum Ändern gefunden. Erstelle zuerst eine Arbeitsmappe oder Tabelle im Gespräch."
@@ -823,10 +847,13 @@ export async function POST(request: NextRequest) {
               : /[äöüß]/i.test(question) ? "Die Arbeitsmappe wurde wie gewünscht aktualisiert und geprüft. Prüfe die Vorschau vor dem Download."
                 : "The workbook was updated as requested and validated. Review the preview before downloading."
           : /^[\s]*[\p{Script=Han}]/u.test(question)
-            ? "我已根据保存的文档分析生成表格预览。下载 .xlsx 文件前，请核对提取出的内容和提示。"
+            ? freshDocumentSource ? "我已检查授权的原始文件并生成 Excel 预览。请核对提取内容和提示，再下载 .xlsx 文件。"
+              : "我已根据授权文档证据生成 Excel 预览。请核对提取内容和提示，再下载 .xlsx 文件。"
             : /\b(?:ich|bitte|mach|erstelle|rechnung|tabelle)\b/i.test(question)
-              ? "Die Tabellenvorschau basiert auf der gespeicherten Dokumentanalyse. Bitte prüfe die extrahierten Werte und Hinweise vor dem Download der .xlsx-Datei."
-              : "I prepared a spreadsheet preview from the saved document analysis. Review the extracted values and warnings before downloading the .xlsx file.",
+              ? freshDocumentSource ? "Ich habe das freigegebene Original geprüft und eine Excel-Vorschau erstellt. Prüfe die extrahierten Werte und Hinweise vor dem Download."
+                : "Die Excel-Vorschau basiert auf freigegebenen Dokumentbelegen. Prüfe die extrahierten Werte und Hinweise vor dem Download."
+              : freshDocumentSource ? "I checked the authorized original and prepared an Excel preview. Review the extracted values and warnings before downloading."
+                : "I prepared an Excel preview from authorized document evidence. Review the extracted values and warnings before downloading.",
         model: spreadsheetModel ?? "aiask-structured-export", plannerChange: undefined, notesActions: undefined,
         usage: spreadsheetUsage ?? { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
       } : photoNote
@@ -872,7 +899,8 @@ export async function POST(request: NextRequest) {
       const primarySourceDocument = persistentDocuments.find(document => document.id === primarySourceDocumentId);
       const refreshedDocumentEvidence = persistentDocuments.filter(document => document.evidenceStatus === "fresh-source-read").map(document => ({
         id: document.id, perspective: document.summary, fields: document.fields, lineItems: document.lineItems, risks: document.risks,
-        source: "authorized-original", method: "Vision-First source re-read", coverage: document.coverage, reviewedFields: document.reviewedFields,
+        source: "authorized-original", method: "Vision-First source re-read", coverage: document.coverage,
+        fieldStates: document.fieldStates, fieldReferences: document.fieldReferences, reanalysisAttempts: document.reanalysisAttempts,
       }));
       const saved = await saveAssistantMessage(
         supabase,

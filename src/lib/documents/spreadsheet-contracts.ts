@@ -1,13 +1,13 @@
 export type InvoiceExportRecord = {
   document: string; documentType: string; issuer: string; invoiceNumber: string; invoiceDate: string; description: string;
-  quantity: number | null; unitPrice: number | null; netAmount: number | null; vat: number | null; grossAmount: number | null;
+  quantity: number | null; unitPrice: number | null; netAmount: number | null; vatRate: number | null; vat: number | null; grossAmount: number | null;
   currency: string; paymentStatus: string; outstandingAmount: number | null;
 };
 export type InvoiceExportLine = {
   document: string; invoiceNumber: string; description: string; quantity: number | null; unitPrice: number | null; amount: number | null;
 };
 export type InvoiceExportField = {
-  document: string; field: string; value: string; origin: "AI-extracted from source" | "Calculated by AIASK"; review: string;
+  document: string; field: string; value: string; origin: "AI-extracted from source" | "Calculated by AIASK"; review: string; sourceReference?: string;
 };
 export type SpreadsheetColumnType = "text" | "date" | "number" | "currency" | "percentage";
 export type SpreadsheetColumnSpec = {
@@ -142,8 +142,12 @@ export function isSpreadsheetExportSnapshot(value: unknown): value is Spreadshee
   const fields = snapshot.fields as unknown[];
   return fileName.startsWith("AIASK-invoice-summary-") && sourceDocumentIds.length > 0 &&
     records.length > 0 && records.length <= 4 &&
-    records.every(row => strings(row, ["document", "documentType", "issuer", "invoiceNumber", "invoiceDate", "description", "currency", "paymentStatus"]) && numeric(row, ["quantity", "unitPrice", "netAmount", "vat", "grossAmount", "outstandingAmount"])) &&
+    records.every(row => strings(row, ["document", "documentType", "issuer", "invoiceNumber", "invoiceDate", "description", "currency", "paymentStatus"]) &&
+      numeric(row, ["quantity", "unitPrice", "netAmount", "vat", "grossAmount", "outstandingAmount"]) &&
+      ((row as Record<string, unknown>).vatRate === undefined || numeric(row, ["vatRate"]))) &&
     lineItems.length <= 120 && lineItems.every(row => strings(row, ["document", "invoiceNumber", "description"]) && numeric(row, ["quantity", "unitPrice", "amount"])) &&
-    fields.length <= 400 && fields.every(row => strings(row, ["document", "field", "value", "review"]) && !!row && typeof row === "object" && ["AI-extracted from source", "Calculated by AIASK"].includes(String((row as Record<string, unknown>).origin))) &&
+    fields.length <= 400 && fields.every(row => strings(row, ["document", "field", "value", "review"]) && !!row && typeof row === "object" &&
+      ["AI-extracted from source", "Calculated by AIASK"].includes(String((row as Record<string, unknown>).origin)) &&
+      ((row as Record<string, unknown>).sourceReference === undefined || (typeof (row as Record<string, unknown>).sourceReference === "string" && String((row as Record<string, unknown>).sourceReference).length <= 120))) &&
     fileName.startsWith("AIASK-invoice-summary-");
 }

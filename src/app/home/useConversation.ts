@@ -11,7 +11,7 @@ import { browserReminderPreferences, reminderIntent } from "../../lib/ai/capabil
 import { savePrivateCapture } from "../../lib/documents/capture";
 import type { DocumentRecord } from "../../lib/documents/types";
 import { isSpreadsheetPreview, type SpreadsheetPreview } from "../../lib/documents/spreadsheet-contracts";
-import { referencesPreviousDocument } from "../../lib/documents/conversation-context";
+import { classifySpreadsheetIntent, referencesPreviousDocument } from "../../lib/documents/conversation-context";
 
 export type Source = File | DocumentRecord;
 type Message = { role: "user" | "assistant"; content: string; detail?: string; receipt?: string; sourceDocuments?: Array<{ id: string; title: string }>; plan?: DraftPlan; spreadsheetPreview?: SpreadsheetPreview; spreadsheetConversationId?: string; requestMessageId?: string };
@@ -35,6 +35,7 @@ export function useConversation(owner: string | null) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [thread, setThread] = useState<Thread>();
   const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState<string>();
   const [failure, setFailure] = useState<Failure>();
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), []);
@@ -50,6 +51,7 @@ export function useConversation(owner: string | null) {
     if (!signal.aborted) {
       request.current = null;
       setBusy(false);
+      setProgress(undefined);
     }
   }
 
@@ -69,6 +71,8 @@ export function useConversation(owner: string | null) {
   async function run(turn: Turn) {
     if (request.current || !owner) return;
     const signal = begin();
+    setProgress(classifySpreadsheetIntent(turn.text) === "document" ? "Preparing a spreadsheet from the document…" :
+      turn.source ? "Reading document…" : undefined);
     try {
       if (turn.source instanceof File) {
         try {
@@ -253,5 +257,5 @@ export function useConversation(owner: string | null) {
     setThread(undefined);
     setFailure(undefined);
   }
-  return { messages, updatePlan, savePlan, send, resume, busy, failure, reset, dismissFailure: () => setFailure(undefined), limit: thread ? 1200 : 4000 };
+  return { messages, updatePlan, savePlan, send, resume, busy, progress, failure, reset, dismissFailure: () => setFailure(undefined), limit: thread ? 1200 : 4000 };
 }

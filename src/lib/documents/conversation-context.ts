@@ -10,8 +10,56 @@ export type PersistedDocumentAnalysis = {
   risks: string[];
   coverage: string;
   evidenceStatus?: "saved-analysis" | "fresh-source-read";
+  fieldStates?: Record<string, DocumentEvidenceState>;
+  fieldReferences?: Record<string, string>;
+  reanalysisAttempts?: Record<string, number>;
+  /** Legacy field retained for reading old conversation metadata only. */
   reviewedFields?: string[];
 };
+
+export type DocumentEvidenceState = "NOT_EXTRACTED" | "NOT_PRESENT" | "UNREADABLE" | "UNCERTAIN" | "ACCESS_DENIED" | "VERIFIED";
+export const MAX_DOCUMENT_FIELD_REANALYSIS_ATTEMPTS = 3;
+
+function normalizedField(value: string) {
+  return value.normalize("NFKC").toLocaleLowerCase().replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim();
+}
+
+const canonicalAliases: Record<string, string[]> = {
+  issuer: ["issuer", "merchant", "seller", "vendor"],
+  date: ["date", "invoice date", "receipt date", "purchase date"],
+  "invoice number": ["invoice number", "reference number", "receipt number", "invoice no", "receipt no"],
+  product: ["product", "item", "description", "line item"],
+  "net amount": ["net amount", "subtotal", "net", "nettowert", "nettowarenwert"],
+  "vat rate": ["vat rate", "tax rate", "mwst rate", "mwst satz", "umsatzsteuersatz"],
+  vat: ["vat", "vat amount", "tax", "tax amount", "gst", "mwst", "mehrwertsteuer", "umsatzsteuer"],
+  "gross amount": ["gross amount", "gross total", "total", "amount", "amount due", "bruttobetrag"],
+  currency: ["currency", "währung", "waehrung"],
+  "payment method": ["payment method", "method of payment", "payment type", "financing", "payment option", "zahlungsart", "zahlungsmethode", "付款方式", "支付方式"],
+  "payment status": ["payment status", "payment", "paid", "outstanding amount"],
+  "outstanding amount": ["outstanding amount", "amount outstanding", "balance due", "open amount", "restbetrag", "offener betrag", "未付金额"],
+  "unit price": ["unit price", "price per unit", "stückpreis", "单价"],
+};
+
+function aliasesFor(field: string) {
+  const key = normalizedField(field);
+  return canonicalAliases[key] ?? [key];
+}
+
+function stateFor(document: PersistedDocumentAnalysis, field: string): DocumentEvidenceState {
+  for (const [key, state] of Object.entries(document.fieldStates ?? {})) {
+    if (aliasesFor(field).includes(normalizedField(key))) return state;
+  }
+  // Legacy reviewedFields only recorded an inconclusive extraction attempt.
+  return "NOT_EXTRACTED";
+}
+
+function hasValue(document: PersistedDocumentAnalysis, field: string) {
+  const fields = new Map(Object.entries(document.fields).map(([key, value]) => [normalizedField(key), value]));
+  return aliasesFor(field).some(alias => {
+    const value = fields.get(normalizedField(alias));
+    return typeof value === "string" && !!value.trim() && !/^(?:unknown|n\/a|not applicable|null|-|none)$/i.test(value.trim());
+  });
+}
 
 const referencePatterns = [
   /\b(?:this|that|the same)\s+(?:invoice|bill|receipt|document|file|letter|photo|picture)\b/i,
@@ -45,34 +93,89 @@ export function requestedDocumentFields(message: string) {
   const q = message.normalize("NFKC").toLocaleLowerCase();
   const fields: string[] = [];
   const add = (name: string, patterns: RegExp[]) => { if (patterns.some(pattern => pattern.test(q))) fields.push(name); };
-  add("vat", [/\b(?:vat|mwst|umsatzsteuer|tax amount)\b/i, /(?:增值税|税额|税率)/u]);
-  add("net amount", [/\b(?:net amount|net total|subtotal)\b/i, /(?:净额|未税金额)/u]);
-  add("gross amount", [/\b(?:gross amount|gross total|total amount|total|amount due)\b/i, /(?:总额|总计|应付金额|金额)/u]);
+  add("vat", [/\b(?:vat|mwst|mehrwertsteuer|umsatzsteuer|tax amount)\b/i, /(?:增值税|税额)/u]);
+  add("vat rate", [/\b(?:vat|tax|mwst|umsatzsteuer)\s*(?:rate|percentage|satz)\b|\b(?:rate|percentage)\s+(?:of\s+)?(?:vat|tax)\b/i, /(?:增值税|税)率/u]);
+  add("net amount", [/\b(?:net amount|net total|subtotal|net value|net goods value|nettowert|nettowarenwert)\b/i, /(?:净额|未税金额|净值)/u]);
+  add("gross amount", [/\b(?:gross amount|gross total|total amount|total|amount due|bruttobetrag)\b/i, /(?:总额|总计|应付金额|金额|含税总额)/u]);
   add("invoice date", [/\b(?:invoice date|receipt date|purchase date|date of purchase)\b/i, /(?:发票日期|收据日期|购买日期|日期)/u]);
   add("issuer", [/\b(?:issuer|merchant|seller|vendor|company)\b/i, /(?:商家|卖方|供应商|公司名称)/u]);
   add("product", [/\b(?:product|item|what did i buy|line item)\b/i, /(?:商品|产品|买了什么|物品)/u]);
   add("payment status", [/\b(?:paid|unpaid|payment status|outstanding)\b/i, /(?:已付款|未付款|付款状态|欠款)/u]);
+  add("payment method", [/\b(?:payment method|method of payment|how did i pay|financing|installments?)\b|\b(?:zahlungsart|zahlungsmethode|finanzierung|ratenzahlung)\b/i, /(?:付款方式|支付方式|分期付款|融资方式)/u]);
+  add("outstanding amount", [/\b(?:outstanding amount|amount outstanding|balance due|open amount)\b|(?:offener betrag|restbetrag)/i, /(?:未付金额|未付余额|欠款金额)/u]);
+  add("unit price", [/\b(?:unit price|price per unit)\b|\bstückpreis\b/i, /单价/u]);
+  add("quantity", [/\bquantity\b|\bmenge\b/i, /数量/u]);
+  add("invoice number", [/\b(?:invoice|receipt|reference)\s*(?:number|no\.?|#)\b/i, /(?:发票号码|收据号码|单据号码)/u]);
+  add("currency", [/\b(?:currency|eur|usd|gbp|chf)\b/i, /(?:币种|货币)/u]);
   return [...new Set(fields)];
+}
+
+export function shouldForceDocumentReinspection(message: string) {
+  return /\b(?:re-?inspect|re-?check|check again|look again|review again|verify again|correction|you missed|missed earlier|actually(?:\s+it)?(?:\s+is)?\s+(?:shown|printed|there)|it is printed|it is shown|the source shows|the document has)\b|\b(?:original|source|document|receipt|invoice)\b.{0,40}\b(?:shows?|contains?|prints?|lists?|states?)\b.{0,30}\b(?:vat|tax|rate|amount|field|it|that)\b|(?:重新检查|重新核对|再检查|再核对|再看一遍|重新识别|之前漏了|刚才识别错|更正一下|我来纠正|明明有|原件有|上面有|文件上写着|票据上写着)|\b(?:doch vorhanden|steht auf (?:dem|der) (?:beleg|rechnung)|ist doch sichtbar)\b/iu.test(message.normalize("NFKC"));
 }
 
 export function documentFieldsMissing(message: string, document: PersistedDocumentAnalysis) {
   const q = message.normalize("NFKC").toLocaleLowerCase();
   const requested = requestedDocumentFields(message);
   if (!requested.length && /\b(?:account(?:ing)?|bookkeep(?:ing)?|expense|reimburse|tax|vat|gst|invoice|receipt|purchase|payment|excel|spreadsheet)\b|(?:记账|报销|税费|增值税|发票|收据|小票|采购|付款|表格)|\b(?:buchhaltung|steuer|mwst|rechnung|beleg|einkauf)\b/i.test(q)) {
-    requested.push("issuer", "date", "product", "gross amount", "vat", "payment status");
+    requested.push("issuer", "invoice number", "date", "product", "quantity", "unit price", "net amount", "vat rate", "vat", "gross amount", "currency", "payment method", "payment status", "outstanding amount");
   }
-  const keys = new Set(Object.keys(document.fields).map(key => key.toLocaleLowerCase()));
-  const reviewed = new Set((document.reviewedFields ?? []).map(field => field.toLocaleLowerCase()));
-  const aliases: Record<string, string[]> = {
-    issuer: ["issuer", "merchant", "seller", "vendor"],
-    date: ["date", "invoice date", "receipt date", "purchase date"],
-    "gross amount": ["gross amount", "total", "amount", "amount due"],
-    vat: ["vat", "tax", "tax amount", "gst", "mwst", "umsatzsteuer"],
-    "payment status": ["payment status", "payment", "paid", "outstanding amount"],
-    product: ["product", "item", "description", "line item"],
-  };
-  return [...new Set(requested)].filter(field => !reviewed.has(field.toLocaleLowerCase()) &&
-    !(aliases[field] ?? [field]).some(alias => keys.has(alias) && !!document.fields[alias]?.trim()));
+  const forced = shouldForceDocumentReinspection(message);
+  return [...new Set(requested)].filter(field => {
+    const state = stateFor(document, field);
+    const attempts = Object.entries(document.reanalysisAttempts ?? {})
+      .find(([key]) => aliasesFor(field).includes(normalizedField(key)))?.[1] ?? 0;
+    if (state === "ACCESS_DENIED") return false;
+    if (state === "VERIFIED" && hasValue(document, field)) return false;
+    if (state === "NOT_PRESENT" && !forced) return false;
+    if (attempts >= MAX_DOCUMENT_FIELD_REANALYSIS_ATTEMPTS) return false;
+    return !hasValue(document, field) || state === "UNCERTAIN" || state === "UNREADABLE" || forced;
+  });
+}
+
+/** Merge a fresh source read without replacing a conflicting prior source fact. */
+export function mergeDocumentEvidence(
+  prior: PersistedDocumentAnalysis,
+  fresh: Pick<PersistedDocumentAnalysis, "summary" | "fields" | "lineItems" | "risks" | "coverage" | "fieldStates" | "fieldReferences">,
+  attemptedFields: readonly string[] = [],
+): PersistedDocumentAnalysis {
+  const fields = { ...prior.fields };
+  const fieldStates = { ...(prior.fieldStates ?? {}) };
+  const fieldReferences = { ...(prior.fieldReferences ?? {}) };
+  const risks = [...prior.risks, ...fresh.risks];
+  const findPriorKey = (field: string) => Object.keys(fields).find(key => aliasesFor(field).includes(normalizedField(key)));
+  for (const [field, value] of Object.entries(fresh.fields)) {
+    if (!value.trim() || /^(?:unknown|n\/a|not applicable|null|-|none)$/i.test(value.trim())) continue;
+    const key = findPriorKey(field);
+    if (key && fields[key].trim() && fields[key].trim() !== value.trim()) {
+      fieldStates[key] = "UNCERTAIN";
+      risks.push(`A fresh check gave a different value for ${key}; the saved value was kept for verification.`);
+      continue;
+    }
+    fields[key ?? field] = value;
+    fieldStates[key ?? field] = "VERIFIED";
+    if (fresh.fieldReferences?.[field]) fieldReferences[key ?? field] = fresh.fieldReferences[field];
+  }
+  for (const [field, state] of Object.entries(fresh.fieldStates ?? {})) {
+    const key = findPriorKey(field) ?? field;
+    if (fieldStates[key] === "VERIFIED" && state === "NOT_PRESENT") {
+      fieldStates[key] = "UNCERTAIN";
+      risks.push(`The reread marked ${key} absent despite a saved source value; the saved value was kept for verification.`);
+    } else if (fieldStates[key] !== "UNCERTAIN" && !(fieldStates[key] === "VERIFIED" && state !== "VERIFIED")) fieldStates[key] = state;
+    if (fresh.fieldReferences?.[field] && !fieldReferences[key]) fieldReferences[key] = fresh.fieldReferences[field];
+  }
+  const reanalysisAttempts = { ...(prior.reanalysisAttempts ?? {}) };
+  for (const field of attemptedFields) {
+    const key = Object.keys(reanalysisAttempts).find(name => aliasesFor(field).includes(normalizedField(name))) ?? field;
+    reanalysisAttempts[key] = Math.min(MAX_DOCUMENT_FIELD_REANALYSIS_ATTEMPTS, (reanalysisAttempts[key] ?? 0) + 1);
+    if (!fieldStates[key]) fieldStates[key] = "NOT_EXTRACTED";
+  }
+  const freshItemsDiffer = prior.lineItems.length > 0 && fresh.lineItems.length > 0 && JSON.stringify(prior.lineItems) !== JSON.stringify(fresh.lineItems);
+  if (freshItemsDiffer) risks.push("A fresh check returned different line items; the saved items were kept for verification.");
+  return { ...prior, summary: fresh.summary || prior.summary, fields,
+    lineItems: prior.lineItems.length ? prior.lineItems : fresh.lineItems,
+    risks: [...new Set(risks)].slice(0, 8), coverage: fresh.coverage || prior.coverage,
+    evidenceStatus: "fresh-source-read", fieldStates, fieldReferences, reanalysisAttempts };
 }
 
 export function requestsSpreadsheetExport(message: string) {

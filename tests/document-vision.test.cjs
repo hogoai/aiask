@@ -110,7 +110,8 @@ test("mock RLS, storage and DeepSeek: original re-read, field validation, no pri
   assert.equal(reads, 0);
   assert.equal(mock.mock.callCount(), 0);
   const { result } = await analyzeDocument(client, "owner", id, "Explain");
-  assert.equal(result.fields.amount, "unknown");
+  assert.equal(result.fields.amount, undefined);
+  assert.equal(result.fieldStates.amount, "NOT_EXTRACTED");
   assert.equal(result.fields["payment method"], "card");
   assert.equal(result.fields.payment, undefined);
   assert.equal(result.hasSuggestion, false);
