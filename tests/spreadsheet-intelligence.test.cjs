@@ -144,7 +144,7 @@ test("spreadsheet model failure does not produce a successful artifact", async t
 
 test("ordinary export requests never reuse invoice-only error handling for new workbooks", () => {
   const route = readFileSync("src/app/api/ai/run/route.ts", "utf8");
-  assert.match(route, /classifySpreadsheetIntent\(question\)/);
+  assert.match(route, /classifySelectedDocumentSpreadsheetIntent\(question, Boolean\(original\)\)/);
   assert.match(route, /spreadsheetIntent === "create"/);
   assert.match(route, /spreadsheetIntent === "document"/);
   assert.match(route, /spreadsheetIntent === "modify"/);

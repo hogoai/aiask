@@ -23,6 +23,7 @@ import { emptyIdeas, emptyPlanner, IDEA_KEY, localDateKey, PLANNER_KEY, readWork
 import { loadCloudIdeas } from "../../lib/workspace/notes-client";
 import { composeUnifiedWorkspaceData } from "../../lib/workspace/unified-data";
 import { listPrivateDocumentSummaries, type DocumentSummary } from "../../lib/documents/client";
+import { isSpreadsheetExportSnapshot, isSpreadsheetPreview } from "../../lib/documents/spreadsheet-contracts";
 import { isSupabaseConfigured } from "../../lib/supabase/config";
 import { TaskClientError } from "../../lib/tasks/client";
 import { useCloudCalendarEvents } from "../../lib/calendar/client";
@@ -381,6 +382,8 @@ function WorkspaceContent({ historyTab }: { historyTab: boolean }) {
         userMessageId?: string;
         model?: string;
         usage?: { inputTokens?: number | null; outputTokens?: number | null; totalTokens?: number | null };
+        spreadsheetExport?: unknown;
+        spreadsheetPreview?: unknown;
       } : {};
       if (!response.ok) {
         setFollowUpError(result.error?.message || "Your follow-up could not be sent.");
@@ -400,7 +403,10 @@ function WorkspaceContent({ historyTab }: { historyTab: boolean }) {
           body: JSON.stringify({
             action: "retry_save",
             userMessageId: result.userMessageId,
-            reply: { kind: "follow_up", answer: result.answer, model: result.model, usage: result.usage },
+            reply: { kind: "follow_up", answer: result.answer, model: result.model, usage: result.usage,
+              ...(isSpreadsheetExportSnapshot(result.spreadsheetExport) ? { spreadsheetExport: result.spreadsheetExport,
+                sourceDocumentId: result.spreadsheetExport.sourceDocumentIds.at(-1), sourceDocumentIds: result.spreadsheetExport.sourceDocumentIds,
+                ...(isSpreadsheetPreview(result.spreadsheetPreview) ? { spreadsheetPreview: result.spreadsheetPreview } : {}) } : {}) },
           }),
         });
         const savePayload: unknown = await saveResponse.json();

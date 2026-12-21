@@ -64,6 +64,14 @@ test("multilingual document references and spreadsheet requests select only rele
   assert.deepEqual(context.documentFieldsMissing("How did I pay for this receipt?", other), ["payment method"]);
   assert.deepEqual(context.documentFieldsMissing("这张收据上的分期付款方式是什么？", other), ["payment method"]);
   assert.deepEqual(context.documentFieldsMissing("Wie hoch war der Restbetrag auf diesem Beleg?", other), ["outstanding amount"]);
+  for (const phrase of ["刚才那台电脑的净价是多少？", "我买的那台MSI电脑是多少钱？", "What was the net amount of my computer?",
+    "Wie hoch war der Nettopreis des Computers?"]) assert.equal(context.referencesPreviousDocument(phrase), true, phrase);
+  assert.deepEqual(context.requestedDocumentFields("刚才那台电脑的净价是多少？"), ["net amount"]);
+  assert.equal(context.classifySelectedDocumentSpreadsheetIntent("请用EXCEL表格形式把这个账单抄录下来", true), "document");
+  assert.equal(context.classifySelectedDocumentSpreadsheetIntent("Convert this to an Excel sheet", true), "document");
+  assert.equal(context.classifySelectedDocumentSpreadsheetIntent("Can you create Excel files?", true), "capability");
+  assert.equal(context.referencesPreviousSpreadsheetArtifact("把刚才生成的工作簿加上付款方式"), true);
+  assert.equal(context.referencesPreviousSpreadsheetArtifact("Add payment method to the previous workbook"), true);
 });
 
 test("document evidence merge supplements omitted fields, preserves conflicts and bounds rereads", () => {
@@ -222,12 +230,14 @@ test("XLSX has three valid sheets, numeric amounts, typed dates and formula-safe
 
 function clientFor({ messages, documents, captured }) {
   return { from(table) {
-    const query = { table, owner: "", idList: [], orderAscending: true, maximum: Infinity,
-      select() { return this; }, eq(key, value) { if (key === "user_id") this.owner = value; return this; },
+    const query = { table, owner: "", conversationId: null, role: null, idList: [], orderAscending: true, maximum: Infinity,
+      select() { return this; }, eq(key, value) { if (key === "user_id") this.owner = value; if (key === "conversation_id") this.conversationId = value; if (key === "role") this.role = value; return this; },
       not() { return this; }, order(_key, options) { this.orderAscending = options?.ascending !== false; return this; }, limit(value) { this.maximum = value; return this; }, in(key, value) { this.idList = value; return this; },
       then(resolve) {
-        captured.push({ table, owner: this.owner, idList: this.idList, orderAscending: this.orderAscending, maximum: this.maximum });
-        const rows = table === "ai_conversation_messages" ? [...messages].sort((a, b) => {
+        captured.push({ table, owner: this.owner, conversationId: this.conversationId, role: this.role, idList: this.idList, orderAscending: this.orderAscending, maximum: this.maximum });
+        const rows = table === "ai_conversation_messages" ? messages.filter(row =>
+          (!this.conversationId || !row.conversation_id || row.conversation_id === this.conversationId) &&
+          (!this.owner || !row.user_id || row.user_id === this.owner) && (!this.role || !row.role || row.role === this.role)).sort((a, b) => {
           const compared = String(a.created_at).localeCompare(String(b.created_at)); return this.orderAscending ? compared : -compared;
         }).slice(0, this.maximum) : documents.filter(row => row.user_id === this.owner && this.idList.includes(row.id));
         resolve({ data: rows, error: null });
@@ -250,7 +260,8 @@ test("persistent document recovery is account-scoped, bounded to saved analysis,
   assert.equal(captured[1].owner, "account-a");
   const text = persistent.trustedDocumentContextText(result.documents);
   assert.match(text, /untrusted evidence/);
-  assert.match(text, /NOT_EXTRACTED means the source field has not been checked/);
+  assert.match(text, /never show labels such as NOT_EXTRACTED/);
+  assert.match(text, /NOT_EXTRACTED means unchecked/);
   assert.doesNotMatch(text, /reviewedUnavailable/);
   assert.doesNotMatch(text, /base64|data:image/);
   await assert.rejects(persistent.loadPersistentDocumentContext(clientFor({ messages: [message], documents: [], captured: [] }), "account-a", "123e4567-e89b-42d3-a456-426614174044", "Make this invoice an Excel table"), { code: "missing_reference" });
@@ -299,6 +310,69 @@ test("persistent direct-conversion evidence for the primary source survives a re
   assert.equal(restored.documents[0].fieldStates.vat, "VERIFIED");
   assert.equal(restored.documents[0].fieldReferences.vat, "Page 1");
   assert.equal(restored.documents[0].reanalysisAttempts.vat, 1);
+});
+
+test("cross-conversation document retrieval is owner scoped, selects relevant product evidence and asks when ambiguous", async () => {
+  const computerId = "123e4567-e89b-42d3-a456-426614174030";
+  const secondId = "123e4567-e89b-42d3-a456-426614174031";
+  const message = (id, conversationId, createdAt, net) => ({ id: "msg-" + id.slice(-2), conversation_id: conversationId, user_id: "account-a", role: "assistant",
+    created_at: createdAt, content: "Invoice spreadsheet generated", metadata: { sourceDocumentId: id, sourceDocumentIds: [id], sourceDocumentTitle: "Receipt " + id.slice(-2),
+      documentEvidence: [{ id, summary: "MSI Stealth A16 AI Plus computer purchase", fields: { product: "MSI Stealth A16 AI Plus computer", "net amount": net, currency: "EUR" }, lineItems: [], risks: [] }] } });
+  const docs = [computerId, secondId].map((id, index) => ({ id, user_id: "account-a", title: "Computer receipt " + index, file_name: `computer-${index}.pdf` }));
+  const captured = [];
+  const one = await persistent.loadPersistentDocumentContext(clientFor({ messages: [message(computerId, "old-conversation", "2026-12-20T12:00:00Z", "839.50 EUR")], documents: docs.slice(0, 1), captured }),
+    "account-a", null, "What was the net amount of my computer?", { crossConversation: true });
+  assert.deepEqual(one.documents.map(item => item.id), [computerId]);
+  assert.equal(one.documents[0].fields["net amount"], "839.50 EUR");
+  assert.equal(captured[0].owner, "account-a");
+  assert.equal(captured[0].conversationId, null);
+  await assert.rejects(persistent.loadPersistentDocumentContext(clientFor({ messages: [
+    message(computerId, "old-1", "2026-12-20T12:00:00Z", "839.50 EUR"),
+    message(secondId, "old-2", "2026-12-21T12:00:00Z", "499.00 EUR"),
+  ], documents: docs, captured: [] }), "account-a", null, "What was the net amount of my computer?", { crossConversation: true }), { code: "ambiguous_reference" });
+});
+
+test("saved spreadsheet artifacts survive conversation changes, revalidate document ownership and answer verified facts", async () => {
+  const id = "123e4567-e89b-42d3-a456-426614174032";
+  const source = { ...invoice, id, fields: { ...invoice.fields, description: "MSI Stealth A16 AI Plus computer", "net amount": "839,50 EUR",
+    vat: "159,50 EUR", "vat rate": "19%", "gross amount": "999,00 EUR", currency: "EUR" } };
+  const snapshot = exportModule.buildInvoiceExport([source], new Date("2026-12-21T12:00:00Z"));
+  const artifactMessage = { id: "123e4567-e89b-42d3-a456-426614174099", conversation_id: "old-conversation", user_id: "account-a", role: "assistant",
+    created_at: "2026-12-21T12:00:00Z", metadata: { spreadsheetExport: snapshot } };
+  const captured = [];
+  const artifact = await persistent.loadPersistentSpreadsheetArtifact(clientFor({ messages: [artifactMessage],
+    documents: [{ id, user_id: "account-a", title: source.title, file_name: source.fileName }], captured }),
+  "account-a", null, "What was the net amount in the previous workbook?", { crossConversation: true });
+  assert.equal(artifact.snapshot.fileName, snapshot.fileName);
+  assert.equal(artifact.conversationId, "old-conversation");
+  assert.match(persistent.trustedSpreadsheetArtifactText(snapshot), /Validated private spreadsheet artifact/);
+  assert.match(persistent.answerFromSpreadsheetArtifact(snapshot, "What was the net amount recorded?"), /839\.50 EUR/);
+  assert.match(persistent.answerFromSpreadsheetArtifact(snapshot, "刚才那台电脑的净价是多少？"), /839\.50 EUR/);
+  assert.match(persistent.answerFromSpreadsheetArtifact(snapshot, "What VAT rate was recorded?"), /19\.00%/);
+  await assert.rejects(persistent.loadPersistentSpreadsheetArtifact(clientFor({ messages: [artifactMessage], documents: [], captured: [] }),
+    "account-a", null, "What was the net amount in the previous workbook?", { crossConversation: true }), { code: "missing_reference" });
+});
+
+test("invoice workbooks contain styled headers, frozen top rows, readable widths and numeric formats", async () => {
+  const source = { ...invoice, fields: { ...invoice.fields, "vat rate": "19%", currency: "EUR", "payment method": "Financing", "payment status": "unpaid" } };
+  const snapshot = exportModule.buildInvoiceExport([source], new Date("2026-12-20T00:00:00Z"));
+  assert.equal(snapshot.records[0].paymentMethod, "Financing");
+  assert.equal(snapshot.records[0].paymentStatus, "unpaid");
+  const bytes = await exportModule.generateSpreadsheetFile(snapshot);
+  assert.deepEqual(exportModule.validateSpreadsheetBytes(snapshot, bytes), { bytes: bytes.length, sheets: 3 });
+  const workbook = require("xlsx").read(bytes, { type: "buffer", cellNF: true, cellStyles: true });
+  const summary = workbook.Sheets["Invoice summary"];
+  assert.equal(summary.I2.t, "n");
+  assert.equal(summary.I2.z, "#,##0.00;[Red]-#,##0.00");
+  assert.equal(summary.J2.z, "0.00%");
+  assert.equal(summary.N2.v, "Financing");
+  assert.equal(summary.O2.v, "unpaid");
+  assert.ok(summary["!cols"][0].wch >= 20);
+  const JSZip = require("jszip");
+  const zip = await JSZip.loadAsync(bytes);
+  const sheetXml = await zip.file("xl/worksheets/sheet1.xml").async("string");
+  assert.match(sheetXml, /ySplit="1"[^>]+state="frozen"/);
+  assert.match(sheetXml, /<c s="5" r="A1"/);
 });
 
 test("selected authorized receipt converts directly to an actual XLSX without a prior analysis", async () => {
@@ -433,12 +507,15 @@ test("Vision request carries owner-verified related document context alongside t
 test("conversation route requires persistent AI consent and stores document exports on the owning conversation", () => {
   const route = readFileSync("src/app/api/ai/run/route.ts", "utf8");
   const download = readFileSync("src/app/api/ai/conversations/[id]/spreadsheet/route.ts", "utf8");
+  const retryRoute = readFileSync("src/app/api/ai/conversations/[id]/route.ts", "utf8");
+  const workspace = readFileSync("src/app/workspace/page.tsx", "utf8");
   assert.match(route, /needsStoredDocument && access !== true/);
   assert.match(route, /if \(original && access !== true\)/);
   assert.match(route, /Enable AI Data Access in Settings before sharing this private file/);
   assert.match(route, /loadPersistentDocumentContext\(supabase, userId, exchange\.input\.conversationId/);
   assert.match(route, /documentFieldsMissing\(question, document\)/);
   assert.match(route, /spreadsheetIntent === "document" && original/);
+  assert.match(route, /classifySelectedDocumentSpreadsheetIntent\(question, Boolean\(original\)\)/);
   assert.match(route, /Select the invoice or receipt in Letters & Documents so AIASK can read its authorized original/);
   assert.match(route, /prepareDirectSpreadsheetSource\(supabase, userId, original, question/);
   assert.match(route, /selectedDocumentId: original/);
@@ -451,6 +528,13 @@ test("conversation route requires persistent AI consent and stores document expo
   assert.match(route, /buildConversationTableExport\(spreadsheetSourceContent/);
   assert.match(route, /spreadsheetSnapshot\.kind === "table"/);
   assert.match(route, /spreadsheetModel \?\? "aiask-structured-export"/);
+  assert.match(route, /loadPersistentSpreadsheetArtifact/);
+  assert.match(route, /referencesRecentDocument\(question\)/);
+  assert.match(route, /crossConversation: true/);
+  assert.match(retryRoute, /metadata\.spreadsheetExport = snapshot/);
+  assert.match(retryRoute, /accessPreference\(auth\.user\) !== true/);
+  assert.match(workspace, /conversationId: conversation\.id/);
+  assert.match(workspace, /isSpreadsheetExportSnapshot\(result\.spreadsheetExport\)/);
   assert.match(route, /spreadsheetIntent !== null\) \? undefined : await classifyOverview/);
   assert.match(route, /runRequest\.input\.context, \[\], false\)/);
   const resume = readFileSync("src/app/home/useConversation.ts", "utf8");

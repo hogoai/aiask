@@ -10,7 +10,7 @@ import { routeRoles } from "../../lib/ai/role-router";
 import { browserReminderPreferences, reminderIntent } from "../../lib/ai/capabilities";
 import { savePrivateCapture } from "../../lib/documents/capture";
 import type { DocumentRecord } from "../../lib/documents/types";
-import { isSpreadsheetPreview, type SpreadsheetPreview } from "../../lib/documents/spreadsheet-contracts";
+import { isSpreadsheetExportSnapshot, isSpreadsheetPreview, type SpreadsheetPreview } from "../../lib/documents/spreadsheet-contracts";
 import { classifySpreadsheetIntent, referencesPreviousDocument } from "../../lib/documents/conversation-context";
 
 export type Source = File | DocumentRecord;
@@ -146,7 +146,15 @@ export function useConversation(owner: string | null) {
         ...(sourceDocuments.length ? { sourceDocuments } : {}), requestMessageId: result.userMessageId,
         receipt: receiptText(payload.contextReceipt), detail: result.result && style !== "action" && style !== "introduction" ? additionalDetails(result.result) : undefined }]);
       if (result.saved === false) {
-        if (spreadsheetPreview) setFailure({ message: "The preview is ready, but its conversation record did not save.",
+        const spreadsheetExport = isSpreadsheetExportSnapshot(payload.spreadsheetExport) ? payload.spreadsheetExport : undefined;
+        if (spreadsheetPreview && spreadsheetExport) {
+          const sourceIds = [...new Set([...(spreadsheetExport.sourceDocumentIds ?? []), ...sourceDocuments.map(item => item.id)])];
+          const body = JSON.stringify({ action: "retry_save", userMessageId: result.userMessageId,
+            reply: { kind: "follow_up", answer: result.answer, model: result.model, usage: result.usage,
+              spreadsheetExport, spreadsheetPreview, sourceDocumentId: sourceIds.at(-1), sourceDocumentIds: sourceIds } });
+          setFailure({ message: "The preview is ready, but its conversation record did not save.",
+            retry: () => recover(id, body), saveOnly: true });
+        } else if (spreadsheetPreview) setFailure({ message: "The preview is ready, but its conversation record did not save.",
           retry: () => run({ ...turn, thread: turn.thread ?? { id, role: turn.role, original: "", perspective: "" }, retryId: result.userMessageId }) });
         else {
           const body = JSON.stringify({ action: "retry_save", userMessageId: result.userMessageId,

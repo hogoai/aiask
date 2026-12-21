@@ -4,6 +4,8 @@ import { isSupabaseConfigured } from "../../../../../lib/supabase/config";
 import { formatPartnerResponse, isPartnerResponse, type ConversationMessageKind } from "../../../../../lib/ai/conversations";
 import { partnerRoleFromStoredId, validatePlannerChange } from "../../../../../lib/ai/contracts";
 import { isProposal } from "../../../../../lib/ai/plan";
+import { accessPreference } from "../../../../../lib/ai/access";
+import { isSpreadsheetExportSnapshot, isSpreadsheetPreview } from "../../../../../lib/documents/spreadsheet-contracts";
 
 export const runtime = "nodejs";
 
@@ -27,7 +29,7 @@ async function getUserClient() {
     const supabase = await createClient();
     const { data, error } = await supabase.auth.getUser();
     if (error || !data.user) return { error: jsonError(401, "sign_in_required", "Sign in to view AI conversations.") };
-    return { supabase, userId: data.user.id };
+    return { supabase, userId: data.user.id, user: data.user };
   } catch {
     return { error: jsonError(503, "auth_unavailable", "Account sign-in could not be verified right now.") };
   }
@@ -135,6 +137,18 @@ export async function POST(request: NextRequest, context: RouteContext) {
   if (rawSourceIds.length > 4 || rawSourceIds.some(id => !documentIdPattern.test(id)))
     return jsonError(400, "invalid_reply", "The source document reference is invalid.");
   const sourceIds = [...new Set(rawSourceIds)];
+  if (reply.spreadsheetExport !== undefined) {
+    if (!isSpreadsheetExportSnapshot(reply.spreadsheetExport)) return jsonError(400, "invalid_reply", "The spreadsheet artifact is invalid.");
+    const snapshot = reply.spreadsheetExport;
+    if (snapshot.sourceDocumentIds.some(sourceId => !sourceIds.includes(sourceId)))
+      return jsonError(400, "invalid_reply", "The spreadsheet source reference is invalid.");
+    if (snapshot.sourceDocumentIds.length && accessPreference(auth.user) !== true)
+      return jsonError(403, "access_required", "Enable AI Data Access before saving a workbook made from a private document.");
+    if (reply.spreadsheetPreview !== undefined && (!isSpreadsheetPreview(reply.spreadsheetPreview) || reply.spreadsheetPreview.requestMessageId !== body.userMessageId))
+      return jsonError(400, "invalid_reply", "The spreadsheet preview is invalid.");
+    metadata.spreadsheetExport = snapshot;
+    if (isSpreadsheetPreview(reply.spreadsheetPreview)) metadata.spreadsheetPreview = reply.spreadsheetPreview;
+  }
   if (sourceIds.length) {
     const { data: sources, error: sourceError } = await auth.supabase.from("documents").select("id,user_id")
       .eq("user_id", auth.userId).in("id", sourceIds);

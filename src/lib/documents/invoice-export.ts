@@ -71,9 +71,9 @@ function normalizeDocumentDate(rawValue: string) {
 }
 
 const labels = {
-  en: { document: "Document", type: "Document type", issuer: "Issuer", number: "Invoice number", date: "Invoice date", description: "Description", quantity: "Quantity", unitPrice: "Unit price", net: "Net amount", vatRate: "VAT rate", vat: "VAT", gross: "Gross amount", currency: "Currency", payment: "Payment status", outstanding: "Outstanding amount", field: "Field", value: "Value", origin: "Origin", review: "Review", source: "Source reference", verified: "Verify against original.", absent: "Checked; not present in source.", unreadable: "Unreadable in source; check original.", uncertain: "Conflicting or uncertain; check original.", notExtracted: "Not extracted; check original.", accessDenied: "Source unavailable; check access.", amount: "Amount", lineItems: "Line items", arithmetic: "Arithmetic or coverage review" },
-  de: { document: "Dokument", type: "Dokumenttyp", issuer: "Aussteller", number: "Rechnungsnummer", date: "Rechnungsdatum", description: "Beschreibung", quantity: "Menge", unitPrice: "Stückpreis", net: "Nettobetrag", vatRate: "MwSt.-Satz", vat: "MwSt.", gross: "Bruttobetrag", currency: "Währung", payment: "Zahlungsstatus", outstanding: "Offener Betrag", field: "Feld", value: "Wert", origin: "Quelle", review: "Prüfung", source: "Quellenverweis", verified: "Mit dem Original prüfen.", absent: "Geprüft; in der Quelle nicht vorhanden.", unreadable: "In der Quelle unlesbar; Original prüfen.", uncertain: "Widersprüchlich oder unsicher; Original prüfen.", notExtracted: "Nicht extrahiert; Original prüfen.", accessDenied: "Quelle nicht verfügbar; Zugriff prüfen.", amount: "Betrag", lineItems: "Positionen", arithmetic: "Prüfung von Summen und Seiten" },
-  zh: { document: "文件", type: "文件类型", issuer: "开具方", number: "发票号码", date: "开票日期", description: "说明", quantity: "数量", unitPrice: "单价", net: "未税金额", vatRate: "增值税率", vat: "增值税", gross: "总金额", currency: "币种", payment: "付款状态", outstanding: "未付金额", field: "字段", value: "内容", origin: "来源", review: "核对", source: "来源位置", verified: "请对照原文件核验。", absent: "已检查，原文件中不存在。", unreadable: "原文件中无法辨认，请检查原件。", uncertain: "存在冲突或不确定，请检查原件。", notExtracted: "尚未提取，请检查原件。", accessDenied: "原文件不可用，请检查访问权限。", amount: "金额", lineItems: "明细", arithmetic: "金额或页数核对" },
+  en: { document: "Document", type: "Document type", issuer: "Issuer", number: "Invoice number", date: "Invoice date", description: "Description", quantity: "Quantity", unitPrice: "Unit price", net: "Net amount", vatRate: "VAT rate", vat: "VAT", gross: "Gross amount", currency: "Currency", paymentMethod: "Payment method", payment: "Payment status", outstanding: "Outstanding amount", field: "Field", value: "Value", origin: "Origin", review: "Review", source: "Source reference", verified: "Verify against original.", absent: "Checked; not present in source.", unreadable: "Unreadable in source; check original.", uncertain: "Conflicting or uncertain; check original.", notExtracted: "Not extracted; check original.", accessDenied: "Source unavailable; check access.", amount: "Amount", lineItems: "Line items", arithmetic: "Arithmetic or coverage review" },
+  de: { document: "Dokument", type: "Dokumenttyp", issuer: "Aussteller", number: "Rechnungsnummer", date: "Rechnungsdatum", description: "Beschreibung", quantity: "Menge", unitPrice: "Stückpreis", net: "Nettobetrag", vatRate: "MwSt.-Satz", vat: "MwSt.", gross: "Bruttobetrag", currency: "Währung", paymentMethod: "Zahlungsart", payment: "Zahlungsstatus", outstanding: "Offener Betrag", field: "Feld", value: "Wert", origin: "Quelle", review: "Prüfung", source: "Quellenverweis", verified: "Mit dem Original prüfen.", absent: "Geprüft; in der Quelle nicht vorhanden.", unreadable: "In der Quelle unlesbar; Original prüfen.", uncertain: "Widersprüchlich oder unsicher; Original prüfen.", notExtracted: "Nicht extrahiert; Original prüfen.", accessDenied: "Quelle nicht verfügbar; Zugriff prüfen.", amount: "Betrag", lineItems: "Positionen", arithmetic: "Prüfung von Summen und Seiten" },
+  zh: { document: "文件", type: "文件类型", issuer: "开具方", number: "发票号码", date: "开票日期", description: "说明", quantity: "数量", unitPrice: "单价", net: "未税金额", vatRate: "增值税率", vat: "增值税", gross: "总金额", currency: "币种", paymentMethod: "付款方式", payment: "付款状态", outstanding: "未付金额", field: "字段", value: "内容", origin: "来源", review: "核对", source: "来源位置", verified: "请对照原文件核验。", absent: "已检查，原文件中不存在。", unreadable: "原文件中无法辨认，请检查原件。", uncertain: "存在冲突或不确定，请检查原件。", notExtracted: "尚未提取，请检查原件。", accessDenied: "原文件不可用，请检查访问权限。", amount: "金额", lineItems: "明细", arithmetic: "金额或页数核对" },
 } as const;
 
 function evidenceReview(state: string | undefined, language: "en" | "zh" | "de") {
@@ -160,7 +160,8 @@ export function buildInvoiceExport(documents: readonly PersistedDocumentAnalysis
       vat: parseDocumentAmount(value(document.fields, "vat", "tax", "sales tax")),
       grossAmount: parseDocumentAmount(grossText),
       currency: value(document.fields, "currency"),
-      paymentStatus: value(document.fields, "payment status", "payment"),
+      paymentMethod: value(document.fields, "payment method", "method of payment", "payment type", "financing", "payment option", "zahlungsart", "zahlungsmethode", "付款方式", "支付方式"),
+      paymentStatus: value(document.fields, "payment status", "paid status", "settlement status", "payment state"),
       outstandingAmount: parseDocumentAmount(value(document.fields, "outstanding amount", "balance due")),
     };
     records.push(record);
@@ -200,10 +201,11 @@ export function previewInvoiceExport(snapshot: SpreadsheetExportSnapshot, reques
       columns: workbook.columns.map(column => column.header), rows, warnings: snapshot.warnings, sizeBytes };
   }
   const label = labels[snapshot.language];
-  const columns = [label.document, label.number, label.date, label.issuer, label.net, label.vatRate, label.vat, label.gross, label.currency];
+  const columns = [label.document, label.number, label.date, label.issuer, label.net, label.vatRate, label.vat, label.gross, label.currency, label.paymentMethod, label.payment];
   const rows = snapshot.records.map(record => [record.document, record.invoiceNumber, record.invoiceDate,
     record.issuer, record.netAmount === null ? "" : record.netAmount.toFixed(2), record.vatRate === null || record.vatRate === undefined ? "" : `${(record.vatRate * 100).toFixed(2)}%`,
-    record.vat === null ? "" : record.vat.toFixed(2), record.grossAmount === null ? "" : record.grossAmount.toFixed(2), record.currency]);
+    record.vat === null ? "" : record.vat.toFixed(2), record.grossAmount === null ? "" : record.grossAmount.toFixed(2), record.currency,
+    record.paymentMethod ?? "", record.paymentStatus]);
   return { kind: "invoice", totalRows: rows.length, fileName: snapshot.fileName, requestMessageId, columns, rows, warnings: snapshot.warnings, sizeBytes };
 }
 
@@ -282,18 +284,25 @@ function safeText(value: string) {
   return /^[\s]*[=+@\-]/u.test(text) ? `'${text}` : text;
 }
 
-function worksheet(rows: Array<Array<string | number | null>>, dateColumn?: number) {
+function worksheet(rows: Array<Array<string | number | null>>, dateColumn?: number,
+  options: { widths?: number[]; currencyColumns?: number[]; percentageColumns?: number[]; numericColumns?: number[] } = {}) {
   const sheet: XLSX.WorkSheet = {};
   let width = 0;
   rows.forEach((row, r) => {
     width = Math.max(width, row.length);
     row.forEach((value, c) => {
       const address = XLSX.utils.encode_cell({ r, c });
-      if (typeof value === "number" && Number.isFinite(value)) sheet[address] = { t: "n", v: value, ...(c === dateColumn ? { z: "yyyy-mm-dd" } : {}) };
+      if (typeof value === "number" && Number.isFinite(value)) {
+        const format = c === dateColumn ? "yyyy-mm-dd" : options.percentageColumns?.includes(c) ? "0.00%" :
+          options.currencyColumns?.includes(c) ? "#,##0.00;[Red]-#,##0.00" : options.numericColumns?.includes(c) ? "#,##0.##;[Red]-#,##0.##" : undefined;
+        sheet[address] = { t: "n", v: value, ...(format ? { z: format } : {}) };
+      }
       else if (typeof value === "string" && c === dateColumn && excelSerial(value) !== null) sheet[address] = { t: "n", v: excelSerial(value)!, z: "yyyy-mm-dd" };
       else sheet[address] = { t: "s", v: typeof value === "string" ? safeText(value) : "" };
     });
   });
+  if (options.widths) sheet["!cols"] = options.widths.map(width => ({ wch: width }));
+  if (rows.length) sheet["!rows"] = [{ hpt: 26 }];
   if (rows.length && width) sheet["!ref"] = XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: rows.length - 1, c: width - 1 } });
   return sheet;
 }
@@ -307,18 +316,19 @@ function generateInvoiceOrTableWorkbook(snapshot: SpreadsheetExportSnapshot) {
   }
   const label = labels[snapshot.language];
   const workbook = XLSX.utils.book_new();
-  const summaryRows: Array<Array<string | number | null>> = [[label.document, label.type, label.issuer, label.number, label.date, label.description, label.quantity, label.unitPrice, label.net, label.vatRate, label.vat, label.gross, label.currency, label.payment, label.outstanding]];
+  const summaryRows: Array<Array<string | number | null>> = [[label.document, label.type, label.issuer, label.number, label.date, label.description, label.quantity, label.unitPrice, label.net, label.vatRate, label.vat, label.gross, label.currency, label.paymentMethod, label.payment, label.outstanding]];
   for (const record of snapshot.records) summaryRows.push([record.document, record.documentType, record.issuer, record.invoiceNumber,
     record.invoiceDate, record.description, record.quantity, record.unitPrice, record.netAmount, record.vatRate, record.vat,
-    record.grossAmount, record.currency, record.paymentStatus, record.outstandingAmount]);
-  XLSX.utils.book_append_sheet(workbook, worksheet(summaryRows, 4), "Invoice summary");
+    record.grossAmount, record.currency, record.paymentMethod ?? "", record.paymentStatus, record.outstandingAmount]);
+  XLSX.utils.book_append_sheet(workbook, worksheet(summaryRows, 4, { widths: [25, 16, 24, 18, 15, 42, 12, 18, 18, 14, 18, 18, 12, 22, 20, 18],
+    currencyColumns: [7, 8, 10, 11, 15], numericColumns: [6], percentageColumns: [9] }), "Invoice summary");
   const itemRows: Array<Array<string | number | null>> = [[label.document, label.number, label.description, label.quantity, label.unitPrice, label.amount]];
   for (const item of snapshot.lineItems) itemRows.push([item.document, item.invoiceNumber, item.description, item.quantity, item.unitPrice, item.amount]);
-  XLSX.utils.book_append_sheet(workbook, worksheet(itemRows), "Line items");
+  XLSX.utils.book_append_sheet(workbook, worksheet(itemRows, undefined, { widths: [25, 18, 54, 12, 18, 18], currencyColumns: [4, 5], numericColumns: [3] }), "Line items");
   const reviewRows: Array<Array<string | number | null>> = [[label.document, label.field, label.value, label.origin, label.review, label.source]];
   for (const item of snapshot.fields) reviewRows.push([item.document, item.field, item.value, item.origin, item.review, item.sourceReference ?? ""]);
   for (const warning of snapshot.warnings) reviewRows.push(["", label.arithmetic, warning, "AIASK", "Review against the original before relying on values.", ""]);
-  XLSX.utils.book_append_sheet(workbook, worksheet(reviewRows), "Field review");
+  XLSX.utils.book_append_sheet(workbook, worksheet(reviewRows, undefined, { widths: [25, 24, 48, 25, 45, 38] }), "Field review");
   const buffer = XLSX.write(workbook, { bookType: "xlsx", type: "buffer", compression: true }) as Buffer;
   return buffer;
 }
@@ -458,9 +468,41 @@ async function applyCustomWorkbookStyles(bytes: Buffer, snapshot: SpreadsheetExp
   return zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE", compressionOptions: { level: 6 } });
 }
 
+async function applyInvoiceWorkbookStyles(bytes: Buffer) {
+  const zip = await JSZip.loadAsync(bytes);
+  zip.file("xl/styles.xml", customStyles);
+  const plans = [
+    { sheet: "xl/worksheets/sheet1.xml", currency: new Set([7, 8, 10, 11, 15]), percent: new Set([9]), date: new Set([4]), numeric: new Set([6]) },
+    { sheet: "xl/worksheets/sheet2.xml", currency: new Set([4, 5]), percent: new Set<number>(), date: new Set<number>(), numeric: new Set([3]) },
+    { sheet: "xl/worksheets/sheet3.xml", currency: new Set<number>(), percent: new Set<number>(), date: new Set<number>(), numeric: new Set<number>() },
+  ];
+  for (const plan of plans) {
+    const file = zip.file(plan.sheet);
+    if (!file) continue;
+    let xml = await file.async("string");
+    xml = xml.replace(/<c\b[^>]*>/g, tag => {
+      const reference = /\br="([A-Z]+)(\d+)"/.exec(tag);
+      if (!reference) return tag;
+      const row = Number(reference[2]);
+      const column = columnIndexFromLetters(reference[1]);
+      const style = row === 1 ? 5 : plan.currency.has(column) ? 3 : plan.percent.has(column) ? 4 :
+        plan.date.has(column) ? 2 : plan.numeric.has(column) ? 1 : 6;
+      return tag.replace(/\s+s="\d+"/g, "").replace(/^<c\b/, `<c s="${style}"`);
+    });
+    const frozenView = '<sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft" activeCell="A2" sqref="A2"/></sheetView>';
+    if (/<sheetView\b[^>]*\/>/.test(xml)) xml = xml.replace(/<sheetView\b[^>]*\/>/, frozenView);
+    else if (/<sheetViews>/.test(xml)) xml = xml.replace(/<sheetViews>[\s\S]*?<\/sheetViews>/, `<sheetViews>${frozenView}</sheetViews>`);
+    else xml = xml.replace(/<sheetFormatPr\b/, `<sheetViews>${frozenView}</sheetViews><sheetFormatPr`);
+    zip.file(plan.sheet, xml);
+  }
+  return zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE", compressionOptions: { level: 6 } });
+}
+
 export async function generateSpreadsheetFile(snapshot: SpreadsheetExportSnapshot) {
   const base = generateSpreadsheetWorkbook(snapshot);
-  return snapshot.kind === "custom" || snapshot.kind === "template" ? applyCustomWorkbookStyles(base, snapshot) : base;
+  if (snapshot.kind === "custom" || snapshot.kind === "template") return applyCustomWorkbookStyles(base, snapshot);
+  if (snapshot.kind === "invoice" || snapshot.kind === undefined) return applyInvoiceWorkbookStyles(base);
+  return base;
 }
 
 export function validateSpreadsheetBytes(snapshot: SpreadsheetExportSnapshot, bytes: Buffer) {
@@ -473,6 +515,12 @@ export function validateSpreadsheetBytes(snapshot: SpreadsheetExportSnapshot, by
   if (!expected || !parsed.Sheets[expected]?.["!ref"]) throw new Error("The generated XLSX file could not be read back.");
   if ((snapshot.kind === "custom" || snapshot.kind === "template") && !/^(?:FF)?6D5CE8$/i.test(parsed.Sheets[expected].A1?.s?.fgColor?.rgb ?? ""))
     throw new Error("The generated XLSX header style could not be verified.");
+  if ((snapshot.kind === "invoice" || snapshot.kind === undefined) &&
+      (!/^(?:FF)?6D5CE8$/i.test(parsed.Sheets["Invoice summary"]?.A1?.s?.fgColor?.rgb ?? "") ||
+       parsed.Sheets["Invoice summary"]?.J2?.z !== "0.00%" ||
+       parsed.Sheets["Invoice summary"]?.I2?.z !== "#,##0.00;[Red]-#,##0.00" ||
+       Number(parsed.Sheets["Invoice summary"]?.["!cols"]?.[0]?.wch ?? 0) < 20))
+    throw new Error("The generated invoice workbook formatting could not be verified.");
   return { bytes: bytes.length, sheets: parsed.SheetNames.length };
 }
 

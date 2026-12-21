@@ -7,8 +7,8 @@ import { discussNotePhoto } from "../../../../lib/workspace/note-vision";
 import { analyzeDocument } from "../../../../lib/documents/vision";
 import { prepareDirectSpreadsheetSource } from "../../../../lib/documents/direct-spreadsheet-source";
 import { DocumentError } from "../../../../lib/documents/visual-source";
-import { loadPersistentDocumentContext, PersistentDocumentContextError, trustedDocumentContextText } from "../../../../lib/documents/persistent-context";
-import { classifySpreadsheetIntent, documentFieldsMissing, mergeDocumentEvidence, referencesPreviousDocument, spreadsheetLanguage, type PersistedDocumentAnalysis } from "../../../../lib/documents/conversation-context";
+import { answerFromSpreadsheetArtifact, loadPersistentDocumentContext, loadPersistentSpreadsheetArtifact, PersistentDocumentContextError, trustedDocumentContextText, trustedSpreadsheetArtifactText } from "../../../../lib/documents/persistent-context";
+import { classifySelectedDocumentSpreadsheetIntent, documentFieldsMissing, mergeDocumentEvidence, referencesPreviousDocument, referencesPreviousSpreadsheetArtifact, referencesRecentDocument, requestedDocumentFields, spreadsheetLanguage, type PersistedDocumentAnalysis } from "../../../../lib/documents/conversation-context";
 import { buildConversationTableExport, buildInvoiceExport, generateSpreadsheetFile, previewInvoiceExport, validateSpreadsheetBytes } from "../../../../lib/documents/invoice-export";
 import { createWorkbookFromRequest, spreadsheetCapabilityText, validateExistingWorkbook } from "../../../../lib/documents/spreadsheet-generation";
 import type { SpreadsheetExportSnapshot, SpreadsheetPreview } from "../../../../lib/documents/spreadsheet-contracts";
@@ -269,17 +269,17 @@ export async function POST(request: NextRequest) {
   const livePartnerId: PartnerRole | null = runRequest.kind === "structured" ? runRequest.input.partnerRole : null;
   // Legacy client flags cannot grant consent or override server routing.
   const question = runRequest.input.userMessage;
-  const spreadsheetIntent = classifySpreadsheetIntent(question);
+  const selectedDocumentId = runRequest.input.context?.selectedDocumentId;
+  const original = runRequest.input.context?.readOriginal && selectedDocumentId;
+  const spreadsheetIntent = classifySelectedDocumentSpreadsheetIntent(question, Boolean(original));
   const spreadsheetRequest = spreadsheetIntent !== null && spreadsheetIntent !== "capability";
   const documentReferenceRequest = spreadsheetIntent !== "create" && spreadsheetIntent !== "capability" && referencesPreviousDocument(question);
   const selectedIdeaId = runRequest.input.context?.ideaId && UUID_PATTERN.test(runRequest.input.context.ideaId)
     ? runRequest.input.context.ideaId
     : undefined;
-  const selectedDocumentId = runRequest.input.context?.selectedDocumentId;
   const photoNote = runRequest.input.context?.includeNotePhoto && selectedIdeaId;
   if (photoNote && (!isObject(body) || body.expectedUserId !== userId))
     return jsonError(409, "account_changed", "Select the note again.");
-  const original = runRequest.input.context?.readOriginal && selectedDocumentId;
   if (original && (!isObject(body) || body.expectedUserId !== userId || followUp?.notesChat || followUp?.plannerChat || followUp?.workspaceNotesScope)) {
     return jsonError(400, "invalid_document_context", "Select the file in Letters & Documents.");
   }
@@ -615,7 +615,32 @@ export async function POST(request: NextRequest) {
       if (historyError) throw historyError;
       const spreadsheetMessages = spreadsheetRequest ? (storedMessages ?? []).filter(message => message.role === "assistant" &&
         message.status === "completed" && typeof message.content === "string" && message.content.trim() && !message.metadata?.workspaceContextReceipt) : [];
+      const artifactReference = referencesPreviousSpreadsheetArtifact(question);
+      const artifactFactQuestion = Boolean(access === true && exchange.input.conversationId && requestedDocumentFields(question).length > 0);
+      if ((artifactReference || artifactFactQuestion) && access !== true) {
+        await setUserMessageStatus(supabase, userId, userMessageId, "failed");
+        return jsonError(403, "access_required", "Enable AI Data Access in Settings to use a private workbook from a previous conversation.", undefined,
+          { conversationId, userMessageId, historySaved: true });
+      }
+      let persistentArtifact: Awaited<ReturnType<typeof loadPersistentSpreadsheetArtifact>> = null;
+      if (artifactReference || artifactFactQuestion) {
+        try {
+          persistentArtifact = await loadPersistentSpreadsheetArtifact(supabase, userId, exchange.input.conversationId ?? null,
+            question, { crossConversation: artifactReference });
+        } catch (error) {
+          await setUserMessageStatus(supabase, userId, userMessageId, "failed");
+          if (error instanceof PersistentDocumentContextError)
+            return jsonError(error.status, error.code, error.message, undefined, { conversationId, userMessageId, historySaved: true });
+          throw error;
+        }
+      }
       const savedSpreadsheetMessage = spreadsheetMessages.find(message => validateExistingWorkbook(message.metadata?.spreadsheetExport));
+      const savedSpreadsheetSnapshot = validateExistingWorkbook(savedSpreadsheetMessage?.metadata?.spreadsheetExport)
+        ? savedSpreadsheetMessage.metadata.spreadsheetExport : persistentArtifact?.snapshot;
+      if (persistentArtifact && !spreadsheetRequest) {
+        exchange.perspectiveContext = [exchange.perspectiveContext, trustedSpreadsheetArtifactText(persistentArtifact.snapshot)]
+          .filter(Boolean).join("\n").slice(0, 10_000);
+      }
       const tableSourceMessage = spreadsheetIntent === "export" || spreadsheetIntent === "modify"
         ? spreadsheetMessages.find(message => buildConversationTableExport(
           typeof message.metadata?.structuredResponse?.perspective === "string" ? message.metadata.structuredResponse.perspective : message.content,
@@ -625,8 +650,9 @@ export async function POST(request: NextRequest) {
         ? spreadsheetMessages.find(message => typeof message.metadata?.sourceDocumentId === "string") : undefined);
       const spreadsheetSourceId = typeof spreadsheetSourceMessage?.metadata?.sourceDocumentId === "string"
         ? spreadsheetSourceMessage.metadata.sourceDocumentId : null;
-      const needsStoredDocument = Boolean(exchange.input.conversationId && ordinary && !selectedIdeaId && !original &&
-        (documentReferenceRequest || spreadsheetIntent === "document" || (spreadsheetIntent === "modify" && spreadsheetSourceId)));
+      const needsStoredDocument = Boolean(ordinary && !selectedIdeaId && !original &&
+        (documentReferenceRequest || spreadsheetIntent === "document" || (spreadsheetIntent === "modify" && spreadsheetSourceId) ||
+          (access === true && exchange.input.conversationId && requestedDocumentFields(question).length > 0)));
       const needsRelatedDocumentEvidence = Boolean(exchange.input.conversationId && ordinary && !selectedIdeaId && original && access === true);
       if (needsStoredDocument && access !== true) {
         await setUserMessageStatus(supabase, userId, userMessageId, "failed");
@@ -635,8 +661,13 @@ export async function POST(request: NextRequest) {
       }
       if (needsStoredDocument || needsRelatedDocumentEvidence) {
         try {
-          const restored = await loadPersistentDocumentContext(supabase, userId, exchange.input.conversationId!, question,
-            { includeRecent: needsRelatedDocumentEvidence && !original, ...(original ? { selectedDocumentId: original } : {}) });
+          let restored = exchange.input.conversationId
+            ? await loadPersistentDocumentContext(supabase, userId, exchange.input.conversationId, question,
+              { includeRecent: !original && (needsRelatedDocumentEvidence || requestedDocumentFields(question).length > 0), ...(original ? { selectedDocumentId: original } : {}) })
+            : { referenced: false, documents: [] as PersistedDocumentAnalysis[] };
+          if (!restored.referenced && !original && referencesRecentDocument(question)) {
+            restored = await loadPersistentDocumentContext(supabase, userId, null, question, { crossConversation: true });
+          }
           persistentDocuments = restored.documents;
           if (spreadsheetIntent === "document" && !restored.referenced && !original) {
             await setUserMessageStatus(supabase, userId, userMessageId, "failed");
@@ -655,7 +686,7 @@ export async function POST(request: NextRequest) {
                 const result = await analyzeDocument(supabase, userId, document.id,
                   "Re-read the original and extract only the visible invoice or receipt type, issuer, dates, purchase or line items, net, VAT, total and payment status requested by the user. Mark unreadable or absent fields as unknown. Do not provide tax advice or infer missing values.",
                   exchange.input.context, [], false, true);
-                if (!result.result) continue;
+                if (!result.result) throw new Error("Document reanalysis did not return verified evidence.");
                 const updated = mergeDocumentEvidence(document, { summary: result.result.perspective.slice(0, 1600),
                   fields: result.result.fields,
                   lineItems: "lineItems" in result.result && result.result.lineItems?.length ? result.result.lineItems : [],
@@ -734,13 +765,13 @@ export async function POST(request: NextRequest) {
       } else if (spreadsheetIntent === "document") {
         spreadsheetSnapshot = buildInvoiceExport(persistentDocuments, now, spreadsheetLanguage(question));
       } else if (spreadsheetIntent === "export") {
-        spreadsheetSnapshot = savedSpreadsheetMessage && validateExistingWorkbook(savedSpreadsheetMessage.metadata?.spreadsheetExport)
-          ? savedSpreadsheetMessage.metadata.spreadsheetExport
+        spreadsheetSnapshot = savedSpreadsheetSnapshot
+          ? savedSpreadsheetSnapshot
           : buildInvoiceExport(persistentDocuments, now, spreadsheetLanguage(question)) ??
             (spreadsheetSourceContent ? buildConversationTableExport(spreadsheetSourceContent, now, spreadsheetLanguage(question), persistentDocuments.map(document => document.id)) : null);
       } else if (spreadsheetIntent === "modify") {
-        const previous = savedSpreadsheetMessage && validateExistingWorkbook(savedSpreadsheetMessage.metadata?.spreadsheetExport)
-          ? savedSpreadsheetMessage.metadata.spreadsheetExport
+        const previous = savedSpreadsheetSnapshot
+          ? savedSpreadsheetSnapshot
           : buildInvoiceExport(persistentDocuments, now, spreadsheetLanguage(question)) ??
             (spreadsheetSourceContent ? buildConversationTableExport(spreadsheetSourceContent, now, spreadsheetLanguage(question), persistentDocuments.map(document => document.id)) : null);
         if (previous) {
@@ -789,6 +820,8 @@ export async function POST(request: NextRequest) {
       }
       const spreadsheetPreview: SpreadsheetPreview | undefined = spreadsheetSnapshot
         ? previewInvoiceExport(spreadsheetSnapshot, userMessageId, spreadsheetBytes) : undefined;
+      const artifactAnswer = persistentArtifact && !spreadsheetRequest && !persistentDocuments.length
+        ? answerFromSpreadsheetArtifact(persistentArtifact.snapshot, question) : null;
       const referencedDocumentIds = new Set([...persistentDocuments.map(document => document.id), ...(original ? [original] : [])]);
       const storedHistory: PartnerFollowUpMessage[] = (storedMessages ?? [])
         .filter(message => {
@@ -827,7 +860,10 @@ export async function POST(request: NextRequest) {
         }
       }
       exchange.input.context = { ...exchange.input.context, currentDate: clock.date, serverZone: clock.timeZone, homePreview: actionSuggestions };
-      const completion = localReply ?? (spreadsheetSnapshot ? {
+      const completion = (artifactAnswer ? {
+        answer: artifactAnswer, model: "aiask-validated-workbook", plannerChange: undefined, notesActions: undefined,
+        usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+      } : persistentDocuments.length ? null : localReply) ?? (spreadsheetSnapshot ? {
         answer: spreadsheetSnapshot.kind === "table"
           ? /^[\s]*[\p{Script=Han}]/u.test(question)
             ? "我已将上一条回复整理为 Excel 表格预览。下载 .xlsx 文件前，请先检查内容。"
@@ -935,8 +971,10 @@ export async function POST(request: NextRequest) {
         ...completion.usage,
         durationMs: Date.now() - startedAt,
       })}`);
+      const sourceReferences = [...persistentDocuments.map(document => ({ id: document.id, title: document.title })), ...(persistentArtifact?.sourceDocuments ?? [])];
       return NextResponse.json({ ...outputCandidate, saved, proposal: parsed?.proposal,
-        ...(persistentDocuments.length ? { documentContext: { documents: persistentDocuments.map(document => ({ id: document.id, title: document.title })) } } : {}),
+        ...(spreadsheetSnapshot ? { spreadsheetExport: spreadsheetSnapshot } : {}),
+        ...(sourceReferences.length ? { documentContext: { documents: [...new Map(sourceReferences.map(document => [document.id, document])).values()] } } : {}),
         ...(refreshedDocumentEvidence.length ? { documentEvidence: refreshedDocumentEvidence } : {}),
         ...(contextReceipt ? { contextReceipt } : {}) }, { headers: { "Cache-Control": "no-store" } });
     }
