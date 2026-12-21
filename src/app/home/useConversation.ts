@@ -9,13 +9,12 @@ import { readAIContextReceipt, describeAIContextReceipt } from "../../lib/ai/con
 import { routeRoles } from "../../lib/ai/role-router";
 import { browserReminderPreferences, reminderIntent } from "../../lib/ai/capabilities";
 import { savePrivateCapture } from "../../lib/documents/capture";
-import { selectedOfficeText } from "../../lib/documents/client";
-import { isOfficeDocumentMimeType, type DocumentRecord } from "../../lib/documents/types";
+import type { DocumentRecord } from "../../lib/documents/types";
 import { isSpreadsheetPreview, type SpreadsheetPreview } from "../../lib/documents/spreadsheet-contracts";
 import { referencesPreviousDocument } from "../../lib/documents/conversation-context";
 
 export type Source = File | DocumentRecord;
-type Message = { role: "user" | "assistant"; content: string; detail?: string; receipt?: string; plan?: DraftPlan; spreadsheetPreview?: SpreadsheetPreview; spreadsheetConversationId?: string };
+type Message = { role: "user" | "assistant"; content: string; detail?: string; receipt?: string; sourceDocuments?: Array<{ id: string; title: string }>; plan?: DraftPlan; spreadsheetPreview?: SpreadsheetPreview; spreadsheetConversationId?: string };
 type Thread = { lastFile?: { id: string; title: string }; id: string; role: PartnerRole; original: string; perspective: string };
 type Turn = {
   text: string; requestId: string;
@@ -75,7 +74,6 @@ export function useConversation(owner: string | null) {
         }
       }
       const doc = turn.source;
-      const officeText = doc && isOfficeDocumentMimeType(doc.mime_type) ? await selectedOfficeText(owner, doc.id) : undefined;
       if (signal.aborted) return;
       const response = await fetch("/api/ai/run", {
         method: "POST", signal, headers: { "X-AIASK-Zone": Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", "X-AIASK-Home": "1", "Content-Type": "application/json" },
@@ -83,7 +81,7 @@ export function useConversation(owner: string | null) {
           expectedUserId: owner, partnerRole: turn.role, userMessage: turn.text,
           requestId: turn.retryId ?? turn.requestId, retryMessageId: turn.retryId,
           context: {
-            ...(doc ? { selectedDocumentId: doc.id, readOriginal: true, officeText } : {}),
+            ...(doc ? { selectedDocumentId: doc.id, readOriginal: true } : {}),
             ...(reminderIntent.test(turn.text) ? { userPreferences: browserReminderPreferences(turn.text) } : {}),
           },
           conversationId: turn.thread?.id,
@@ -102,7 +100,7 @@ export function useConversation(owner: string | null) {
           turn.retryId = payload.userMessageId;
           turn.thread ??= { id: payload.conversationId, role: turn.role, original: "", perspective: "" };
         }
-        throw new Error(response.status === 401 ? "Sign in again to continue." : ["records_unavailable", "unsupported_range", "access_required", "account_changed", "document_context_required", "document_data_incomplete", "spreadsheet_table_unavailable", "missing_reference", "context_unavailable"].includes(payload.error?.code) ? payload.error.message : "Could not get a reply. Please retry.");
+        throw new Error(response.status === 401 ? "Sign in again to continue." : ["records_unavailable", "unsupported_range", "access_required", "account_changed", "document_context_required", "document_data_incomplete", "document_access_denied", "document_context_unavailable", "spreadsheet_table_unavailable", "missing_reference", "context_unavailable"].includes(payload.error?.code) ? payload.error.message : "Could not get a reply. Please retry.");
       }
       const result = validateAIASKOutput(payload);
       if (!result?.conversationId || result.partnerRole !== turn.role || !(result.result || result.answer)) {
@@ -123,9 +121,16 @@ export function useConversation(owner: string | null) {
       const plan = draftPlanFromProposal(proposal, turn.requestId, id, linked);
       const style = presentationFor(turn.text, { introduction: result.model === "aiask-registry", action: !!plan, document: !!doc });
       const spreadsheetPreview = isSpreadsheetPreview(payload.spreadsheetPreview) ? payload.spreadsheetPreview : undefined;
+      const sourceRecords = [
+        ...(doc ? [{ id: doc.id, title: doc.title }] : []),
+        ...(Array.isArray(payload.documentContext?.documents) ? payload.documentContext.documents.flatMap((item: unknown) => item && typeof item === "object" &&
+          typeof (item as Record<string, unknown>).id === "string" ? [{ id: (item as Record<string, string>).id,
+            title: typeof (item as Record<string, unknown>).title === "string" ? (item as Record<string, string>).title : "Saved document" }] : []) : []),
+      ];
+      const sourceDocuments = [...new Map(sourceRecords.map(item => [item.id, item])).values()];
       setMessages(previous => [...previous, { role: "assistant", plan, content: result.answer || result.result!.perspective,
         ...(spreadsheetPreview ? { spreadsheetPreview, spreadsheetConversationId: id } : {}),
-        receipt: receiptText(payload.contextReceipt), detail: result.result && style !== "action" && style !== "introduction" ? additionalDetails(result.result) : undefined }]);
+        ...(sourceDocuments.length ? { sourceDocuments } : {}), receipt: receiptText(payload.contextReceipt), detail: result.result && style !== "action" && style !== "introduction" ? additionalDetails(result.result) : undefined }]);
       if (result.saved === false) {
         if (spreadsheetPreview) setFailure({ message: "The preview is ready, but its conversation record did not save.",
           retry: () => run({ ...turn, thread: turn.thread ?? { id, role: turn.role, original: "", perspective: "" }, retryId: result.userMessageId }) });
@@ -133,7 +138,13 @@ export function useConversation(owner: string | null) {
           const body = JSON.stringify({ action: "retry_save", userMessageId: result.userMessageId,
             reply: { kind: result.result ? "structured_response" : "follow_up", result: result.result,
               answer: result.answer, model: result.model, usage: result.usage, proposal,
-              sourceDocumentId: plan?.documentId } });
+              sourceDocumentId: doc?.id ?? linked?.id ?? plan?.documentId,
+              sourceDocumentTitle: doc?.title ?? linked?.title,
+              sourceDocumentIds: Array.isArray(payload.documentContext?.documents)
+                ? payload.documentContext.documents.flatMap((item: unknown) => item && typeof item === "object" &&
+                  typeof (item as Record<string, unknown>).id === "string" ? [(item as Record<string, string>).id] : [])
+                : doc ? [doc.id] : undefined,
+              documentEvidence: Array.isArray(payload.documentEvidence) ? payload.documentEvidence : undefined } });
           setFailure({ message: "Reply received but not saved.", retry: () => recover(id, body), saveOnly: true });
         }
       }
@@ -162,7 +173,7 @@ export function useConversation(owner: string | null) {
       const original = history.find(m => m.kind === "idea")?.content || history[0]?.content;
       if (!original) throw new Error();
       const role = conversation.partnerRole;
-      const structured = history.find(m => m.kind === "structured_response")?.metadata?.structuredResponse;
+      const structured = [...history].reverse().find(m => isPartnerResponse(m.metadata?.structuredResponse))?.metadata?.structuredResponse;
       const previousDocumentMessage = [...history].reverse().find(m => m.role === "assistant" && typeof m.metadata?.sourceDocumentId === "string");
       const lastFile = previousDocumentMessage && typeof previousDocumentMessage.metadata?.sourceDocumentId === "string"
         ? { id: previousDocumentMessage.metadata.sourceDocumentId,
@@ -179,8 +190,13 @@ export function useConversation(owner: string | null) {
           sourceDocumentId ? { id: sourceDocumentId, title: "Original document" } : undefined);
         const spreadsheetPreview = isSpreadsheetPreview(m.metadata?.spreadsheetPreview) ? m.metadata.spreadsheetPreview : undefined;
         const spreadsheet = spreadsheetPreview ? { spreadsheetPreview, spreadsheetConversationId: id } : {};
-        return isPartnerResponse(result) ? { role: m.role, content: result.perspective, detail: additionalDetails(result), receipt, plan, ...spreadsheet }
-          : { role: m.role, content: m.content, receipt, plan, ...spreadsheet };
+        const ids = [...new Set([m.metadata?.sourceDocumentId,
+          ...(Array.isArray(m.metadata?.sourceDocumentIds) ? m.metadata.sourceDocumentIds : [])].filter((value): value is string => typeof value === "string"))];
+        const sourceDocuments = ids.map(sourceId => ({ id: sourceId,
+          title: sourceId === m.metadata?.sourceDocumentId && typeof m.metadata?.sourceDocumentTitle === "string" ? m.metadata.sourceDocumentTitle : "Saved document" }));
+        return isPartnerResponse(result) ? { role: m.role, content: result.perspective, detail: additionalDetails(result), receipt, plan,
+          ...(sourceDocuments.length ? { sourceDocuments } : {}), ...spreadsheet }
+          : { role: m.role, content: m.content, receipt, plan, ...(sourceDocuments.length ? { sourceDocuments } : {}), ...spreadsheet };
       }));
       const last = history.at(-1);
       if (last?.role === "user" && (last.status === "failed" || last.status === "save_failed")) {

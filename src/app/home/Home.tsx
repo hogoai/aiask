@@ -153,6 +153,9 @@ export default function Home() {
       </div> : <div className="ch-feed" role="log" ref={feed}>
         {chat.messages.map((m, i) => m.role === "user" ? <article key={i} className="ch-user">{m.detail && <small>{m.detail}</small>}{m.content}</article>
           : <article key={i} className="ch-answer"><Sparkles size={19}/><div><MarkdownContent content={m.content}/>
+            {m.sourceDocuments && <small className="ch-source">Sources: {m.sourceDocuments.map((source, index) => <span key={source.id}>
+              {index > 0 ? " · " : ""}<Link href={`/?view=documents&documentId=${encodeURIComponent(source.id)}`}>{source.title}</Link>
+            </span>)}</small>}
             {m.plan && <PlanCard plan={m.plan} update={plan => chat.updatePlan(m.plan!.id, plan)}
               save={() => void chat.savePlan(m.plan!, tasks)}/>}
             {m.spreadsheetPreview && m.spreadsheetConversationId && <SpreadsheetExportCard preview={m.spreadsheetPreview} conversationId={m.spreadsheetConversationId}/>}

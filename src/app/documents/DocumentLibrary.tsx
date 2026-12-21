@@ -388,11 +388,10 @@ export default function DocumentLibrary({
     setError("");
     setExplainBusyId(document.id);
     try {
-      const officeText = isOfficeDocumentMimeType(document.mime_type) ? (await getExtractedText(document)).text : undefined;
       const response = await fetch("/api/documents/explain", {
         method: "POST",
         headers: { "X-AIASK-Zone": Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", "Content-Type": "application/json" },
-        body: JSON.stringify({ documentId: document.id, expectedUserId: userId, readOriginal: true, officeText }),
+        body: JSON.stringify({ documentId: document.id, expectedUserId: userId, readOriginal: true }),
       });
       const payload: unknown = await response.json();
       if (!response.ok) throw new Error(parseApiError(payload));

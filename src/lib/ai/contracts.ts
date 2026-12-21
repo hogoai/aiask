@@ -47,6 +47,8 @@ export type AIASKContext = {
   userPreferences?: Record<string, unknown>;
   /** Server-created only. Client payloads containing this field are rejected. */
   workspaceSnapshot?: AIWorkspaceContextSnapshot;
+  /** Server-created, owner-verified saved document evidence; never accepted from clients. */
+  priorDocumentEvidence?: string;
   verifiedProactiveEnabled?: boolean;
   verifiedPlannerSources?: ("calendar" | "tasks")[];
 };
@@ -306,7 +308,7 @@ function validateStringList(value: unknown, field: string, maximumItems = 50): V
 function validateContext(value: unknown): ValidationResult<AIASKContext | undefined> {
   if (value === undefined) return { success: true, data: undefined };
   if (!isRecord(value)) return { success: false, error: "context must be an object when provided." };
-  if (value.workspaceSnapshot !== undefined || value.verifiedProactiveEnabled !== undefined || value.verifiedPlannerSources !== undefined) {
+  if (value.workspaceSnapshot !== undefined || value.priorDocumentEvidence !== undefined || value.verifiedProactiveEnabled !== undefined || value.verifiedPlannerSources !== undefined) {
     return { success: false, error: "Workspace snapshots are created by the server and cannot be supplied by the client." };
   }
 

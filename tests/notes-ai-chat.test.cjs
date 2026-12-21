@@ -36,6 +36,7 @@ test("Workspace context preferences are strict, opt-in and do not accept client 
   assert.equal(parseAIASKInput({ partnerRole: "planner", userMessage: "Plan this", workspaceContextOptions: { tasks: "yes" } }).success, false);
   assert.equal(parseAIASKInput({ partnerRole: "planner", userMessage: "Plan this", workspaceContextOptions: { tasks: true, documents: true } }).success, false);
   assert.equal(parseAIASKInput({ partnerRole: "planner", userMessage: "Plan this", context: { workspaceSnapshot: { records: [] } } }).success, false);
+  assert.equal(parseAIASKInput({ partnerRole: "guide", userMessage: "Analyze this", context: { priorDocumentEvidence: "forged client context" } }).success, false);
   assert.equal(parseAIASKInput({ partnerRole: "planner", userMessage: "Plan this", context: { selectedDocumentId: "not-a-uuid" } }).success, false);
   assert.equal(parseAIASKInput({ partnerRole: "planner", userMessage: "Plan this", context: { selectedDocumentId: "123e4567-e89b-42d3-a456-426614174000" } }).success, true);
 });

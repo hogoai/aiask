@@ -126,10 +126,46 @@ export async function POST(request: NextRequest, context: RouteContext) {
     metadata.proposal = reply.proposal;
     metadata.actionRequestId = body.userMessageId;
   }
-  if (typeof reply.sourceDocumentId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(reply.sourceDocumentId)) {
-    const { data: source } = await auth.supabase.from("documents").select("id")
-      .eq("id", reply.sourceDocumentId).eq("user_id", auth.userId).maybeSingle();
-    if (source?.id === reply.sourceDocumentId) metadata.sourceDocumentId = source.id;
+  const documentIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  if ((reply.sourceDocumentId !== undefined && typeof reply.sourceDocumentId !== "string") ||
+      (reply.sourceDocumentIds !== undefined && (!Array.isArray(reply.sourceDocumentIds) || reply.sourceDocumentIds.some((id: unknown) => typeof id !== "string"))))
+    return jsonError(400, "invalid_reply", "The source document reference is invalid.");
+  const rawSourceIds = [reply.sourceDocumentId, ...(Array.isArray(reply.sourceDocumentIds) ? reply.sourceDocumentIds : [])]
+    .filter((id): id is string => typeof id === "string");
+  if (rawSourceIds.length > 4 || rawSourceIds.some(id => !documentIdPattern.test(id)))
+    return jsonError(400, "invalid_reply", "The source document reference is invalid.");
+  const sourceIds = [...new Set(rawSourceIds)];
+  if (sourceIds.length) {
+    const { data: sources, error: sourceError } = await auth.supabase.from("documents").select("id,user_id")
+      .eq("user_id", auth.userId).in("id", sourceIds);
+    if (sourceError) return jsonError(503, "document_context_unavailable", "The source document ownership could not be verified.");
+    if (!sources || sources.length !== sourceIds.length || sources.some(source => source.user_id !== auth.userId || !sourceIds.includes(source.id)))
+      return jsonError(403, "document_access_denied", "A source document is unavailable to this account.");
+    metadata.sourceDocumentId = (reply.sourceDocumentId as string | undefined) ?? sourceIds.at(-1);
+    metadata.sourceDocumentIds = sourceIds;
+    if (typeof reply.sourceDocumentTitle === "string") metadata.sourceDocumentTitle = reply.sourceDocumentTitle.trim().slice(0, 180);
+  }
+  if (reply.documentEvidence !== undefined) {
+    if (!Array.isArray(reply.documentEvidence) || reply.documentEvidence.length > 4)
+      return jsonError(400, "invalid_reply", "The saved document evidence is invalid.");
+    const evidence = reply.documentEvidence.flatMap((item: unknown) => {
+      if (!isRecord(item) || typeof item.id !== "string" || !sourceIds.includes(item.id)) return [];
+      const fields = isRecord(item.fields) ? Object.fromEntries(Object.entries(item.fields)
+        .filter((entry): entry is [string, string] => typeof entry[1] === "string")
+        .slice(0, 40).map(([key, value]) => [key.slice(0, 100), value.trim().slice(0, 500)])) : {};
+      const lineItems = Array.isArray(item.lineItems) ? item.lineItems.slice(0, 30).flatMap((line: unknown) => {
+        if (!isRecord(line) || typeof line.description !== "string") return [];
+        return [{ description: line.description.slice(0, 240),
+          ...(typeof line.quantity === "string" ? { quantity: line.quantity.slice(0, 80) } : {}),
+          ...(typeof line.unitPrice === "string" ? { unitPrice: line.unitPrice.slice(0, 80) } : {}),
+          ...(typeof line.amount === "string" ? { amount: line.amount.slice(0, 80) } : {}) }];
+      }) : [];
+      return [{ id: item.id, perspective: typeof item.perspective === "string" ? item.perspective.slice(0, 1600) : "",
+        fields, lineItems, risks: Array.isArray(item.risks) ? item.risks.filter((risk): risk is string => typeof risk === "string").slice(0, 4) : [],
+        source: "authorized-original", method: "Vision-First source re-read", coverage: typeof item.coverage === "string" ? item.coverage.slice(0, 500) : "" }];
+    });
+    if (evidence.length !== reply.documentEvidence.length) return jsonError(400, "invalid_reply", "The saved document evidence could not be verified.");
+    if (evidence.length) metadata.documentEvidence = evidence;
   }
   const model = typeof reply.model === "string" ? reply.model.trim().slice(0, 120) : "AI model";
   metadata.model = model || "AI model";

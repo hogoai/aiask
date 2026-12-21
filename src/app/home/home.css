@@ -66,6 +66,7 @@
 .ch-answer { display: flex; gap: 12px; line-height: 1.65; }
 .ch-answer > svg { color: var(--brand); margin-top: 4px; }
 .ch-answer > div { min-width: 0; }
+.ch-source { display: block; margin-top: 8px; color: var(--muted); font-size: 12px; }
 .ch-answer :is(pre,.markdown-table-wrap) { overflow-x: auto; }
 .ch-answer p + p { margin-top: 12px; }
 .ch summary { cursor: pointer; font-size: 13px; margin-top: 12px; }

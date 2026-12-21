@@ -104,14 +104,15 @@ test("mock RLS, storage and DeepSeek: original re-read, field validation, no pri
   let reject = false;
   const mock = t.mock.method(global, "fetch", async () => reject ? new Response("", { status: 400 }) :
     Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify({
-      kind: "document", summary: "A receipt", fields: { amount: 12, payment: "card" }, uncertain: ["Unreadable amount"],
+      kind: "document", summary: "A receipt", fields: { amount: 12, paymentMethod: "card", payment: "unsupported" }, uncertain: ["Unreadable amount"],
     }) } }] }));
   await assert.rejects(analyzeDocument(client, "other", id, "Explain"), { status: 404 });
   assert.equal(reads, 0);
   assert.equal(mock.mock.callCount(), 0);
   const { result } = await analyzeDocument(client, "owner", id, "Explain");
   assert.equal(result.fields.amount, "unknown");
-  assert.equal(result.fields.payment, "card");
+  assert.equal(result.fields["payment method"], "card");
+  assert.equal(result.fields.payment, undefined);
   assert.equal(result.hasSuggestion, false);
   await analyzeDocument(client, "owner", id, "支付方式？");
   assert.equal(reads, 2);

@@ -7,7 +7,7 @@ import { discussNotePhoto } from "../../../../lib/workspace/note-vision";
 import { analyzeDocument } from "../../../../lib/documents/vision";
 import { DocumentError } from "../../../../lib/documents/visual-source";
 import { loadPersistentDocumentContext, PersistentDocumentContextError, trustedDocumentContextText } from "../../../../lib/documents/persistent-context";
-import { referencesPreviousDocument, requestsSpreadsheetExport, spreadsheetLanguage, type PersistedDocumentAnalysis } from "../../../../lib/documents/conversation-context";
+import { documentFieldsMissing, referencesPreviousDocument, requestsSpreadsheetExport, spreadsheetLanguage, type PersistedDocumentAnalysis } from "../../../../lib/documents/conversation-context";
 import { buildConversationTableExport, buildInvoiceExport, previewInvoiceExport } from "../../../../lib/documents/invoice-export";
 import type { SpreadsheetPreview } from "../../../../lib/documents/spreadsheet-contracts";
 
@@ -601,7 +601,7 @@ export async function POST(request: NextRequest) {
         .eq("user_id", userId)
         .in("status", ["completed", "pending"])
         .order("created_at", { ascending: false })
-        .limit(spreadsheetRequest ? 16 : 6);
+        .limit(spreadsheetRequest || documentReferenceRequest || original ? 16 : 6);
       if (historyError) throw historyError;
       const spreadsheetSourceMessage = spreadsheetRequest
         ? (storedMessages ?? []).find(message => message.role === "assistant" && message.status === "completed" &&
@@ -609,24 +609,73 @@ export async function POST(request: NextRequest) {
         : undefined;
       const spreadsheetSourceId = typeof spreadsheetSourceMessage?.metadata?.sourceDocumentId === "string"
         ? spreadsheetSourceMessage.metadata.sourceDocumentId : null;
-      const needsStoredDocument = Boolean(exchange.input.conversationId && ordinary && !selectedIdeaId &&
+      const needsStoredDocument = Boolean(exchange.input.conversationId && ordinary && !selectedIdeaId && !original &&
         (documentReferenceRequest || (spreadsheetRequest && spreadsheetSourceId)));
-      if (needsStoredDocument) {
-        if (access !== true) {
-          await setUserMessageStatus(supabase, userId, userMessageId, "failed");
-          return jsonError(403, "access_required", "Enable AI Data Access in Settings to use a previously analyzed private document.", undefined,
-            { conversationId, userMessageId, historySaved: true });
-        }
+      const needsRelatedDocumentEvidence = Boolean(exchange.input.conversationId && ordinary && !selectedIdeaId && original && access === true);
+      if (needsStoredDocument && access !== true) {
+        await setUserMessageStatus(supabase, userId, userMessageId, "failed");
+        return jsonError(403, "access_required", "Enable AI Data Access in Settings to use a previously analyzed private document.", undefined,
+          { conversationId, userMessageId, historySaved: true });
+      }
+      if (needsStoredDocument || needsRelatedDocumentEvidence) {
         try {
-          const restored = await loadPersistentDocumentContext(supabase, userId, exchange.input.conversationId!, question);
+          const restored = await loadPersistentDocumentContext(supabase, userId, exchange.input.conversationId!, question,
+            { includeRecent: needsRelatedDocumentEvidence });
           persistentDocuments = restored.documents;
           if (spreadsheetRequest && !restored.referenced) {
             await setUserMessageStatus(supabase, userId, userMessageId, "failed");
             return jsonError(409, "document_context_required", "Open and analyze the invoice or receipt in this conversation first, then ask for the spreadsheet.", undefined,
               { conversationId, userMessageId, historySaved: true });
           }
-          if (persistentDocuments.length) exchange.perspectiveContext = trustedDocumentContextText(persistentDocuments);
+          if (persistentDocuments.length) {
+            // Re-read the owner-verified source only when the user's question
+            // requires fields that the saved analysis did not contain. This is
+            // bounded and consent-gated; the same private source is not uploaded again.
+            const refreshed: PersistedDocumentAnalysis[] = [];
+            for (const document of persistentDocuments.slice(0, 2)) {
+              const missingFields = documentFieldsMissing(question, document);
+              if (!missingFields.length) continue;
+              try {
+                const result = await analyzeDocument(supabase, userId, document.id,
+                  "Re-read the original and extract only the visible invoice or receipt type, issuer, dates, purchase or line items, net, VAT, total and payment status requested by the user. Mark unreadable or absent fields as unknown. Do not provide tax advice or infer missing values.",
+                  exchange.input.context, [], false);
+                if (!result.result) continue;
+                const updated = { ...document, summary: result.result.perspective.slice(0, 1600),
+                  fields: { ...document.fields, ...result.result.fields },
+                  lineItems: "lineItems" in result.result && result.result.lineItems?.length ? result.result.lineItems : document.lineItems,
+                  risks: result.result.risks, coverage: result.result.perspective, evidenceStatus: "fresh-source-read" as const,
+                  reviewedFields: [...new Set([...(document.reviewedFields ?? []), ...missingFields])] };
+                refreshed.push(updated);
+              } catch {
+                console.warn("ai.document_context.original_reread_failed", {
+                  requestId: requestId ?? userMessageId, conversationId,
+                  selectedSources: persistentDocuments.length, retrievalStatus: "original_unavailable",
+                });
+                await setUserMessageStatus(supabase, userId, userMessageId, "failed");
+                return jsonError(503, "document_data_incomplete", "The saved document analysis was missing requested details, and its private original could not be re-read. Reopen the document and retry.", undefined,
+                  { conversationId, userMessageId, historySaved: true });
+              }
+            }
+            const refreshedById = new Map(refreshed.map(document => [document.id, document]));
+            persistentDocuments = persistentDocuments.map(document => refreshedById.get(document.id) ?? document);
+            exchange.perspectiveContext = trustedDocumentContextText(persistentDocuments);
+            if (original) exchange.input.context = { ...exchange.input.context, priorDocumentEvidence: exchange.perspectiveContext };
+          }
+          console.info("ai.document_context.retrieved", {
+            requestId: requestId ?? userMessageId,
+            conversationId,
+            sourceCategories: persistentDocuments.length ? ["saved_document_analysis", ...(persistentDocuments.some(document => document.evidenceStatus === "fresh-source-read") ? ["private_original_reread"] : [])] : [],
+            documentCount: persistentDocuments.length,
+            retrievalStatus: persistentDocuments.length ? "ready" : "empty",
+            retrievalScope: needsRelatedDocumentEvidence ? "active_document_relation" : "intent_selected",
+            savedAnalysisUsed: persistentDocuments.some(document => document.evidenceStatus !== "fresh-source-read"),
+            privateOriginalReread: persistentDocuments.filter(document => document.evidenceStatus === "fresh-source-read").length,
+          });
         } catch (error) {
+          console.warn("ai.document_context.retrieval_failed", {
+            requestId: requestId ?? userMessageId, conversationId,
+            retrievalStatus: error instanceof PersistentDocumentContextError ? error.code : "context_unavailable",
+          });
           await setUserMessageStatus(supabase, userId, userMessageId, "failed");
           if (error instanceof PersistentDocumentContextError) {
             return jsonError(error.status, error.code, error.message, undefined, { conversationId, userMessageId, historySaved: true });
@@ -651,13 +700,15 @@ export async function POST(request: NextRequest) {
       }
       const spreadsheetPreview: SpreadsheetPreview | undefined = spreadsheetSnapshot
         ? previewInvoiceExport(spreadsheetSnapshot, userMessageId) : undefined;
-      const referencedDocumentIds = new Set(persistentDocuments.map(document => document.id));
+      const referencedDocumentIds = new Set([...persistentDocuments.map(document => document.id), ...(original ? [original] : [])]);
       const storedHistory: PartnerFollowUpMessage[] = (storedMessages ?? [])
         .filter(message => {
           if (!ordinary) return true;
           if (message.metadata?.workspaceContextReceipt) return false;
-          const sourceId = typeof message.metadata?.sourceDocumentId === "string" ? message.metadata.sourceDocumentId : null;
-          if (sourceId && !referencedDocumentIds.has(sourceId)) return false;
+          const sourceIds = [message.metadata?.sourceDocumentId,
+            ...(Array.isArray(message.metadata?.sourceDocumentIds) ? message.metadata.sourceDocumentIds : [])]
+            .filter((id): id is string => typeof id === "string");
+          if (sourceIds.length && !sourceIds.some(id => referencedDocumentIds.has(id))) return false;
           return access === true || message.role === "user" || message.metadata?.generalChat === true;
         })
         .filter(message => message.kind !== "idea" && (!(original || photoNote) || message.status === "completed"))
@@ -739,6 +790,11 @@ export async function POST(request: NextRequest) {
         saved: false,
       };
       if (!validateAIASKOutput(outputCandidate)) throw new AIProviderError("The model provider returned an invalid response.");
+      const sourceDocumentIds = [...new Set([...persistentDocuments.map(document => document.id), ...(original ? [original] : [])])];
+      const refreshedDocumentEvidence = persistentDocuments.filter(document => document.evidenceStatus === "fresh-source-read").map(document => ({
+        id: document.id, perspective: document.summary, fields: document.fields, lineItems: document.lineItems, risks: document.risks,
+        source: "authorized-original", method: "Vision-First source re-read", coverage: document.coverage, reviewedFields: document.reviewedFields,
+      }));
       const saved = await saveAssistantMessage(
         supabase,
         userId,
@@ -747,11 +803,10 @@ export async function POST(request: NextRequest) {
         "follow_up",
         completion.answer,
         {
-          ...(original ? { sourceDocumentId: original } : {}),
+          ...(sourceDocumentIds.length ? { sourceDocumentId: original ?? persistentDocuments.at(-1)!.id,
+            ...(original ? {} : { sourceDocumentTitle: persistentDocuments.at(-1)!.title }), sourceDocumentIds } : {}),
           ...("result" in completion && original ? { structuredResponse: completion.result } : {}),
-          ...(persistentDocuments.length ? { sourceDocumentId: persistentDocuments.at(-1)!.id,
-            sourceDocumentTitle: persistentDocuments.at(-1)!.title,
-            sourceDocumentIds: persistentDocuments.map(document => document.id) } : {}),
+          ...(refreshedDocumentEvidence.length ? { documentEvidence: refreshedDocumentEvidence } : {}),
           ...(spreadsheetSnapshot && spreadsheetPreview ? { spreadsheetExport: spreadsheetSnapshot, spreadsheetPreview } : {}),
           ...(parsed?.proposal ? { proposal: parsed.proposal, actionRequestId: userMessageId } : {}),
           ...(ordinary && !contextReceipt && !selectedIdeaId && !original && !bulk ? { generalChat: true } : {}),
@@ -775,6 +830,7 @@ export async function POST(request: NextRequest) {
       })}`);
       return NextResponse.json({ ...outputCandidate, saved, proposal: parsed?.proposal,
         ...(persistentDocuments.length ? { documentContext: { documents: persistentDocuments.map(document => ({ id: document.id, title: document.title })) } } : {}),
+        ...(refreshedDocumentEvidence.length ? { documentEvidence: refreshedDocumentEvidence } : {}),
         ...(contextReceipt ? { contextReceipt } : {}) }, { headers: { "Cache-Control": "no-store" } });
     }
 

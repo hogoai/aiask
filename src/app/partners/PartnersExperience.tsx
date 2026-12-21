@@ -22,7 +22,6 @@ import { checkPlan, draftPlanFromProposal, isDuplicateConfirmedPlan, type DraftP
 import { saveConfirmedPlan } from "../../lib/ai/confirmed-plan";
 import { AI_ROLE_REGISTRY } from "../../lib/ai/roles";
 import { IDEA_KEY, PLANNER_KEY, readWorkspaceRecords, type IdeaRecord } from "../../lib/workspace/browser-records";
-import { selectedOfficeText } from "../../lib/documents/client";
 import { loadCloudIdeas } from "../../lib/workspace/notes-client";
 import { defaultLocale } from "../../i18n/config";
 import { useTranslations } from "next-intl";
@@ -383,7 +382,7 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
           ...(selectedIdeaId || selectedDocumentContext || reminderIntent.test(idea) ? { context: {
             ...(reminderIntent.test(idea) ? { userPreferences: browserReminderPreferences(idea) } : {}),
             ...(selectedIdeaId ? { ideaId: selectedIdeaId } : {}),
-            ...(selectedDocumentContext ? { selectedDocumentId: selectedDocumentContext.id, readOriginal: true, officeText: selectedDocumentContext.office && partnerOwnerId ? await selectedOfficeText(partnerOwnerId, selectedDocumentContext.id) : undefined } : {}),
+            ...(selectedDocumentContext ? { selectedDocumentId: selectedDocumentContext.id, readOriginal: true } : {}),
           } } : {}),
           ...(conversationId ? { conversationId } : {}),
           ...(retryMessageId ? { retryMessageId } : {}),
@@ -698,7 +697,7 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
         ...(selectedIdeaId || selectedDocumentContext || reminderIntent.test(question) ? { context: {
           ...(reminderIntent.test(question) ? { userPreferences: browserReminderPreferences(question) } : {}),
           ...(selectedIdeaId ? { ideaId: selectedIdeaId } : {}),
-          ...(selectedDocumentContext ? { selectedDocumentId: selectedDocumentContext.id, readOriginal: true, officeText: selectedDocumentContext.office && partnerOwnerId ? await selectedOfficeText(partnerOwnerId, selectedDocumentContext.id) : undefined } : {}),
+          ...(selectedDocumentContext ? { selectedDocumentId: selectedDocumentContext.id, readOriginal: true } : {}),
         } } : {}),
           ...(retryMessageId ? { retryMessageId } : {}),
         }),

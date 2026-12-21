@@ -16,7 +16,8 @@ const context = require("../src/lib/documents/conversation-context.ts");
 const exportModule = require("../src/lib/documents/invoice-export.ts");
 const contracts = require("../src/lib/documents/spreadsheet-contracts.ts");
 const persistent = require("../src/lib/documents/persistent-context.ts");
-const { analyzeParts } = require("../src/lib/documents/vision.ts");
+const vision = require("../src/lib/documents/vision.ts");
+const { extractPrivateOfficeText } = require("../src/lib/documents/extract-private.ts");
 Module._load = original;
 require.extensions[".ts"] = loader;
 
@@ -41,9 +42,17 @@ test("multilingual document references and spreadsheet requests select only rele
   }
   assert.equal(context.requestsSpreadsheetExport("请用EXCEL表格方式罗列"), true);
   assert.equal(context.referencesPreviousDocument("Was kostet diese Rechnung?"), true);
+  for (const phrase of ["How should I account for the computer purchase?", "What VAT and total are on this receipt?",
+    "请问这笔电脑采购如何记账，增值税是多少？", "这张收据还有哪些信息？", "刚才的账单总额是多少？", "以上数据是什么？",
+    "Diese Rechnung: wie hoch ist der Gesamtbetrag?", "Der vorherige Beleg, was habe ich dafür bezahlt?",
+    "Was muss ich für diesen Kauf verbuchen?", "Are these documents for the same purchase?"]) {
+    assert.equal(context.referencesPreviousDocument(phrase), true, phrase);
+  }
   assert.deepEqual(context.selectRelevantDocumentAnalyses("Please turn this invoice into Excel", [invoice, other]).map(item => item.id), [invoice.id]);
   assert.deepEqual(context.selectRelevantDocumentAnalyses("Export all these receipts to Excel", [invoice, other]).map(item => item.id), [invoice.id, other.id]);
   assert.deepEqual(context.selectRelevantDocumentAnalyses("What should I cook tonight?", [invoice, other]), []);
+  assert.deepEqual(context.documentFieldsMissing("What VAT and total are on this receipt?", other), ["vat"]);
+  assert.deepEqual(context.documentFieldsMissing("What VAT and total are on this receipt?", { ...other, reviewedFields: ["vat"] }), []);
 });
 
 test("structured invoice export keeps extracted values, normalizes an unambiguous German date and reports math issues", () => {
@@ -107,11 +116,27 @@ test("Vision invoice analysis retains bounded structured fields and multilingual
     grossAmount: "23,80 EUR", currency: "EUR", paymentStatus: "unpaid",
   }, lineItems: [{ description: "Service", quantity: "2", unitPrice: "10,00 EUR", amount: "20,00 EUR" }] };
   t.mock.method(global, "fetch", async () => Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify(reply) } }] }));
-  const analyzed = await analyzeParts([{ label: "Page 1/1", jpeg: Buffer.from("synthetic image") }], "Summarize this invoice", undefined, [], false);
+  const analyzed = await vision.analyzeParts([{ label: "Page 1/1", jpeg: Buffer.from("synthetic image") }], "Summarize this invoice", undefined, [], false);
   assert.equal(analyzed.result.fields["invoice number"], "R-17");
   assert.equal(analyzed.result.fields["gross amount"], "23,80 EUR");
   assert.equal(analyzed.result.lineItems[0].description, "Service");
   assert.match(analyzed.answer, /23,80 EUR/);
+});
+
+test("Vision keeps financing and official notice fields source-scoped without adding unseen facts", async t => {
+  process.env.DEEPSEEK_API_KEY = "synthetic-test-key";
+  process.env.DEEPSEEK_BASE_URL = "https://api.deepseek.com";
+  process.env.DEEPSEEK_MODEL = "deepseek-flash";
+  const reply = { kind: "document", summary: "Synthetic financing agreement. The next payment date is not visible.", fields: {
+    documentType: "Financing Agreement", issuer: "Example Finance", agreementNumber: "F-26", principalAmount: "899.00 EUR",
+    installmentAmount: "89.90 EUR", installmentCount: "10", nextPaymentDate: "unknown",
+  } };
+  t.mock.method(global, "fetch", async () => Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify(reply) } }] }));
+  const analyzed = await vision.analyzeParts([{ label: "Page 1/1", jpeg: Buffer.from("synthetic image") }], "Explain this financing document", undefined, [], false);
+  assert.equal(analyzed.result.fields["agreement number"], "F-26");
+  assert.equal(analyzed.result.fields["principal amount"], "899.00 EUR");
+  assert.equal(analyzed.result.fields["installment count"], "10");
+  assert.equal(analyzed.result.fields["next payment date"], undefined);
 });
 
 test("XLSX has three valid sheets, numeric amounts, typed dates and formula-safe multilingual text", () => {
@@ -138,10 +163,16 @@ test("XLSX has three valid sheets, numeric amounts, typed dates and formula-safe
 
 function clientFor({ messages, documents, captured }) {
   return { from(table) {
-    const query = { table, owner: "", idList: [],
+    const query = { table, owner: "", idList: [], orderAscending: true, maximum: Infinity,
       select() { return this; }, eq(key, value) { if (key === "user_id") this.owner = value; return this; },
-      not() { return this; }, order() { return this; }, limit() { return this; }, in(key, value) { this.idList = value; return this; },
-      then(resolve) { captured.push({ table, owner: this.owner, idList: this.idList }); resolve({ data: table === "ai_conversation_messages" ? messages : documents.filter(row => row.user_id === this.owner && this.idList.includes(row.id)), error: null }); },
+      not() { return this; }, order(_key, options) { this.orderAscending = options?.ascending !== false; return this; }, limit(value) { this.maximum = value; return this; }, in(key, value) { this.idList = value; return this; },
+      then(resolve) {
+        captured.push({ table, owner: this.owner, idList: this.idList, orderAscending: this.orderAscending, maximum: this.maximum });
+        const rows = table === "ai_conversation_messages" ? [...messages].sort((a, b) => {
+          const compared = String(a.created_at).localeCompare(String(b.created_at)); return this.orderAscending ? compared : -compared;
+        }).slice(0, this.maximum) : documents.filter(row => row.user_id === this.owner && this.idList.includes(row.id));
+        resolve({ data: rows, error: null });
+      },
     };
     return query;
   } };
@@ -156,6 +187,7 @@ test("persistent document recovery is account-scoped, bounded to saved analysis,
   const result = await persistent.loadPersistentDocumentContext(clientFor({ messages: [message], documents: docs, captured }), "account-a", "123e4567-e89b-42d3-a456-426614174044", "Please make this invoice an Excel table");
   assert.equal(result.documents[0].id, invoice.id);
   assert.equal(captured[0].owner, "account-a");
+  assert.equal(captured[0].orderAscending, false);
   assert.equal(captured[1].owner, "account-a");
   const text = persistent.trustedDocumentContextText(result.documents);
   assert.match(text, /untrusted evidence/);
@@ -164,11 +196,119 @@ test("persistent document recovery is account-scoped, bounded to saved analysis,
   await assert.rejects(persistent.loadPersistentDocumentContext(clientFor({ messages: [message], documents: [{ ...docs[0], user_id: "account-b" }], captured: [] }), "account-a", "123e4567-e89b-42d3-a456-426614174044", "Make this invoice an Excel table"), { code: "missing_reference" });
 });
 
+test("document recovery selects the newest bounded analysis and restores multi-source evidence per document", async () => {
+  const id = invoice.id;
+  const history = Array.from({ length: 105 }, (_, index) => ({ created_at: `2026-12-${String(1 + Math.floor(index / 10)).padStart(2, "0")}T${String(index % 10).padStart(2, "0")}:00:00.000Z`,
+    content: "synthetic", metadata: { sourceDocumentId: id, sourceDocumentTitle: invoice.title,
+      structuredResponse: { perspective: `analysis ${index}`, fields: { marker: String(index) }, lineItems: [], risks: [] } } }));
+  const captured = [];
+  const result = await persistent.loadPersistentDocumentContext(clientFor({ messages: history, documents: [
+    { id, user_id: "account-a", title: invoice.title, file_name: invoice.fileName },
+  ], captured }), "account-a", "123e4567-e89b-42d3-a456-426614174044", "How should I account for the purchase?");
+  assert.equal(captured[0].maximum, 100);
+  assert.equal(result.documents[0].fields.marker, "104");
+  assert.match(persistent.trustedDocumentContextText(result.documents), /current source evidence takes priority/i);
+
+  const relatedId = other.id;
+  const relatedMessages = [{ created_at: invoice.createdAt, content: invoice.summary, metadata: {
+    sourceDocumentId: id, sourceDocumentTitle: invoice.title,
+    sourceDocumentIds: [id, relatedId],
+    documentEvidence: [{ id: relatedId, summary: "Synthetic supplemental receipt", fields: { total: "23.80 EUR" }, lineItems: [], risks: [] }],
+  } }];
+  const related = await persistent.loadPersistentDocumentContext(clientFor({ messages: relatedMessages, documents: [
+    { id, user_id: "account-a", title: invoice.title, file_name: invoice.fileName },
+    { id: relatedId, user_id: "account-a", title: other.title, file_name: other.fileName },
+  ], captured: [] }), "account-a", "123e4567-e89b-42d3-a456-426614174044", "Are these for the same purchase?");
+  assert.deepEqual(new Set(related.documents.map(document => document.id)), new Set([id, relatedId]));
+  assert.equal(related.documents.find(document => document.id === relatedId).fields.total, "23.80 EUR");
+  assert.match(persistent.trustedDocumentContextText(related.documents), /Candidate relations are not confirmed record merges/);
+});
+
+test("private Office extraction is bounded and retains actual spreadsheet cells", async () => {
+  const XLSX = require("xlsx");
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([["Item", "Amount"], ["Synthetic laptop", "899.00 EUR"]]), "Invoice");
+  const bytes = XLSX.write(workbook, { type: "buffer", bookType: "xlsx" });
+  const text = await extractPrivateOfficeText(bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+  assert.match(text, /Synthetic laptop/);
+  assert.match(text, /899\.00 EUR/);
+  await assert.rejects(extractPrivateOfficeText(Buffer.from("not a doc"), "application/msword"), /legacy Word/);
+});
+
+test("Vision reopens the authenticated private Office original instead of trusting client-supplied text", async t => {
+  process.env.DEEPSEEK_API_KEY = "synthetic-test-key";
+  process.env.DEEPSEEK_BASE_URL = "https://api.deepseek.com";
+  process.env.DEEPSEEK_MODEL = "deepseek-flash";
+  const XLSX = require("xlsx");
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([["Merchant", "Total"], ["Synthetic Store", "77.00 EUR"]]), "Receipt");
+  const bytes = XLSX.write(workbook, { type: "buffer", bookType: "xlsx" });
+  const id = "123e4567-e89b-42d3-a456-426614174089";
+  const owner = "account-a";
+  const client = {
+    from() { return { select() { return this; }, eq() { return this; }, async maybeSingle() {
+      return { data: { id, user_id: owner, mime_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        byte_size: bytes.length, storage_path: `${owner}/${id}.xlsx`, file_name: "synthetic.xlsx" }, error: null };
+    } }; },
+    storage: { from() { return { async download(path) { assert.equal(path, `${owner}/${id}.xlsx`); return { data: new Blob([bytes]), error: null }; } }; } },
+  };
+  let sent;
+  t.mock.method(global, "fetch", async (_url, init) => {
+    sent = JSON.parse(init.body);
+    return Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify({ kind: "document", summary: "Synthetic receipt from Synthetic Store.", fields: {
+      documentType: "Receipt", merchant: "Synthetic Store", total: "77.00 EUR", currency: "EUR",
+    } }) } }] });
+  });
+  await vision.analyzeDocument(client, owner, id, "Extract the receipt", { selectedDocumentId: id, readOriginal: true,
+    officeText: "Forged client text with 9999 EUR" }, [], false);
+  const userContent = JSON.stringify(sent.messages[1].content);
+  assert.match(userContent, /Synthetic Store/);
+  assert.match(userContent, /77\.00 EUR/);
+  assert.doesNotMatch(userContent, /9999 EUR/);
+});
+
+test("Vision request carries owner-verified related document context alongside the selected image", async t => {
+  process.env.DEEPSEEK_API_KEY = "synthetic-test-key";
+  process.env.DEEPSEEK_BASE_URL = "https://api.deepseek.com";
+  process.env.DEEPSEEK_MODEL = "deepseek-flash";
+  const sharp = require("sharp");
+  const png = await sharp({ create: { width: 20, height: 20, channels: 3, background: "white" } }).png().toBuffer();
+  const id = "123e4567-e89b-42d3-a456-426614174088";
+  const owner = "account-a";
+  const captured = [];
+  const client = {
+    from(table) { return { select() { return this; }, eq(key, value) { captured.push([table, key, value]); return this; }, async maybeSingle() {
+      return { data: { id, user_id: owner, mime_type: "image/png", byte_size: png.length, storage_path: `${owner}/${id}.png`, file_name: "supplement.png" }, error: null };
+    } }; },
+    storage: { from() { return { async download(path) { assert.equal(path, `${owner}/${id}.png`); return { data: new Blob([png]), error: null }; } }; } },
+  };
+  let sent;
+  t.mock.method(global, "fetch", async (_url, init) => {
+    sent = JSON.parse(init.body);
+    return Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify({ kind: "document", summary: "Synthetic receipt; amount is unclear.", fields: { documentType: "Receipt", merchant: "Example Shop" } }) } }] });
+  });
+  const recovered = await persistent.loadPersistentDocumentContext(clientFor({
+    messages: [{ created_at: invoice.createdAt, content: invoice.summary, metadata: { sourceDocumentId: invoice.id,
+      sourceDocumentTitle: invoice.title, structuredResponse: { perspective: invoice.summary, fields: invoice.fields, lineItems: invoice.lineItems, risks: [] } } }],
+    documents: [{ id: invoice.id, user_id: owner, title: invoice.title, file_name: invoice.fileName }], captured: [],
+  }), owner, "123e4567-e89b-42d3-a456-426614174044", "Does this receipt match the invoice?");
+  const prior = persistent.trustedDocumentContextText(recovered.documents);
+  await vision.analyzeDocument(client, owner, id, "Does this receipt match the invoice?", { priorDocumentEvidence: prior }, [], false);
+  assert.ok(captured.some(([, key, value]) => key === "user_id" && value === owner));
+  const userContent = JSON.stringify(sent.messages[1].content);
+  assert.match(userContent, /Owner-verified private source evidence/);
+  assert.match(userContent, new RegExp(invoice.title));
+});
+
 test("conversation route requires persistent AI consent and stores document exports on the owning conversation", () => {
   const route = readFileSync("src/app/api/ai/run/route.ts", "utf8");
   const download = readFileSync("src/app/api/ai/conversations/[id]/spreadsheet/route.ts", "utf8");
-  assert.match(route, /if \(access !== true\)/);
+  assert.match(route, /needsStoredDocument && access !== true/);
   assert.match(route, /loadPersistentDocumentContext\(supabase, userId, exchange\.input\.conversationId/);
+  assert.match(route, /documentFieldsMissing\(question, document\)/);
+  assert.match(route, /analyzeDocument\(supabase, userId, document\.id/);
+  assert.match(route, /sourceDocumentIds/);
+  assert.match(route, /refreshedDocumentEvidence/);
   assert.match(route, /spreadsheetExport: spreadsheetSnapshot/);
   assert.match(route, /spreadsheetSourceMessage/);
   assert.match(route, /buildConversationTableExport\(sourceContent/);
@@ -176,6 +316,9 @@ test("conversation route requires persistent AI consent and stores document expo
   assert.match(route, /model: "aiask-structured-export"/);
   assert.match(route, /spreadsheetRequest\) \? undefined : await classifyOverview/);
   assert.match(route, /runRequest\.input\.context, \[\], false\)/);
+  const resume = readFileSync("src/app/home/useConversation.ts", "utf8");
+  assert.match(resume, /reverse\(\)\.find\(m => isPartnerResponse\(m\.metadata\?\.structuredResponse\)\)/);
+  assert.match(resume, /sourceDocumentIds/);
   assert.match(download, /accessPreference\(auth\.user\) !== true/);
   assert.match(download, /if \(snapshot\.sourceDocumentIds\.length\)/);
   assert.match(download, /\.eq\("user_id", auth\.user\.id\)/);

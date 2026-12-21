@@ -7,23 +7,35 @@ import { capabilityInstructions } from "../ai/capabilities";
 import { partnerInstructions } from "../ai/role-router";
 import { PARTNER_ROLE_ID, type AIASKContext, type PartnerFollowUpMessage } from "../ai/contracts";
 import { DOCUMENT_BUCKET, MAX_DOCUMENT_BYTES, MAX_EXTRACTED_CHARACTERS, isOfficeDocumentMimeType } from "./types";
+import { hasValidSignature } from "./signature";
+import { extractPrivateOfficeText } from "./extract-private";
 import { DocumentError, visualSource, type SourcePart } from "./visual-source";
 
 const extensions: Record<string, string> = {
   "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "application/pdf": "pdf",
+  "application/msword": "doc", "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+  "application/vnd.ms-excel": "xls", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
 };
 const fieldGroups = {
-  invoice: ["issuer", "invoiceNumber", "invoiceDate", "description", "quantity", "unitPrice", "netAmount", "vat", "grossAmount", "currency", "paymentStatus", "outstandingAmount", "deadline"],
-  receipt: ["merchant", "date", "product", "quantity", "unitPrice", "total", "currency", "payment", "referenceNumber", "outstandingAmount"],
+  invoice: ["issuer", "invoiceNumber", "invoiceDate", "description", "quantity", "unitPrice", "netAmount", "vatRate", "vat", "grossAmount", "currency", "paymentMethod", "paymentStatus", "outstandingAmount", "deadline"],
+  receipt: ["merchant", "date", "product", "quantity", "unitPrice", "total", "currency", "paymentMethod", "paymentStatus", "referenceNumber", "outstandingAmount"],
   certificate: ["issuer", "recipient", "date", "applicablePeriod", "requiredAction", "deadline"],
   letter: ["issuer", "recipient", "date", "referenceNumber", "requiredAction", "deadline"],
+  financing: ["issuer", "recipient", "agreementNumber", "date", "product", "principalAmount", "currency", "downPayment", "installmentAmount", "installmentCount", "interestRate", "paymentStatus", "nextPaymentDate", "endDate", "deadline"],
+  contract: ["issuer", "parties", "date", "effectiveDate", "endDate", "duration", "amount", "currency", "obligations", "requiredAction", "deadline", "terminationDate"],
+  payment: ["issuer", "date", "amount", "currency", "paymentMethod", "referenceNumber", "paymentStatus", "dueDate"],
+  officialNotice: ["issuer", "recipient", "date", "referenceNumber", "requiredAction", "deadline", "appealDeadline", "applicablePeriod"],
   document: ["issuer", "recipient", "date", "amount", "currency", "referenceNumber", "deadline", "applicablePeriod", "requiredAction"],
 };
 function applicableFields(type: string) {
   if (/medical|sick leave|incapacity|arbeitsunfähigkeit|attest|病假|医疗/i.test(type)) return fieldGroups.certificate;
   if (/passport|identity|id card|personalausweis|身份证|护照/i.test(type)) return ["issuer", "date", "applicablePeriod"];
-  if (/invoice|rechnung|发票|账单|收据|费用单/i.test(type)) return fieldGroups.invoice;
+  if (/invoice|rechnung|发票|账单|费用单/i.test(type)) return fieldGroups.invoice;
   if (/receipt|quittung|kassenbon|小票/i.test(type)) return [...fieldGroups.receipt, "amount"];
+  if (/financing|finance agreement|installment|loan|ratenzahl|融资|分期|贷款/i.test(type)) return fieldGroups.financing;
+  if (/contract|agreement|vertrag|合同|协议/i.test(type)) return fieldGroups.contract;
+  if (/payment|transfer|payment notice|付款|转账|支付/i.test(type)) return fieldGroups.payment;
+  if (/official notice|government notice|bescheid|amtliche mitteilung|官方通知|行政通知/i.test(type)) return fieldGroups.officialNotice;
   if (/letter|brief|信函/i.test(type)) return [...fieldGroups.letter, "amount", "currency"];
   return [...new Set(Object.values(fieldGroups).flat())];
 }
@@ -42,6 +54,7 @@ const evidenceRules = [
   "Prefer visible details over conflicting extracted text. Merge overlapping regions without counting items twice. Never infer unseen pages.",
   "Preserve exact printed amounts, units, dates and identifiers. Use unknown or uncertain for unclear fields. Never guess.",
   "Keep any applicability period separate from an explicit deadline for action. Never claim to perform an action.",
+  "If prior document evidence is supplied, use it only as a candidate relation to the current source. State which facts come from each source; if they appear related but the match is uncertain, say it is a candidate and ask the user to confirm. Do not merge records or assume they describe the same transaction without clear matching evidence or user confirmation.",
 ].join(" ");
 const instructions = [
   'Return a single JSON object. Start with kind ("photo" or "document") and a short summary. No transcription, Markdown or repeated details.',
@@ -85,22 +98,30 @@ function parseAnalysis(raw: string, coverage: string) {
 
 export async function analyzeDocument(client: Awaited<ReturnType<typeof createClient>>, owner: string,
   id: string, question: string, context?: AIASKContext, history: PartnerFollowUpMessage[] = [], conversation = false) {
-  const { data: row, error } = await client.from("documents").select("id,user_id,mime_type,byte_size,storage_path")
+  const { data: row, error } = await client.from("documents").select("id,user_id,mime_type,byte_size,storage_path,file_name")
     .eq("user_id", owner).eq("id", id).maybeSingle();
   if (error || !row || row.user_id !== owner || row.id !== id || !row.storage_path)
     throw new DocumentError(404, "This private file is unavailable. Select it again in Letters & Documents.");
   if (!Number.isSafeInteger(row.byte_size) || row.byte_size <= 0 || row.byte_size > MAX_DOCUMENT_BYTES)
     throw new DocumentError(413, "Select a file up to 10 MB.");
+  const ext = extensions[row.mime_type];
+  if (!ext || row.storage_path !== owner + "/" + id + "." + ext)
+    throw new DocumentError(415, "The file type or private storage path could not be verified.");
   let parts: SourcePart[];
   if (isOfficeDocumentMimeType(row.mime_type)) {
-    const text = context?.officeText;
-    if (!text?.trim() || text.length > MAX_EXTRACTED_CHARACTERS)
-      throw new DocumentError(422, "Extract the Office text again or upload a PDF.");
-    parts = [{ label: "Office text excerpt", text }];
+    // Reopen the owner's private stored file on the server. Client-provided
+    // Office text is not treated as authoritative document evidence.
+    const { data, error: storageError } = await client.storage.from(DOCUMENT_BUCKET).download(row.storage_path);
+    if (storageError || !data || data.size !== row.byte_size)
+      throw new DocumentError(409, "The original could not be read. Reopen the file and try again.");
+    const file = new File([data], row.file_name ?? "document", { type: row.mime_type });
+    if (!(await hasValidSignature(file, row.mime_type))) throw new DocumentError(415, "The original file signature could not be verified.");
+    let text: string;
+    try { text = await extractPrivateOfficeText(Buffer.from(await data.arrayBuffer()), row.mime_type); }
+    catch { throw new DocumentError(422, "The original Office file could not be read safely. Reopen it and try again."); }
+    if (text.length > MAX_EXTRACTED_CHARACTERS) throw new DocumentError(422, "The Office text exceeds the safe analysis limit.");
+    parts = [{ label: "Private Office source text", text }];
   } else {
-    const ext = extensions[row.mime_type];
-    if (!ext || row.storage_path !== owner + "/" + id + "." + ext)
-      throw new DocumentError(415, "The file type or private storage path could not be verified.");
     const { data, error: storageError } = await client.storage.from(DOCUMENT_BUCKET).download(row.storage_path);
     if (storageError || !data || data.size !== row.byte_size)
       throw new DocumentError(409, "The original could not be read. Reopen the file and try again.");
@@ -120,7 +141,9 @@ export async function analyzeParts(parts: SourcePart[], question: string, contex
     throw new DocumentError(503, "Private document analysis requires the DeepSeek API endpoint.");
   if (parts.reduce((sum, p) => sum + (p.jpeg?.length ?? 0), 0) > 6 * 1024 * 1024)
     throw new DocumentError(413, "These images are too large to analyze together. Upload a smaller section.");
-  const content: unknown[] = [{ type: "text", text: JSON.stringify({ question, history: history.slice(-6),
+  const content: unknown[] = [{ type: "text", text: JSON.stringify({ question,
+    history: history.slice(-6).map(item => ({ role: item.role, content: item.content.slice(0, 900) })),
+    priorDocumentEvidence: context?.priorDocumentEvidence,
     records: context?.workspaceSnapshot?.records.filter(record => record.source !== "document") }) }];
   for (const { label, jpeg, text } of parts) {
     content.push({ type: "text", text: JSON.stringify({ label, text }) });
