@@ -18,6 +18,8 @@ const contracts = require("../src/lib/documents/spreadsheet-contracts.ts");
 const persistent = require("../src/lib/documents/persistent-context.ts");
 const vision = require("../src/lib/documents/vision.ts");
 const directSource = require("../src/lib/documents/direct-spreadsheet-source.ts");
+const verification = require("../src/lib/documents/document-verification.ts");
+const financial = require("../src/lib/documents/financial-consistency.ts");
 const calculator = require("../src/lib/tools/calculator.ts");
 const visual = require("../src/lib/documents/visual-source.ts");
 const { extractPrivateOfficeText } = require("../src/lib/documents/extract-private.ts");
@@ -92,6 +94,133 @@ test("document evidence merge supplements omitted fields, preserves conflicts an
     { summary: "Another check", fields: {}, lineItems: [], risks: [], coverage: "Page 1/1", fieldStates: { vat: "NOT_EXTRACTED" } }, ["vat"]);
   assert.equal(bounded.reanalysisAttempts.vat, 3);
   assert.deepEqual(context.documentFieldsMissing("What VAT is on this receipt?", bounded), []);
+});
+
+test("document evidence retains source-version conflicts and does not treat an omitted newer field as current evidence", () => {
+  const prior = { ...other, sourceVersion: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", fields: { merchant: "Older Synthetic Shop", total: "12.00 EUR" },
+    lineItems: [{ description: "Synthetic cable", quantity: "2", unitPrice: "5.00 EUR", amount: "10.00 EUR" }],
+    fieldStates: { merchant: "VERIFIED", total: "VERIFIED" }, lineItemsState: "VERIFIED" };
+  const newer = context.mergeDocumentEvidence(prior, { summary: "New source version", fields: { merchant: "New Synthetic Shop" }, lineItems: [],
+    risks: [], coverage: "Page 1/1", fieldStates: { merchant: "VERIFIED", total: "NOT_EXTRACTED" },
+    sourceVersion: "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" });
+  assert.equal(newer.fields.merchant, "New Synthetic Shop");
+  assert.equal(newer.fields.total, undefined);
+  assert.deepEqual(newer.lineItems, []);
+  assert.equal(newer.lineItemsState, "NOT_EXTRACTED");
+  assert.equal(newer.sourceVersion, "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+  assert.equal(newer.fieldObservations.merchant[0].value, "Older Synthetic Shop");
+  assert.equal(newer.fieldObservations.merchant[0].sourceVersion, prior.sourceVersion);
+  assert.equal(newer.lineItemObservations[0].items[0].description, "Synthetic cable");
+});
+
+test("targeted numerical self-check rereads the original and uses one validated evidence set for AI, preview and XLSX", async () => {
+  const id = "123e4567-e89b-42d3-a456-426614174097";
+  const versions = [
+    { unitPrice: "2.30 EUR", amount: "9.60 EUR" },
+    { unitPrice: "2.40 EUR", amount: "9.60 EUR" },
+  ];
+  const calls = [];
+  const analyze = async (...args) => {
+    calls.push(args);
+    const row = versions[Math.min(calls.length - 1, 1)];
+    return { result: { perspective: "Synthetic receipt extraction.", fields: { "document type": "Receipt", merchant: "Example Supply",
+      "invoice number": "SIM-77", total: "9.60 EUR", currency: "EUR" },
+      fieldStates: { total: "VERIFIED" }, fieldReferences: { total: "Page 1, totals section" },
+      lineItems: [{ description: "Synthetic cable pack", quantity: "4", unitPrice: row.unitPrice, amount: row.amount }], risks: [], uncertainty: [] },
+      model: "synthetic-test-model", sourceVersion: "sha256:cccccccccccccccccccccccccccccccc",
+      usage: { inputTokens: 10, outputTokens: 8, totalTokens: 18 } };
+  };
+  const checked = await verification.analyzeDocumentWithVerification({}, "account-a", id, "Convert this selected synthetic receipt to Excel", undefined, [], false, true,
+    { analyze, title: "Synthetic receipt", fileName: "synthetic.pdf", now: new Date("2026-12-20T12:00:00Z") });
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0][7], true);
+  assert.equal(calls[1][7], true);
+  assert.match(calls[1][3], /high detail/i);
+  assert.match(calls[1][3], /quantity, unit price and printed line amount/i);
+  assert.equal(checked.document.lineItems[0].unitPrice, "2.40 EUR");
+  assert.equal(checked.document.lineItemsState, "VERIFIED");
+  assert.deepEqual(checked.document.reanalysisAttempts, { "line items": 1 });
+  assert.equal(checked.document.lineItemObservations.length, 2);
+  assert.equal(checked.document.lineItemObservations[0].items[0].unitPrice, "2.30 EUR");
+  assert.match(checked.analysis.result.perspective, /9\.60 EUR/);
+  assert.equal(checked.analysis.usage.totalTokens, 36);
+
+  const snapshot = exportModule.buildInvoiceExport([checked.document], new Date("2026-12-20T12:00:00Z"), "en");
+  assert.equal(snapshot.lineItems[0].unitPrice, 2.4);
+  assert.equal(snapshot.lineItems[0].amount, 9.6);
+  assert.equal(snapshot.lineItems[0].calculatedAmount, 9.6);
+  assert.equal(snapshot.lineItems[0].difference, 0);
+  assert.equal(snapshot.lineItems[0].validationStatus, "matches");
+  const preview = exportModule.previewInvoiceExport(snapshot, "123e4567-e89b-42d3-a456-426614174098");
+  assert.equal(contracts.isSpreadsheetPreview(preview), true);
+  assert.equal(preview.details.totalRows, 1);
+  assert.match(preview.details.rows[0][8], /Matches/);
+  const bytes = await exportModule.generateSpreadsheetFile(snapshot);
+  exportModule.validateSpreadsheetBytes(snapshot, bytes);
+  const workbook = require("xlsx").read(bytes, { type: "buffer", cellNF: true, cellStyles: true });
+  const lineItems = workbook.Sheets["Line items"];
+  assert.deepEqual([lineItems.D2.v, lineItems.E2.v, lineItems.F2.v, lineItems.G2.v, lineItems.H2.v], [4, 2.4, 9.6, 9.6, 0]);
+  assert.equal(lineItems.D2.z, "0.########;[Red]-0.########");
+  assert.equal(lineItems.I2.v, "Matches");
+});
+
+test("line discrepancy validation separates arithmetic, rounding and possible adjustments", () => {
+  const values = financial.validateDocumentLineItems([
+    { description: "Synthetic cable", quantity: "4", unitPrice: "2.30", amount: "9.60" },
+    { description: "Synthetic rounded item", quantity: "3", unitPrice: "0.34", amount: "1.01" },
+    { description: "Synthetic bottle deposit", quantity: "1", unitPrice: "1.00", amount: "1.25" },
+  ]);
+  assert.deepEqual(values.map(item => item.status), ["discrepancy", "rounding", "possible-adjustment"]);
+  assert.deepEqual(values[0].conflictingFields, ["quantity", "unit price", "printed amount"]);
+  assert.equal(financial.documentLineItemsNeedReanalysis([{ description: "Synthetic cable", quantity: "3", unitPrice: "2.14", amount: "6.42 7" }]), false);
+  assert.match(vision.financialDocumentSummary({ "document type": "Receipt", currency: "EUR" },
+    [{ description: "Synthetic cable", quantity: "3", unitPrice: "2.14 EUR", amount: "6.42 7" }], "Summarize this receipt"), /6\.42 EUR/);
+});
+
+test("invoice XLSX preserves printed values, exposes signed differences, and highlights conflicting rows without losing numeric formats", async () => {
+  const mismatch = { ...other, title: "Synthetic Parts Receipt", fields: { "document type": "Receipt", merchant: "Example Supply",
+    total: "9.60 EUR", currency: "EUR" }, lineItemsState: "UNCERTAIN", lineItems: [
+    { description: "Synthetic cable pack", quantity: "4", unitPrice: "2.30 EUR", amount: "9.60 EUR" },
+  ] };
+  const snapshot = exportModule.buildInvoiceExport([mismatch], new Date("2026-12-20T12:00:00Z"), "en");
+  assert.equal(snapshot.lineItems[0].amount, 9.6);
+  assert.equal(snapshot.lineItems[0].calculatedAmount, 9.2);
+  assert.equal(snapshot.lineItems[0].difference, -0.4);
+  assert.equal(snapshot.lineItems[0].validationStatus, "discrepancy");
+  const bytes = await exportModule.generateSpreadsheetFile(snapshot);
+  exportModule.validateSpreadsheetBytes(snapshot, bytes);
+  const XLSX = require("xlsx");
+  const workbook = XLSX.read(bytes, { type: "buffer", cellNF: true, cellStyles: true });
+  const sheet = workbook.Sheets["Line items"];
+  assert.deepEqual([sheet.D2.v, sheet.E2.v, sheet.F2.v, sheet.G2.v, sheet.H2.v], [4, 2.3, 9.6, 9.2, -0.4]);
+  assert.equal(sheet.D2.z, "0.########;[Red]-0.########");
+  assert.equal(sheet.E2.z, "#,##0.00;[Red]-#,##0.00");
+  assert.equal(sheet.I2.v, "Review");
+  assert.equal(sheet.J2.v.includes("differs"), true);
+  assert.equal(sheet.D2.s.fgColor.rgb, "FFF3D6");
+});
+
+test("direct one-request Excel conversion performs a targeted reread when first extraction conflicts", async () => {
+  const id = "123e4567-e89b-42d3-a456-426614174099";
+  const calls = [];
+  const client = { from(table) { return { select() { return this; }, eq() { return this; }, async maybeSingle() {
+    return { data: { id, user_id: "account-a", title: "Synthetic Receipt", file_name: "receipt.pdf" }, error: null };
+  } }; } };
+  const analyze = async (...args) => {
+    calls.push(args);
+    return { result: { perspective: "Synthetic receipt.", fields: { "document type": "Receipt", merchant: "Example Supply", total: "9.60 EUR", currency: "EUR" },
+      fieldStates: { total: "VERIFIED" }, lineItems: [{ description: "Synthetic cable pack", quantity: "4",
+        unitPrice: calls.length === 1 ? "2.30 EUR" : "2.40 EUR", amount: "9.60 EUR" }], risks: [], uncertainty: [] },
+      model: "synthetic-test-model", sourceVersion: "sha256:dddddddddddddddddddddddddddddddd",
+      usage: { inputTokens: 4, outputTokens: 3, totalTokens: 7 } };
+  };
+  const result = await directSource.prepareDirectSpreadsheetSource(client, "account-a", id, "Convert this receipt to Excel", undefined, undefined,
+    { analyze, now: new Date("2026-12-20T12:00:00Z") });
+  assert.equal(calls.length, 2);
+  assert.equal(result.document.lineItems[0].unitPrice, "2.40 EUR");
+  assert.equal(result.document.lineItemsState, "VERIFIED");
+  assert.equal(result.reanalyzed, true);
+  assert.equal(contracts.isSpreadsheetExportSnapshot(exportModule.buildInvoiceExport([result.document])), true);
 });
 
 test("structured invoice export keeps extracted values, normalizes an unambiguous German date and reports math issues", () => {
@@ -360,9 +489,13 @@ test("document recovery selects the newest bounded analysis and restores multi-s
 test("persistent direct-conversion evidence for the primary source survives a refresh", async () => {
   const message = { created_at: "2026-12-21T12:00:00.000Z", content: "Spreadsheet ready", metadata: {
     sourceDocumentId: invoice.id, sourceDocumentIds: [invoice.id],
+    structuredResponse: { perspective: "Fresh receipt evidence", fields: { "net amount": "42.70 EUR", vat: "8.11 EUR" }, lineItems: [], risks: [] },
     documentEvidence: [{ id: invoice.id, summary: "Fresh receipt evidence", fields: { "net amount": "42.70 EUR", vat: "8.11 EUR" },
       lineItems: [], risks: [], fieldStates: { "net amount": "VERIFIED", vat: "VERIFIED" },
-      fieldReferences: { vat: "Page 1" }, reanalysisAttempts: { vat: 1 }, source: "authorized-original" }],
+      fieldReferences: { vat: "Page 1" }, reanalysisAttempts: { vat: 1 }, source: "authorized-original",
+      sourceVersion: "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", lineItemsState: "UNCERTAIN",
+      fieldObservations: { vat: [{ value: "8.11 EUR", sourceVersion: "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee" }] },
+      lineItemObservations: [{ items: [{ description: "Synthetic item", quantity: "3", unitPrice: "2.70 EUR", amount: "8.11 EUR" }], sourceVersion: "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee" }] }],
   } };
   const restored = await persistent.loadPersistentDocumentContext(clientFor({ messages: [message], documents: [
     { id: invoice.id, user_id: "account-a", title: invoice.title, file_name: invoice.fileName },
@@ -371,6 +504,10 @@ test("persistent direct-conversion evidence for the primary source survives a re
   assert.equal(restored.documents[0].fieldStates.vat, "VERIFIED");
   assert.equal(restored.documents[0].fieldReferences.vat, "Page 1");
   assert.equal(restored.documents[0].reanalysisAttempts.vat, 1);
+  assert.equal(restored.documents[0].sourceVersion, "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee");
+  assert.equal(restored.documents[0].lineItemsState, "UNCERTAIN");
+  assert.equal(restored.documents[0].lineItemObservations[0].items[0].unitPrice, "2.70 EUR");
+  assert.equal(restored.documents[0].fieldObservations.vat[0].sourceVersion, "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee");
 });
 
 test("cross-conversation document retrieval is owner scoped, selects relevant product evidence and asks when ambiguous", async () => {
@@ -552,8 +689,9 @@ test("Vision reopens the authenticated private Office original instead of trusti
       documentType: "Receipt", merchant: "Synthetic Store", total: "77.00 EUR", currency: "EUR",
     } }) } }] });
   });
-  await vision.analyzeDocument(client, owner, id, "Extract the receipt", { selectedDocumentId: id, readOriginal: true,
+  const analysis = await vision.analyzeDocument(client, owner, id, "Extract the receipt", { selectedDocumentId: id, readOriginal: true,
     officeText: "Forged client text with 9999 EUR" }, [], false);
+  assert.match(analysis.sourceVersion, /^sha256:[a-f0-9]{32}$/);
   const userContent = JSON.stringify(sent.messages[1].content);
   assert.match(userContent, /Synthetic Store/);
   assert.match(userContent, /77\.00 EUR/);
@@ -609,7 +747,7 @@ test("conversation route requires persistent AI consent and stores document expo
   assert.match(route, /prepareDirectSpreadsheetSource\(supabase, userId, original, question/);
   assert.match(route, /selectedDocumentId: original/);
   assert.doesNotMatch(route, /reviewedFields: \[\.\.\.new Set/);
-  assert.match(route, /analyzeDocument\(supabase, userId, document\.id/);
+  assert.match(route, /analyzeDocumentWithVerification\(supabase, userId, document\.id/);
   assert.match(route, /sourceDocumentIds/);
   assert.match(route, /refreshedDocumentEvidence/);
   assert.match(route, /spreadsheetExport: spreadsheetSnapshot/);
@@ -625,7 +763,7 @@ test("conversation route requires persistent AI consent and stores document expo
   assert.match(workspace, /conversationId: conversation\.id/);
   assert.match(workspace, /isSpreadsheetExportSnapshot\(result\.spreadsheetExport\)/);
   assert.match(route, /spreadsheetIntent !== null\) \? undefined : await classifyOverview/);
-  assert.match(route, /runRequest\.input\.context, \[\], false\)/);
+  assert.match(route, /analyzeDocumentWithVerification\(supabase, userId, original,\s*runRequest\.input\.userMessage/);
   const resume = readFileSync("src/app/home/useConversation.ts", "utf8");
   assert.match(resume, /reverse\(\)\.find\(m => isPartnerResponse\(m\.metadata\?\.structuredResponse\)\)/);
   assert.match(resume, /sourceDocumentIds/);

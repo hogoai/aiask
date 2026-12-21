@@ -4,7 +4,8 @@ import { presentationFor } from "../../../../lib/ai/presentation";
 import { localClock, homeReply } from "../../../../lib/ai/temporal";
 import { productIntroduction } from "../../../../lib/ai/capabilities";
 import { discussNotePhoto } from "../../../../lib/workspace/note-vision";
-import { analyzeDocument } from "../../../../lib/documents/vision";
+import { analyzeDocumentWithVerification } from "../../../../lib/documents/document-verification";
+import { documentLineItemsNeedReanalysis } from "../../../../lib/documents/financial-consistency";
 import { prepareDirectSpreadsheetSource } from "../../../../lib/documents/direct-spreadsheet-source";
 import { DocumentError } from "../../../../lib/documents/visual-source";
 import { answerFromSpreadsheetArtifact, loadPersistentDocumentContext, loadPersistentSpreadsheetArtifact, PersistentDocumentContextError, trustedDocumentContextText, trustedSpreadsheetArtifactText } from "../../../../lib/documents/persistent-context";
@@ -687,19 +688,17 @@ export async function POST(request: NextRequest) {
             const refreshed: PersistedDocumentAnalysis[] = [];
             for (const document of persistentDocuments.slice(0, 2)) {
               const missingFields = documentFieldsMissing(question, document);
-              if (!missingFields.length) continue;
+              if (!missingFields.length && !documentLineItemsNeedReanalysis(document.lineItems)) continue;
               try {
-                const result = await analyzeDocument(supabase, userId, document.id,
-                  "Re-read the original and extract only the visible invoice or receipt type, issuer, dates, purchase or line items, net, VAT, total and payment status requested by the user. Mark unreadable or absent fields as unknown. Do not provide tax advice or infer missing values.",
-                  exchange.input.context, [], false, true);
-                if (!result.result) throw new Error("Document reanalysis did not return verified evidence.");
-                const updated = mergeDocumentEvidence(document, { summary: result.result.perspective.slice(0, 1600),
-                  fields: result.result.fields,
-                  lineItems: "lineItems" in result.result && result.result.lineItems?.length ? result.result.lineItems : [],
-                  risks: result.result.risks, coverage: result.result.perspective,
-                  fieldStates: "fieldStates" in result.result ? result.result.fieldStates : undefined,
-                  fieldReferences: "fieldReferences" in result.result ? result.result.fieldReferences : undefined }, missingFields);
-                refreshed.push(updated);
+                const checked = await analyzeDocumentWithVerification(supabase, userId, document.id,
+                  "Re-read the original and extract visible invoice or receipt fields requested by the user. Also verify each line's quantity, unit price and printed amount against the source. Mark unreadable or absent fields as unknown; do not infer missing values.",
+                  exchange.input.context, [], false, true, { prior: document, title: document.title, fileName: document.fileName });
+                if (!checked.document) throw new Error("Document reanalysis did not return verified evidence.");
+                refreshed.push(missingFields.length ? mergeDocumentEvidence(checked.document, {
+                  summary: checked.document.summary, fields: checked.document.fields, lineItems: checked.document.lineItems,
+                  risks: checked.document.risks, coverage: checked.document.coverage, fieldStates: checked.document.fieldStates,
+                  fieldReferences: checked.document.fieldReferences, sourceVersion: checked.document.sourceVersion,
+                }, missingFields) : checked.document);
               } catch {
                 console.warn("ai.document_context.original_reread_failed", {
                   requestId: requestId ?? userMessageId, conversationId,
@@ -926,7 +925,13 @@ export async function POST(request: NextRequest) {
       } : photoNote
         ? await discussNotePhoto(userId, photoNote, exchange.input.userMessage, storedHistory, clock.timeZone)
         : original
-        ? await analyzeDocument(supabase, userId, original, exchange.input.userMessage, exchange.input.context, storedHistory, false)
+        ? await (async () => {
+          const selected = persistentDocuments.find(document => document.id === original);
+          const checked = await analyzeDocumentWithVerification(supabase, userId, original, exchange.input.userMessage,
+            exchange.input.context, storedHistory, false, false, selected ? { prior: selected } : {});
+          if (checked.document) persistentDocuments = [checked.document];
+          return checked.analysis;
+        })()
         : calendarAnswer ? {
         answer: calendarAnswer, model: automatic ? "aiask-workspace" : "calendar", plannerChange: undefined, notesActions: undefined,
         usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
@@ -968,6 +973,8 @@ export async function POST(request: NextRequest) {
         id: document.id, perspective: document.summary, fields: document.fields, lineItems: document.lineItems, risks: document.risks,
         source: "authorized-original", method: "Vision-First source re-read", coverage: document.coverage,
         fieldStates: document.fieldStates, fieldReferences: document.fieldReferences, reanalysisAttempts: document.reanalysisAttempts,
+        sourceVersion: document.sourceVersion, lineItemsState: document.lineItemsState,
+        fieldObservations: document.fieldObservations, lineItemObservations: document.lineItemObservations,
       }));
       const saved = await saveAssistantMessage(
         supabase,
@@ -1013,8 +1020,10 @@ export async function POST(request: NextRequest) {
     if (!livePartnerId) return jsonError(400, "invalid_partner", "This conversation is unavailable. Reopen AI Partner.");
     runRequest.input.context = { ...runRequest.input.context, currentDate: clock.date, serverZone: clock.timeZone, homePreview: actionSuggestions };
     const structuredReply = localReply && "result" in localReply ? localReply : undefined;
+    const verifiedDocument = original ? await analyzeDocumentWithVerification(supabase, userId, original,
+      runRequest.input.userMessage, runRequest.input.context, [], false, false) : undefined;
     const completion = structuredReply ?? (original
-      ? await analyzeDocument(supabase, userId, original, runRequest.input.userMessage, runRequest.input.context, [], false)
+      ? verifiedDocument!.analysis
       : await runPartnerWithOpenAI(runRequest.input));
     if (!completion.result) throw new AIProviderError("The structured partner reply did not include its response fields.");
     const parsed = actionSuggestions ? homeReply(completion.result.perspective, runRequest.input.userMessage, clock.timeZone) : undefined;
@@ -1047,6 +1056,14 @@ export async function POST(request: NextRequest) {
       "structured_response",
       responseContent,
       { ...(original ? { sourceDocumentId: original } : {}),
+        ...(verifiedDocument?.document ? { documentEvidence: [{ id: verifiedDocument.document.id,
+          perspective: verifiedDocument.document.summary, fields: verifiedDocument.document.fields,
+          lineItems: verifiedDocument.document.lineItems, risks: verifiedDocument.document.risks,
+          source: "authorized-original", method: "Vision-First source read", coverage: verifiedDocument.document.coverage,
+          fieldStates: verifiedDocument.document.fieldStates, fieldReferences: verifiedDocument.document.fieldReferences,
+          reanalysisAttempts: verifiedDocument.document.reanalysisAttempts, sourceVersion: verifiedDocument.document.sourceVersion,
+          lineItemsState: verifiedDocument.document.lineItemsState, fieldObservations: verifiedDocument.document.fieldObservations,
+          lineItemObservations: verifiedDocument.document.lineItemObservations }] } : {}),
         ...(parsed?.proposal ? { proposal: parsed.proposal, actionRequestId: userMessageId } : {}),
         model: completion.model, usage: completion.usage, structuredResponse: completion.result,
         ...(contextReceipt ? { workspaceContextReceipt: contextReceipt } : {}) },

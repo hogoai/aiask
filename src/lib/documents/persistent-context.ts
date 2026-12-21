@@ -40,6 +40,32 @@ function safeFieldStates(value: unknown): Record<string, DocumentEvidenceState> 
 function safeFieldReferences(value: unknown) {
   return safeFields(value);
 }
+function safeSourceVersion(value: unknown) {
+  return typeof value === "string" && /^sha256:[a-f0-9]{32}$/i.test(value) ? value : undefined;
+}
+function safeFieldObservations(value: unknown): NonNullable<PersistedDocumentAnalysis["fieldObservations"]> {
+  if (!record(value)) return {};
+  return Object.fromEntries(Object.entries(value).slice(0, 40).flatMap(([key, observations]) => {
+    if (key.length > 100 || !Array.isArray(observations)) return [];
+    const items = observations.slice(-4).flatMap(item => {
+      if (!record(item) || typeof item.value !== "string") return [];
+      const sourceVersion = safeSourceVersion(item.sourceVersion);
+      return [{ value: item.value.slice(0, 180), ...(sourceVersion ? { sourceVersion } : {}),
+        ...(typeof item.sourceReference === "string" ? { sourceReference: item.sourceReference.slice(0, 120) } : {}) }];
+    });
+    return items.length ? [[key, items] as const] : [];
+  }));
+}
+function safeLineItemObservations(value: unknown): NonNullable<PersistedDocumentAnalysis["lineItemObservations"]> {
+  if (!Array.isArray(value)) return [];
+  return value.slice(-3).flatMap(item => {
+    if (!record(item) || !Array.isArray(item.items)) return [];
+    return [{ items: safeLineItems(item.items), ...(safeSourceVersion(item.sourceVersion) ? { sourceVersion: safeSourceVersion(item.sourceVersion) } : {}) }];
+  });
+}
+function safeLineItemsState(value: unknown): DocumentEvidenceState | undefined {
+  return typeof value === "string" && evidenceStates.has(value as DocumentEvidenceState) ? value as DocumentEvidenceState : undefined;
+}
 function safeAttempts(value: unknown) {
   if (!record(value)) return {};
   return Object.fromEntries(Object.entries(value).filter(([key, attempts]) => key.length <= 100 && Number.isInteger(attempts) && Number(attempts) >= 0)
@@ -92,7 +118,14 @@ export async function loadPersistentDocumentContext(
     }
     for (const id of ids) {
       const prior = byId.get(id);
-      const saved = (message.metadata.sourceDocumentId === id ? structured : undefined) ?? extractedById.get(id);
+      const structuredForId = message.metadata.sourceDocumentId === id ? structured : undefined;
+      const evidenceForId = extractedById.get(id);
+      const saved = structuredForId ? { ...(evidenceForId ?? {}), ...structuredForId,
+        ...(evidenceForId && record(evidenceForId) ? {
+          sourceVersion: evidenceForId.sourceVersion, lineItemsState: evidenceForId.lineItemsState,
+          fieldObservations: evidenceForId.fieldObservations, lineItemObservations: evidenceForId.lineItemObservations,
+          reanalysisAttempts: evidenceForId.reanalysisAttempts,
+        } : {}) } : evidenceForId;
       const savedFields = saved ? safeFields(saved.fields) : {};
       const savedLineItems = saved ? safeLineItems(saved.lineItems) : [];
       const savedRisks = saved ? safeList(saved.risks ?? saved.uncertainty) : [];
@@ -100,21 +133,30 @@ export async function loadPersistentDocumentContext(
       const savedFieldStates = saved ? safeFieldStates(saved.fieldStates) : {};
       const savedFieldReferences = saved ? safeFieldReferences(saved.fieldReferences) : {};
       const savedAttempts = saved ? safeAttempts(saved.reanalysisAttempts) : {};
+      const savedSourceVersion = saved ? safeSourceVersion(saved.sourceVersion) : undefined;
+      const savedLineItemsState = saved ? safeLineItemsState(saved.lineItemsState) : undefined;
+      const savedFieldObservations = saved ? safeFieldObservations(saved.fieldObservations) : {};
+      const savedLineItemObservations = saved ? safeLineItemObservations(saved.lineItemObservations) : [];
       const priorFields = prior?.fields ?? {};
       // Messages are newest-first. Keep the latest value for each field while
       // allowing an older extraction to fill fields the newer one omitted.
-      const fields = { ...savedFields, ...priorFields };
+      const sourceVersionChanged = Boolean(prior?.sourceVersion && savedSourceVersion && prior.sourceVersion !== savedSourceVersion);
+      const fields = sourceVersionChanged ? priorFields : { ...savedFields, ...priorFields };
       const summary = prior?.summary || (typeof saved?.perspective === "string" ? saved.perspective.slice(0, 1600) :
         typeof saved?.summary === "string" ? saved.summary.slice(0, 1600) : "");
       byId.set(id, { id, title: (message.metadata.sourceDocumentId === id ? metadataTitle : "") || prior?.title || "Previously analyzed document",
         fileName: prior?.fileName, createdAt: prior?.createdAt || (typeof message.created_at === "string" ? message.created_at : ""),
         exists: false, summary, fields,
-        lineItems: prior?.lineItems.length ? prior.lineItems : savedLineItems,
+        lineItems: prior?.lineItems.length ? prior.lineItems : sourceVersionChanged ? [] : savedLineItems,
         risks: prior?.risks.length ? prior.risks : savedRisks,
         coverage: summary || prior?.coverage || "",
         evidenceStatus: prior?.evidenceStatus ?? (saved?.source === "authorized-original" ? "fresh-source-read" : saved ? "saved-analysis" : undefined),
-        fieldStates: { ...savedFieldStates, ...(prior?.fieldStates ?? {}) },
-        fieldReferences: { ...savedFieldReferences, ...(prior?.fieldReferences ?? {}) },
+        fieldStates: sourceVersionChanged ? (prior?.fieldStates ?? {}) : { ...savedFieldStates, ...(prior?.fieldStates ?? {}) },
+        fieldReferences: sourceVersionChanged ? (prior?.fieldReferences ?? {}) : { ...savedFieldReferences, ...(prior?.fieldReferences ?? {}) },
+        sourceVersion: prior?.sourceVersion ?? savedSourceVersion,
+        lineItemsState: prior?.lineItemsState ?? (sourceVersionChanged ? undefined : savedLineItemsState),
+        fieldObservations: { ...savedFieldObservations, ...(prior?.fieldObservations ?? {}) },
+        lineItemObservations: [...(prior?.lineItemObservations ?? []), ...savedLineItemObservations].slice(-3),
         reanalysisAttempts: Object.fromEntries([...new Set([...Object.keys(savedAttempts), ...Object.keys(prior?.reanalysisAttempts ?? {})])]
           .map(key => [key, Math.max(savedAttempts[key] ?? 0, prior?.reanalysisAttempts?.[key] ?? 0)])),
         reviewedFields: prior?.reviewedFields?.length ? prior.reviewedFields : savedReviewedFields });
@@ -246,6 +288,12 @@ export function trustedDocumentContextText(documents: readonly PersistedDocument
       fieldStates: Object.fromEntries(Object.entries(document.fieldStates ?? {}).slice(0, fieldLimit)),
       fieldReferences: Object.fromEntries(Object.entries(document.fieldReferences ?? {}).slice(0, fieldLimit)),
       lineItems: document.lineItems.slice(0, 8).map(item => ({ ...item, description: item.description.slice(0, 100) })),
+      lineItemsState: document.lineItemsState,
+      fieldObservations: Object.fromEntries(Object.entries(document.fieldObservations ?? {}).slice(0, 8)
+        .map(([field, observations]) => [field, observations.slice(-3)])),
+      lineItemObservations: (document.lineItemObservations ?? []).slice(-2).map(observation => ({
+        items: observation.items.slice(0, 8).map(item => ({ ...item, description: item.description.slice(0, 100) })),
+      })),
       uncertainty: document.risks.slice(0, 4),
       coverage: (document.coverage.match(/Page\s+\d+\/\d+(?:\s*·\s*Page\s+\d+\/\d+)*/i)?.[0] ?? "") })),
   });

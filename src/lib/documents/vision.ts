@@ -1,5 +1,6 @@
 import { temporalInstructions } from "../ai/temporal";
 import "server-only";
+import { createHash } from "node:crypto";
 import type { createClient } from "../supabase/server";
 import { withOutputBudget, type OutputTask } from "../ai/output-budget";
 import { getModelConfiguration } from "../ai/openai";
@@ -12,6 +13,7 @@ import { extractPrivateOfficeText } from "./extract-private";
 import { DocumentError, visualSource, type SourcePart } from "./visual-source";
 import type { DocumentEvidenceState } from "./conversation-context";
 import { add, formatDecimal, multiply, parseCurrencyAmount, roundCurrency, subtract, validateFinancialValues } from "../tools/calculator";
+import { parseDocumentLineAmount } from "./financial-consistency";
 
 const extensions: Record<string, string> = {
   "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "application/pdf": "pdf",
@@ -119,7 +121,7 @@ function parseAnalysis(raw: string, coverage: string, question = "") {
     risks, uncertainty: risks, nextStep: suggestion || "Check the original before relying on these details.", hasSuggestion: !!suggestion };
 }
 
-function financialDocumentSummary(fields: Record<string, string>, lineItems: Array<{ description: string; quantity?: string; unitPrice?: string; amount?: string }>, question: string) {
+export function financialDocumentSummary(fields: Record<string, string>, lineItems: Array<{ description: string; quantity?: string; unitPrice?: string; amount?: string }>, question: string) {
   const type = fields["document type"] ?? "";
   const financial = /invoice|bill|receipt|rechnung|beleg|quittung|kassenbon|发票|收据|小票|账单/i.test(type) ||
     Boolean(fields["net amount"] || fields["vat"] || fields["gross amount"] || fields["total"] || lineItems.length);
@@ -130,17 +132,21 @@ function financialDocumentSummary(fields: Record<string, string>, lineItems: Arr
   const net = fields["net amount"] ?? fields.subtotal;
   const vat = fields.vat ?? fields["vat amount"];
   const gross = fields["gross amount"] ?? fields.total ?? fields.amount;
-  const validation = validateFinancialValues({ lines: lineItems.map(item => ({
+  const normalizedLines = lineItems.map(item => {
+    const parsed = parseDocumentLineAmount(item.amount ?? "", item.quantity, item.unitPrice);
+    return { ...item, amount: parsed.amount === null ? item.amount : String(parsed.amount), ambiguousSourceText: parsed.ambiguousSourceText };
+  });
+  const validation = validateFinancialValues({ lines: normalizedLines.map(item => ({
     quantity: item.quantity, unitPrice: item.unitPrice, printedAmount: item.amount,
   })), net: net ?? null, vat: vat ?? null, gross: gross ?? null,
     vatRatePercent: fields["vat rate"] ?? fields["tax rate"] ?? null });
-  const printedValues = lineItems.map(item => parseCurrencyAmount(item.amount));
+  const printedValues = normalizedLines.map(item => parseCurrencyAmount(item.amount));
   const completePrintedTotal = printedValues.length && printedValues.every((amount): amount is NonNullable<typeof amount> => amount !== null)
     ? roundCurrency(printedValues.reduce((total, amount) => add(total, amount), { coefficient: BigInt(0), scale: 0 })) : null;
   const netAmount = parseCurrencyAmount(net);
   const vatAmount = parseCurrencyAmount(vat);
   const grossAmount = parseCurrencyAmount(gross);
-  const lines = lineItems.length ? lineItems.map(item => {
+  const lines = normalizedLines.length ? normalizedLines.map(item => {
     const printed = parseCurrencyAmount(item.amount);
     const qty = parseCurrencyAmount(item.quantity);
     const price = parseCurrencyAmount(item.unitPrice);
@@ -157,6 +163,10 @@ function financialDocumentSummary(fields: Record<string, string>, lineItems: Arr
     ? `按数量 × 单价计算的明细合计：${display(validation.calculatedLineTotal)}。`
     : language === "de" ? `Calculated line-item total from quantity × unit price: ${display(validation.calculatedLineTotal)}.`
       : `Calculated line-item total from quantity × unit price: ${display(validation.calculatedLineTotal)}.`);
+  if (normalizedLines.some(item => item.ambiguousSourceText)) mathLines.push(language === "zh"
+    ? "含义不明确的金额末尾标记已保留供核对，未作为金额的一部分。"
+    : language === "de" ? "Ein mehrdeutiges nachgestelltes Betragszeichen wurde zur Prüfung erhalten und nicht als Betrag gewertet."
+      : "An ambiguous trailing amount marker was preserved for review and excluded from the numeric amount.");
   if (netAmount && vatAmount && grossAmount && validation.netPlusVat) {
     const matches = validation.netVatGrossMatches;
     mathLines.push(language === "zh"
@@ -196,16 +206,18 @@ export async function analyzeDocument(client: Awaited<ReturnType<typeof createCl
   if (!ext || row.storage_path !== owner + "/" + id + "." + ext)
     throw new DocumentError(415, "The file type or private storage path could not be verified.");
   let parts: SourcePart[];
+  let sourceBytes: Buffer;
   if (isOfficeDocumentMimeType(row.mime_type)) {
     // Reopen the owner's private stored file on the server. Client-provided
     // Office text is not treated as authoritative document evidence.
     const { data, error: storageError } = await client.storage.from(DOCUMENT_BUCKET).download(row.storage_path);
     if (storageError || !data || data.size !== row.byte_size)
       throw new DocumentError(409, "The original could not be read. Reopen the file and try again.");
+    sourceBytes = Buffer.from(await data.arrayBuffer());
     const file = new File([data], row.file_name ?? "document", { type: row.mime_type });
     if (!(await hasValidSignature(file, row.mime_type))) throw new DocumentError(415, "The original file signature could not be verified.");
     let text: string;
-    try { text = await extractPrivateOfficeText(Buffer.from(await data.arrayBuffer()), row.mime_type); }
+    try { text = await extractPrivateOfficeText(sourceBytes, row.mime_type); }
     catch { throw new DocumentError(422, "The original Office file could not be read safely. Reopen it and try again."); }
     if (text.length > MAX_EXTRACTED_CHARACTERS) throw new DocumentError(422, "The Office text exceeds the safe analysis limit.");
     parts = [{ label: "Private Office source text", text }];
@@ -213,14 +225,16 @@ export async function analyzeDocument(client: Awaited<ReturnType<typeof createCl
     const { data, error: storageError } = await client.storage.from(DOCUMENT_BUCKET).download(row.storage_path);
     if (storageError || !data || data.size !== row.byte_size)
       throw new DocumentError(409, "The original could not be read. Reopen the file and try again.");
+    sourceBytes = Buffer.from(await data.arrayBuffer());
     try {
-      parts = await visualSource(Buffer.from(await data.arrayBuffer()), row.mime_type, question, { highDetail });
+      parts = await visualSource(sourceBytes, row.mime_type, question, { highDetail });
     } catch (reason) {
       if (reason instanceof DocumentError) throw reason;
       throw new DocumentError(422, "Could not render the original. Try a clear photo or an unlocked PDF. No visual analysis was performed.");
     }
   }
-  return analyzeParts(parts, question, context, history, conversation);
+  const analysis = await analyzeParts(parts, question, context, history, conversation);
+  return { ...analysis, sourceVersion: `sha256:${createHash("sha256").update(sourceBytes).digest("hex").slice(0, 32)}` };
 }
 
 export async function analyzeParts(parts: SourcePart[], question: string, context?: AIASKContext, history: PartnerFollowUpMessage[] = [], conversation = false) {

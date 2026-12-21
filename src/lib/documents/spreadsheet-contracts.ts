@@ -4,7 +4,9 @@ export type InvoiceExportRecord = {
   currency: string; paymentMethod?: string; paymentStatus: string; outstandingAmount: number | null;
 };
 export type InvoiceExportLine = {
-  document: string; invoiceNumber: string; description: string; quantity: number | null; unitPrice: number | null; amount: number | null; calculatedAmount?: number | null;
+  document: string; invoiceNumber: string; description: string; quantity: number | null; unitPrice: number | null; amount: number | null;
+  calculatedAmount?: number | null; difference?: number | null;
+  validationStatus?: "matches" | "discrepancy" | "rounding" | "possible-adjustment" | "incomplete" | "conflict"; reviewNote?: string;
 };
 export type InvoiceExportField = {
   document: string; field: string; value: string; origin: "AI-extracted from source" | "Calculated by AIASK"; review: string; sourceReference?: string;
@@ -33,6 +35,7 @@ export type SpreadsheetExportSnapshot = {
 export type SpreadsheetPreview = {
   fileName: string; requestMessageId: string; columns: string[]; rows: string[][]; warnings: string[];
   kind?: "invoice" | "table" | "custom" | "template"; totalRows?: number; sizeBytes: number;
+  details?: { totalRows: number; columns: string[]; rows: string[][]; validationStatuses?: Array<InvoiceExportLine["validationStatus"]> };
 };
 
 export function isSpreadsheetPreview(value: unknown): value is SpreadsheetPreview {
@@ -41,12 +44,22 @@ export function isSpreadsheetPreview(value: unknown): value is SpreadsheetPrevie
   const columns = preview.columns;
   const rows = preview.rows;
   const warnings = preview.warnings;
+  const rawDetails = preview.details;
+  const details = rawDetails && typeof rawDetails === "object" && !Array.isArray(rawDetails) ? rawDetails as Record<string, unknown> : undefined;
   const fileNameValid = typeof preview.fileName === "string" &&
     (preview.kind === "table" ? /^AIASK-table-\d{8}\.xlsx$/.test(preview.fileName) :
       preview.kind === "invoice" ? /^AIASK-invoice-summary-\d{8}\.xlsx$/.test(preview.fileName) :
         preview.kind === "custom" || preview.kind === "template" ? /^AIASK-workbook-\d{8}-[0-9a-f]{8}\.xlsx$/.test(preview.fileName) :
           /^AIASK-(?:invoice-summary|table)-\d{8}\.xlsx$/.test(preview.fileName));
-  return fileNameValid &&
+  const detailColumns = details?.columns;
+  const detailRows = details?.rows;
+  const validationStatuses = details?.validationStatuses;
+  const detailsValid = rawDetails === undefined || (!!details && Number.isInteger(details.totalRows) && Number(details.totalRows) >= 0 && Number(details.totalRows) <= 120 &&
+    Array.isArray(detailColumns) && detailColumns.length >= 2 && detailColumns.length <= 12 && detailColumns.every(item => typeof item === "string" && item.length <= 80) &&
+    Array.isArray(detailRows) && detailRows.length <= 5 && detailRows.every(row => Array.isArray(row) && row.length === detailColumns.length && row.every(item => typeof item === "string" && item.length <= 500)) &&
+    (validationStatuses === undefined || (Array.isArray(validationStatuses) && validationStatuses.length === detailRows.length &&
+      validationStatuses.every(status => ["matches", "discrepancy", "rounding", "possible-adjustment", "incomplete", "conflict"].includes(String(status))))));
+  return fileNameValid && detailsValid &&
     typeof preview.requestMessageId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(preview.requestMessageId) &&
     (preview.kind === undefined || preview.kind === "invoice" || preview.kind === "table" || preview.kind === "custom" || preview.kind === "template") &&
     Number.isInteger(preview.sizeBytes) && Number(preview.sizeBytes) > 0 && Number(preview.sizeBytes) <= 10 * 1024 * 1024 &&
@@ -147,7 +160,10 @@ export function isSpreadsheetExportSnapshot(value: unknown): value is Spreadshee
       numeric(row, ["quantity", "unitPrice", "netAmount", "vat", "grossAmount", "outstandingAmount"]) &&
       ((row as Record<string, unknown>).vatRate === undefined || numeric(row, ["vatRate"]))) &&
     lineItems.length <= 120 && lineItems.every(row => strings(row, ["document", "invoiceNumber", "description"]) && numeric(row, ["quantity", "unitPrice", "amount"]) &&
-      ((row as Record<string, unknown>).calculatedAmount === undefined || numeric(row, ["calculatedAmount"]))) &&
+      ((row as Record<string, unknown>).calculatedAmount === undefined || numeric(row, ["calculatedAmount"])) &&
+      ((row as Record<string, unknown>).difference === undefined || numeric(row, ["difference"])) &&
+      ((row as Record<string, unknown>).validationStatus === undefined || ["matches", "discrepancy", "rounding", "possible-adjustment", "incomplete", "conflict"].includes(String((row as Record<string, unknown>).validationStatus))) &&
+      ((row as Record<string, unknown>).reviewNote === undefined || (typeof (row as Record<string, unknown>).reviewNote === "string" && String((row as Record<string, unknown>).reviewNote).length <= 500))) &&
     fields.length <= 400 && fields.every(row => strings(row, ["document", "field", "value", "review"]) && !!row && typeof row === "object" &&
       ["AI-extracted from source", "Calculated by AIASK"].includes(String((row as Record<string, unknown>).origin)) &&
       ((row as Record<string, unknown>).sourceReference === undefined || (typeof (row as Record<string, unknown>).sourceReference === "string" && String((row as Record<string, unknown>).sourceReference).length <= 120))) &&

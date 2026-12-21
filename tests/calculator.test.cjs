@@ -10,6 +10,7 @@ require.extensions[".ts"] = (mod, path) => mod._compile(ts.transpileModule(readF
 }).outputText, path);
 Module._load = function (request, ...args) { return original.call(this, request, ...args); };
 const calculator = require("../src/lib/tools/calculator.ts");
+const documentContext = require("../src/lib/documents/conversation-context.ts");
 Module._load = original;
 require.extensions[".ts"] = loader;
 
@@ -94,8 +95,7 @@ test("document note textarea remains usable without horizontal overflow", () => 
 });
 
 test("direct document spreadsheet routing outranks generic workbook creation only for a selected source", () => {
-  const context = require("../src/lib/documents/conversation-context.ts");
-  assert.equal(context.classifySelectedDocumentSpreadsheetIntent("Make an Excel workbook", true), "document");
-  assert.equal(context.classifySelectedDocumentSpreadsheetIntent("Create a blank expense workbook", true), "create");
-  assert.equal(context.classifySelectedDocumentSpreadsheetIntent("Make an Excel workbook", false), "create");
+  assert.equal(documentContext.classifySelectedDocumentSpreadsheetIntent("Make an Excel workbook", true), "document");
+  assert.equal(documentContext.classifySelectedDocumentSpreadsheetIntent("Create a blank expense workbook", true), "create");
+  assert.equal(documentContext.classifySelectedDocumentSpreadsheetIntent("Make an Excel workbook", false), "create");
 });

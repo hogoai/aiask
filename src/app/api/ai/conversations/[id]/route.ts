@@ -174,9 +174,37 @@ export async function POST(request: NextRequest, context: RouteContext) {
           ...(typeof line.unitPrice === "string" ? { unitPrice: line.unitPrice.slice(0, 80) } : {}),
           ...(typeof line.amount === "string" ? { amount: line.amount.slice(0, 80) } : {}) }];
       }) : [];
+      const sourceVersion = typeof item.sourceVersion === "string" && /^sha256:[a-f0-9]{32}$/i.test(item.sourceVersion) ? item.sourceVersion : undefined;
+      const lineItemsState = typeof item.lineItemsState === "string" &&
+        ["NOT_EXTRACTED", "NOT_PRESENT", "UNREADABLE", "UNCERTAIN", "ACCESS_DENIED", "VERIFIED"].includes(item.lineItemsState)
+        ? item.lineItemsState : undefined;
+      const fieldObservations = isRecord(item.fieldObservations) ? Object.fromEntries(Object.entries(item.fieldObservations).slice(0, 40).flatMap(([key, observations]) => {
+        if (key.length > 100 || !Array.isArray(observations)) return [];
+        const values = observations.slice(-4).flatMap((observation: unknown) => {
+          if (!isRecord(observation) || typeof observation.value !== "string") return [];
+          return [{ value: observation.value.slice(0, 180),
+            ...(typeof observation.sourceVersion === "string" && /^sha256:[a-f0-9]{32}$/i.test(observation.sourceVersion) ? { sourceVersion: observation.sourceVersion } : {}),
+            ...(typeof observation.sourceReference === "string" ? { sourceReference: observation.sourceReference.slice(0, 120) } : {}) }];
+        });
+        return values.length ? [[key, values] as const] : [];
+      })) : {};
+      const lineItemObservations = Array.isArray(item.lineItemObservations) ? item.lineItemObservations.slice(-3).flatMap((observation: unknown) => {
+        if (!isRecord(observation) || !Array.isArray(observation.items)) return [];
+        const items = observation.items.slice(0, 30).flatMap((line: unknown) => {
+          if (!isRecord(line) || typeof line.description !== "string") return [];
+          return [{ description: line.description.slice(0, 240),
+            ...(typeof line.quantity === "string" ? { quantity: line.quantity.slice(0, 80) } : {}),
+            ...(typeof line.unitPrice === "string" ? { unitPrice: line.unitPrice.slice(0, 80) } : {}),
+            ...(typeof line.amount === "string" ? { amount: line.amount.slice(0, 80) } : {}) }];
+        });
+        return [{ items, ...(typeof observation.sourceVersion === "string" && /^sha256:[a-f0-9]{32}$/i.test(observation.sourceVersion)
+          ? { sourceVersion: observation.sourceVersion } : {}) }];
+      }) : [];
       return [{ id: item.id, perspective: typeof item.perspective === "string" ? item.perspective.slice(0, 1600) : "",
         fields, lineItems, risks: Array.isArray(item.risks) ? item.risks.filter((risk): risk is string => typeof risk === "string").slice(0, 4) : [],
-        source: "authorized-original", method: "Vision-First source re-read", coverage: typeof item.coverage === "string" ? item.coverage.slice(0, 500) : "" }];
+        source: "authorized-original", method: "Vision-First source re-read", coverage: typeof item.coverage === "string" ? item.coverage.slice(0, 500) : "",
+        ...(sourceVersion ? { sourceVersion } : {}), ...(lineItemsState ? { lineItemsState } : {}),
+        fieldObservations, lineItemObservations }];
     });
     if (evidence.length !== reply.documentEvidence.length) return jsonError(400, "invalid_reply", "The saved document evidence could not be verified.");
     if (evidence.length) metadata.documentEvidence = evidence;

@@ -1,3 +1,9 @@
+import { documentLineDiscrepancies, lineItemsMatch, type SourceLineItem } from "./financial-consistency";
+
+export type PersistedDocumentLineItem = SourceLineItem;
+export type DocumentFieldObservation = { value: string; sourceVersion?: string; sourceReference?: string };
+export type DocumentLineItemObservation = { items: PersistedDocumentLineItem[]; sourceVersion?: string };
+
 export type PersistedDocumentAnalysis = {
   id: string;
   title: string;
@@ -6,13 +12,18 @@ export type PersistedDocumentAnalysis = {
   exists: boolean;
   summary: string;
   fields: Record<string, string>;
-  lineItems: Array<{ description: string; quantity?: string; unitPrice?: string; amount?: string }>;
+  lineItems: PersistedDocumentLineItem[];
   risks: string[];
   coverage: string;
   evidenceStatus?: "saved-analysis" | "fresh-source-read";
   fieldStates?: Record<string, DocumentEvidenceState>;
   fieldReferences?: Record<string, string>;
   reanalysisAttempts?: Record<string, number>;
+  /** Content hash of the authorized source bytes, persisted in conversation metadata. */
+  sourceVersion?: string;
+  lineItemsState?: DocumentEvidenceState;
+  fieldObservations?: Record<string, DocumentFieldObservation[]>;
+  lineItemObservations?: DocumentLineItemObservation[];
   /** Legacy field retained for reading old conversation metadata only. */
   reviewedFields?: string[];
 };
@@ -139,20 +150,36 @@ export function documentFieldsMissing(message: string, document: PersistedDocume
 /** Merge a fresh source read without replacing a conflicting prior source fact. */
 export function mergeDocumentEvidence(
   prior: PersistedDocumentAnalysis,
-  fresh: Pick<PersistedDocumentAnalysis, "summary" | "fields" | "lineItems" | "risks" | "coverage" | "fieldStates" | "fieldReferences">,
+  fresh: Pick<PersistedDocumentAnalysis, "summary" | "fields" | "lineItems" | "risks" | "coverage" | "fieldStates" | "fieldReferences" | "sourceVersion">,
   attemptedFields: readonly string[] = [],
 ): PersistedDocumentAnalysis {
-  const fields = { ...prior.fields };
-  const fieldStates = { ...(prior.fieldStates ?? {}) };
-  const fieldReferences = { ...(prior.fieldReferences ?? {}) };
+  const differentSourceVersion = Boolean(prior.sourceVersion && fresh.sourceVersion && prior.sourceVersion !== fresh.sourceVersion);
+  const fields = differentSourceVersion ? {} : { ...prior.fields };
+  const fieldStates = differentSourceVersion ? {} : { ...(prior.fieldStates ?? {}) };
+  const fieldReferences = differentSourceVersion ? {} : { ...(prior.fieldReferences ?? {}) };
   const risks = [...prior.risks, ...fresh.risks];
+  const fieldObservations = Object.fromEntries(Object.entries(prior.fieldObservations ?? {}).map(([key, observations]) => [key, [...observations]]));
+  if (differentSourceVersion) {
+    for (const [field, value] of Object.entries(prior.fields)) {
+      const observed = fieldObservations[field] ?? [];
+      if (!observed.some(item => item.value === value && item.sourceVersion === prior.sourceVersion))
+        fieldObservations[field] = [...observed, { value, sourceVersion: prior.sourceVersion }].slice(-4);
+    }
+    risks.push("The private source file changed. Fields from the prior file version remain recorded separately and are not used as current evidence.");
+  }
   const findPriorKey = (field: string) => Object.keys(fields).find(key => aliasesFor(field).includes(normalizedField(key)));
   for (const [field, value] of Object.entries(fresh.fields)) {
     if (!value.trim() || /^(?:unknown|n\/a|not applicable|null|-|none)$/i.test(value.trim())) continue;
     const key = findPriorKey(field);
     if (key && fields[key].trim() && fields[key].trim() !== value.trim()) {
+      const observations = fieldObservations[key] ?? [{ value: fields[key], ...(prior.sourceVersion ? { sourceVersion: prior.sourceVersion } : {}) }];
+      if (!observations.some(item => item.value === value && item.sourceVersion === fresh.sourceVersion))
+        observations.push({ value, ...(fresh.sourceVersion ? { sourceVersion: fresh.sourceVersion } : {}),
+          ...(fresh.fieldReferences?.[field] ? { sourceReference: fresh.fieldReferences[field] } : {}) });
+      fieldObservations[key] = observations.slice(-4);
       fieldStates[key] = "UNCERTAIN";
-      risks.push(`A fresh check gave a different value for ${key}; the saved value was kept for verification.`);
+      if (differentSourceVersion) fields[key] = value;
+      risks.push(`A fresh source read gave a different value for ${key}; both observations are retained for review.`);
       continue;
     }
     fields[key ?? field] = value;
@@ -171,14 +198,50 @@ export function mergeDocumentEvidence(
   for (const field of attemptedFields) {
     const key = Object.keys(reanalysisAttempts).find(name => aliasesFor(field).includes(normalizedField(name))) ?? field;
     reanalysisAttempts[key] = Math.min(MAX_DOCUMENT_FIELD_REANALYSIS_ATTEMPTS, (reanalysisAttempts[key] ?? 0) + 1);
-    if (!fieldStates[key]) fieldStates[key] = "NOT_EXTRACTED";
+    if (normalizedField(field) !== "line items" && !fieldStates[key]) fieldStates[key] = "NOT_EXTRACTED";
   }
-  const freshItemsDiffer = prior.lineItems.length > 0 && fresh.lineItems.length > 0 && JSON.stringify(prior.lineItems) !== JSON.stringify(fresh.lineItems);
-  if (freshItemsDiffer) risks.push("A fresh check returned different line items; the saved items were kept for verification.");
-  return { ...prior, summary: fresh.summary || prior.summary, fields,
-    lineItems: prior.lineItems.length ? prior.lineItems : fresh.lineItems,
+  const lineItemObservations = [...(prior.lineItemObservations ?? [])];
+  if (differentSourceVersion && prior.lineItems.length && !lineItemObservations.some(item => item.sourceVersion === prior.sourceVersion))
+    lineItemObservations.push({ items: prior.lineItems, ...(prior.sourceVersion ? { sourceVersion: prior.sourceVersion } : {}) });
+  if (differentSourceVersion && fresh.lineItems.length) lineItemObservations.push({ items: fresh.lineItems, ...(fresh.sourceVersion ? { sourceVersion: fresh.sourceVersion } : {}) });
+  let lineItems = differentSourceVersion ? fresh.lineItems : prior.lineItems.length ? prior.lineItems : fresh.lineItems;
+  let lineItemsState: DocumentEvidenceState | undefined = differentSourceVersion
+    ? fresh.lineItems.length ? documentLineDiscrepancies(fresh.lineItems).length ? "UNCERTAIN" : "VERIFIED" : "NOT_EXTRACTED"
+    : prior.lineItemsState;
+  const freshItemsDiffer = prior.lineItems.length > 0 && fresh.lineItems.length > 0 && !lineItemsMatch(prior.lineItems, fresh.lineItems);
+  const lineItemsAttempted = attemptedFields.some(field => normalizedField(field) === "line items");
+  if (freshItemsDiffer) {
+    if (!lineItemObservations.some(item => lineItemsMatch(item.items, prior.lineItems) && item.sourceVersion === prior.sourceVersion))
+      lineItemObservations.push({ items: prior.lineItems, ...(prior.sourceVersion ? { sourceVersion: prior.sourceVersion } : {}) });
+    if (!lineItemObservations.some(item => lineItemsMatch(item.items, fresh.lineItems) && item.sourceVersion === fresh.sourceVersion))
+      lineItemObservations.push({ items: fresh.lineItems, ...(fresh.sourceVersion ? { sourceVersion: fresh.sourceVersion } : {}) });
+    const priorNeedsReview = documentLineDiscrepancies(prior.lineItems).length > 0;
+    const freshNeedsReview = documentLineDiscrepancies(fresh.lineItems).length > 0;
+    if ((priorNeedsReview && !freshNeedsReview) || differentSourceVersion) {
+      lineItems = fresh.lineItems;
+      lineItemsState = freshNeedsReview ? "UNCERTAIN" : "VERIFIED";
+      risks.push(differentSourceVersion
+        ? "The source file changed. New line-item observations are shown separately from the prior source version."
+        : "A high-detail source recheck resolved the prior line-item arithmetic conflict; the earlier observation remains available for review.");
+    } else {
+      lineItemsState = "UNCERTAIN";
+      risks.push("A fresh high-detail check returned different line items; both observations are retained and the earlier values remain displayed until the conflict is resolved.");
+    }
+  } else if (lineItemsAttempted && documentLineDiscrepancies(lineItems).length) {
+    lineItemsState = "UNCERTAIN";
+    risks.push("A high-detail recheck still found a quantity, unit-price or printed-amount conflict. No value was silently replaced.");
+  } else if (lineItemsAttempted && fresh.lineItems.length && !documentLineDiscrepancies(fresh.lineItems).length) {
+    lineItemsState = "VERIFIED";
+    if (lineItemObservations.length) risks.push("A high-detail source recheck confirmed the displayed line-item values; earlier differing observations remain available for review.");
+  } else if (!lineItemsState && lineItems.length && !documentLineDiscrepancies(lineItems).length) {
+    lineItemsState = "VERIFIED";
+  }
+  return { ...prior, summary: fresh.summary || prior.summary, fields, lineItems,
     risks: [...new Set(risks)].slice(0, 8), coverage: fresh.coverage || prior.coverage,
-    evidenceStatus: "fresh-source-read", fieldStates, fieldReferences, reanalysisAttempts };
+    evidenceStatus: "fresh-source-read", fieldStates, fieldReferences, reanalysisAttempts,
+    sourceVersion: fresh.sourceVersion ?? prior.sourceVersion, lineItemsState,
+    ...(Object.keys(fieldObservations).length ? { fieldObservations } : {}),
+    ...(lineItemObservations.length ? { lineItemObservations: lineItemObservations.slice(-3) } : {}) };
 }
 
 export function requestsSpreadsheetExport(message: string) {
