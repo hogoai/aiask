@@ -259,19 +259,26 @@ export function classifySpreadsheetIntent(message: string): SpreadsheetIntent | 
     /^(?:kannst du|kann aiask) (?:excel|tabellen|arbeitsmappen)(?:[- ]dateien)? (?:erstellen|machen|exportieren)\??$/i.test(q);
   if (capability) return "capability";
 
-  const document = /\b(?:invoice|receipt|bill|document|letter|rechnung|beleg|quittung)\b|(?:发票|收据|小票|账单|文件|信件)/iu.test(q) &&
+  const documentSource = /\b(?:invoice|receipt|bill|letter|rechnung|beleg|quittung)\b|\b(?:this|that|attached|selected|original)\s+(?:document|file)\b|发票|收据|小票|账单|信件|附件|(?:这份|该|原始|所选)(?:文件|文档)/iu.test(q);
+  const workbookTarget = /\b(?:excel|xlsx|spreadsheet|workbook|tabelle|arbeitsmappe)\b|表格|工作簿/iu.test(q);
+  const document = documentSource &&
     /\b(?:convert|turn|export|make|create|put|organize|format)\b|\b(?:in|into|to)\s+(?:an?\s+)?(?:excel|spreadsheet|workbook)\b|(?:转成|转换|做成|整理成|导出|生成).{0,20}(?:excel|表格)|(?:excel|表格).{0,20}(?:发票|收据|账单)|\b(?:umwandeln|exportieren|in excel|als excel)\b|\b(?:mach|erstelle|wandle).{0,80}\b(?:rechnung|beleg)\b.{0,50}\b(?:excel|tabelle)\b/i.test(q);
-  if (document) return "document";
+  const readingIntoWorkbook = documentSource && workbookTarget &&
+    /\b(?:read|extract|scan|transcribe|recognize|analyse|analyze|lies|lese|extrahiere|erkenne|analysiere)\b|识别|读取|提取|抄录|分析/iu.test(q);
+  if (document || readingIntoWorkbook) return "document";
 
   const modify = /\b(?:add|insert|remove|delete|rename|change|update|reorder|sort|format|edit|translate)\b.{0,90}\b(?:column|row|sheet|worksheet|header|cell|vat|tax|excel|spreadsheet|workbook|price|prices|product|items?)\b|\b(?:column|row|sheet|worksheet|header|cell|product\s+prices?)\b.{0,90}\b(?:add|insert|remove|delete|rename|change|update|reorder|sort|format|edit|translate)\b|(?:添加|增加|删除|移除|修改|调整|更改|排序|翻译).{0,28}(?:列|行|工作表|表格|商品|产品|价格)|(?:列|行|工作表|表格|商品|产品|价格).{0,28}(?:添加|增加|删除|移除|修改|调整|更改|排序|翻译)|\b(?:sortiere|ordne|übersetze)\b.{0,90}\b(?:preis|preise|produkt|artikel|spalte|tabelle|arbeitsmappe)\b/iu.test(q);
   const targetedCell = /\b(?:set|write|put|fill|replace)\b.{0,80}\b(?:cell|[A-Z]{1,2}[2-9]\d*)\b|(?:单元格|[A-Z]{1,2}\d+).{0,30}(?:写入|填入|改为|设置|修改)|(?:写入|填入|插入|新增).{0,30}(?:行|单元格)|\b(?:füge|schreibe|setze|trage|ändere)\b.{0,80}\b(?:zeile|zelle|spalte|[A-Z]{1,2}[2-9]\d*)\b/iu.test(q);
-  if (modify || targetedCell) return "modify";
+  const sortBy = workbookTarget && /(?:按照|根据|依据|按)[^。！？]{1,60}(?:排序|排列)/u.test(q);
+  if (modify || targetedCell || sortBy) return "modify";
+
+  // Delivery verbs can accompany a request that creates a workbook.
+  const creating = /\b(?:create|make|build|generate|design)\b.{0,100}\b(?:excel|xlsx|spreadsheet|workbook|template|table)\b|\b(?:excel|xlsx|spreadsheet|workbook|template)\b.{0,100}\b(?:create|make|build|generate|design)\b|\b(?:erstelle|mach|baue|generiere|gestalte)\b.{0,100}\b(?:excel|tabelle|arbeitsmappe|vorlage)\b|\b(?:excel|tabelle|arbeitsmappe|vorlage)\b.{0,100}\b(?:erstellen|machen|bauen|generieren|gestalten)\b|(?:请|帮我|麻烦)?(?:制作|创建|生成|做一份|做个|建立|设计).{0,100}(?:excel|xlsx|表格|电子表格)|(?:excel|xlsx|表格|电子表格).{0,100}(?:制作|创建|生成|模板|空白)/iu.test(q);
+  if (creating) return "create";
 
   const exporting = /\b(?:export|download|save)\b.{0,80}\b(?:the|this|above|previous|existing|current|new|updated|modified)?\s*(?:excel|xlsx|spreadsheet|workbook|table|file|tabelle|datei)\b|\b(?:excel|xlsx|spreadsheet|workbook|table|file|tabelle|datei)\b.{0,80}\b(?:export|download|save)\b|\b(?:download|export|save|open)\s+(?:it|that|this|the\s+latest\s+one)\b|(?:导出|下载|保存|重新生成|再生成).{0,30}(?:上面|之前|现有|这个|这张|当前|刚才|刚生成的)?(?:excel|表格|文件|工作簿)?|(?:excel|表格|文件|工作簿).{0,30}(?:导出|下载|保存)|(?:请用|用|以).{0,20}(?:excel|表格).{0,25}(?:方式|格式)?(?:罗列|整理|呈现|列出|输出)|\b(?:lade|exportiere|speichere|öffne)\s+(?:es|die\s+datei|die\s+arbeitsmappe)\b/iu.test(q);
   if (exporting) return "export";
 
-  const creating = /\b(?:create|make|build|generate|design)\b.{0,100}\b(?:excel|xlsx|spreadsheet|workbook|template|table)\b|\b(?:excel|xlsx|spreadsheet|workbook|template)\b.{0,100}\b(?:create|make|build|generate|design)\b|\b(?:erstelle|mach|baue|generiere|gestalte)\b.{0,100}\b(?:excel|tabelle|arbeitsmappe|vorlage)\b|\b(?:excel|tabelle|arbeitsmappe|vorlage)\b.{0,100}\b(?:erstellen|machen|bauen|generieren|gestalten)\b|(?:请|帮我|麻烦)?(?:制作|创建|生成|做一份|做个|建立|设计).{0,100}(?:excel|xlsx|表格|电子表格)|(?:excel|xlsx|表格|电子表格).{0,100}(?:制作|创建|生成|模板|空白)/iu.test(q);
-  if (creating) return "create";
   return null;
 }
 
@@ -282,7 +289,7 @@ export function classifySelectedDocumentSpreadsheetIntent(message: string, selec
   const explicitlyBlank = /\b(?:blank|empty|template|expense template|empty workbook)\b|(?:空白|模板|费用模板)/iu.test(message);
   if (intent === "create" && explicitlyBlank) return intent;
   const asksForWorkbook = /\b(?:excel|xlsx|spreadsheet|workbook|table)\b|(?:excel|表格|电子表格|工作簿)/iu.test(message);
-  const asksToConvert = /\b(?:convert|turn|make|create|export|put|extract|copy|transcribe)\b|(?:转换|转成|做成|导出|抄录|整理|罗列)/iu.test(message);
+  const asksToConvert = /\b(?:convert|turn|make|create|generate|export|put|extract|copy|transcribe|erstelle|wandle|extrahiere)\b|(?:转换|转成|做成|生成|导出|抄录|整理|罗列)/iu.test(message);
   return asksForWorkbook && asksToConvert ? "document" : intent;
 }
 
@@ -296,7 +303,8 @@ export function referencesPreviousSpreadsheetArtifact(message: string) {
 }
 
 /** Retrieval of a saved version must never fall back to reanalysis or a new export. */
-export function requestsSavedSpreadsheetDownload(message: string) {
+export function requestsSavedSpreadsheetDownload(message: string, primary = classifySpreadsheetIntent(message)) {
+  if (primary !== null && primary !== "export") return false;
   const q = message.normalize("NFKC");
   if (!referencesPreviousSpreadsheetArtifact(q)) return false;
   return /\b(?:find|retrieve|locate|open|show|download|where|finde|suche|öffne|hole|herunterladen|lade)\b|找到|找出|查找|打开|取回|下载|在哪里|在哪儿/iu.test(q) ||

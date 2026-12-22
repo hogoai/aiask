@@ -322,3 +322,51 @@ test("production Chinese commands sort and translate through the API, then retri
       XLSX.utils.sheet_to_json(parentFile.Sheets[sheet], { header: 1 }));
   }
 });
+
+test("the first document conversion creates a downloadable workbook when the user requests delivery", async t => {
+  t.mock.method(global, "fetch", () => assert.fail("This conversion uses the already authorized, complete receipt analysis."));
+  const requests = [
+    "请识别这张采购账单上的全部信息，生成包含商品明细、净额、增值税及总金额的 Excel 表格，并提供下载。",
+    "Read this purchase receipt, generate an Excel workbook of line items, net amount, VAT and gross total, and give me a download link.",
+    "Lies diesen Beleg und erstelle eine Excel-Tabelle mit Artikelpositionen, Nettowert, Umsatzsteuer und Bruttobetrag zum Download.",
+  ];
+  for (const question of requests) {
+    db.ai_conversation_messages.length = 0;
+    db.ai_conversation_messages.push({ id: crypto.randomUUID(), conversation_id: originalConversation, user_id: owner,
+      created_at: new Date(clock += 1000).toISOString(), role: "assistant", kind: "follow_up", status: "completed", content: "Receipt read.",
+      metadata: { sourceDocumentId: documentId, structuredResponse: { perspective: "Receipt read.",
+        fields: { "document type": "receipt", merchant: "Synthetic Example Merchant", product: "Winkel",
+          "net amount": "23.95 EUR", vat: "4.55 EUR", "gross amount": "28.50 EUR", currency: "EUR", "vat rate": "19%" },
+        lineItems: [{ description: "Winkel", quantity: "3", unitPrice: "9.50", amount: "28.50" }] },
+      } });
+    const result = await send(question, originalConversation);
+    const payload = await result.json();
+    assert.equal(result.status, 200, JSON.stringify(payload.error));
+    assert.equal(payload.spreadsheetPreview.artifactVersion, 1);
+    assert.deepEqual(payload.spreadsheetExport.sourceDocumentIds, [documentId]);
+    assert.equal(payload.spreadsheetArtifactReference, undefined);
+    const file = await getFile(payload.spreadsheetPreview, originalConversation);
+    assert.equal(file.status, 200);
+    const workbook = XLSX.read(Buffer.from(await file.arrayBuffer()), { type: "buffer" });
+    assert.equal(workbook.Sheets["Invoice summary"].I2.v, 23.95);
+    assert.equal(workbook.Sheets["Invoice summary"].K2.v, 4.55);
+    assert.equal(workbook.Sheets["Invoice summary"].L2.v, 28.5);
+    assert.equal(workbook.Sheets["Line items"].C2.v, "Winkel");
+  }
+});
+
+test("creating and downloading a new workbook stays independent of a prior edit", async t => {
+  db.ai_conversation_messages.length = 0;
+  t.mock.method(global, "fetch", () => assert.fail("Blank expense templates are generated locally."));
+  await seedInvoice();
+  db.ai_conversation_messages.push({ id: crypto.randomUUID(), conversation_id: originalConversation, user_id: owner,
+    created_at: new Date(clock += 1000).toISOString(), role: "user", kind: "follow_up", status: "completed", content: "Sort by unit price descending" });
+  const result = await send("Create a new blank daily business expense Excel workbook and provide a download link.", originalConversation);
+  const payload = await result.json();
+  assert.equal(result.status, 200, JSON.stringify(payload.error));
+  assert.equal(payload.spreadsheetPreview.kind, "template");
+  assert.equal(payload.spreadsheetPreview.artifactVersion, 1);
+  assert.notEqual(payload.spreadsheetPreview.artifactId, originalRequest);
+  assert.deepEqual(payload.spreadsheetExport.sourceDocumentIds, []);
+  assert.equal((await getFile(payload.spreadsheetPreview, originalConversation)).status, 200);
+});

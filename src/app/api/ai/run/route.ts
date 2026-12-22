@@ -12,7 +12,7 @@ import { answerFromSpreadsheetArtifact, loadPersistentDocumentContext, loadPersi
 import { classifySelectedDocumentSpreadsheetIntent, documentFieldsMissing, mergeDocumentEvidence, referencesPreviousDocument, referencesPreviousSpreadsheetArtifact, referencesRecentDocument, requestsSavedSpreadsheetDownload, requestedDocumentFields, spreadsheetLanguage, type PersistedDocumentAnalysis } from "../../../../lib/documents/conversation-context";
 import { buildConversationTableExport, buildInvoiceExport, generateSpreadsheetFile, previewInvoiceExport, validateSpreadsheetBytes } from "../../../../lib/documents/invoice-export";
 import { createWorkbookFromRequest, planSpreadsheetOperations, spreadsheetCapabilityText, translateProductRows, validateExistingWorkbook } from "../../../../lib/documents/spreadsheet-generation";
-import { executeSpreadsheetEdits, parseSpreadsheetEditPlan, parseSpreadsheetEditPlans, spreadsheetEditWorksheet, spreadsheetSortDiagnostic, SpreadsheetEditError } from "../../../../lib/documents/spreadsheet-edit";
+import { executeSpreadsheetEdits, parseSpreadsheetEditPlans, spreadsheetEditWorksheet, spreadsheetSortDiagnostic, SpreadsheetEditError } from "../../../../lib/documents/spreadsheet-edit";
 import { attachSpreadsheetArtifact } from "../../../../lib/documents/spreadsheet-artifact";
 import type { SpreadsheetArtifactReference, SpreadsheetExportSnapshot, SpreadsheetPreview } from "../../../../lib/documents/spreadsheet-contracts";
 import { calculateArithmeticQuestion } from "../../../../lib/tools/calculator";
@@ -277,12 +277,13 @@ export async function POST(request: NextRequest) {
   const selectedOriginal = runRequest.input.context?.readOriginal && selectedDocumentId;
   const parsedSpreadsheetPlans = parseSpreadsheetEditPlans(question);
   const detectedSpreadsheetIntent = classifySelectedDocumentSpreadsheetIntent(question, Boolean(selectedOriginal));
-  const savedSpreadsheetDownload = requestsSavedSpreadsheetDownload(question) && !(selectedOriginal && detectedSpreadsheetIntent === "document");
+  const savedSpreadsheetDownload = !parsedSpreadsheetPlans.length &&
+    requestsSavedSpreadsheetDownload(question, detectedSpreadsheetIntent);
   const spreadsheetIntent = detectedSpreadsheetIntent === "capability" ? "capability"
     : parsedSpreadsheetPlans.length || detectedSpreadsheetIntent === "modify" ? "modify"
       : savedSpreadsheetDownload ? "export"
         : detectedSpreadsheetIntent ?? (referencesPreviousSpreadsheetArtifact(question) ? "export" : null);
-  const original = savedSpreadsheetDownload || spreadsheetIntent === "modify" ? undefined : selectedOriginal;
+  const original = savedSpreadsheetDownload || spreadsheetIntent === "modify" || spreadsheetIntent === "create" ? undefined : selectedOriginal;
   const deploymentCommit = /^[a-f0-9]{7,64}$/i.test(process.env.VERCEL_GIT_COMMIT_SHA ?? "") ? process.env.VERCEL_GIT_COMMIT_SHA : null;
   const spreadsheetRequest = spreadsheetIntent !== null && spreadsheetIntent !== "capability";
   const documentReferenceRequest = spreadsheetIntent !== "create" && spreadsheetIntent !== "capability" && referencesPreviousDocument(question);
@@ -640,15 +641,21 @@ export async function POST(request: NextRequest) {
       if (historyError) throw historyError;
       const spreadsheetMessages = spreadsheetRequest ? (storedMessages ?? []).filter(message => message.role === "assistant" &&
         message.status === "completed" && typeof message.content === "string" && message.content.trim() && !message.metadata?.workspaceContextReceipt) : [];
-      const artifactReference = referencesPreviousSpreadsheetArtifact(question);
-      const artifactFactQuestion = Boolean(access === true && exchange.input.conversationId && requestedDocumentFields(question).length > 0);
+      const makesNewWorkbook = spreadsheetIntent === "document" || spreadsheetIntent === "create";
+      const artifactReference = !makesNewWorkbook && referencesPreviousSpreadsheetArtifact(question);
+      const artifactFactQuestion = !makesNewWorkbook && Boolean(access === true && exchange.input.conversationId && requestedDocumentFields(question).length > 0);
+      const genericFileFollowUp = /^(?:please\s+)?(?:generate|create|make|prepare|download|export|give\s+me)\s+(?:(?:the|a|an|new|updated|modified|final)\s+)*(?:excel|xlsx|spreadsheet|workbook|file)(?:\s+file)?[.!?\s]*$/iu.test(question) ||
+        /^(?:请|帮我|麻烦)?(?:重新)?(?:生成|创建|给我|导出|下载)(?:一下|一个|一份|新的|更新后的|修改后的)*(?:excel|xlsx|表格|工作簿|文件)(?:文件)?[。！？\s]*$/iu.test(question) ||
+        /^(?:bitte\s+)?(?:erstelle|generiere|exportiere|lade|gib\s+mir)\s+(?:(?:die|eine|neue|aktualisierte)\s+)*(?:excel|xlsx|tabelle|arbeitsmappe|datei)(?:\s+datei)?[.!?\s]*$/iu.test(question);
+      const explicitlyNewWorkbook = /\b(?:new|blank|empty|template|neue[nrs]?|leer[e]?)\b|空白|模板|新的|新建/iu.test(question);
+      const genericCreateFollowUp = spreadsheetIntent === "create" && genericFileFollowUp && !explicitlyNewWorkbook;
       if ((artifactReference || artifactFactQuestion || spreadsheetIntent === "modify" || spreadsheetIntent === "export") && access !== true) {
         await setUserMessageStatus(supabase, userId, userMessageId, "failed");
         return jsonError(403, "access_required", "Enable AI Data Access in Settings to use or modify a saved workbook.", undefined,
           { conversationId, userMessageId, historySaved: true });
       }
       let persistentArtifact: Awaited<ReturnType<typeof loadPersistentSpreadsheetArtifact>> = null;
-      if (spreadsheetRequest || artifactReference || artifactFactQuestion) {
+      if ((!makesNewWorkbook && (spreadsheetRequest || artifactReference || artifactFactQuestion)) || genericCreateFollowUp) {
         try {
           persistentArtifact = await loadPersistentSpreadsheetArtifact(supabase, userId, conversationId,
             question, { crossConversation: artifactReference, timeZone: zone });
@@ -665,17 +672,7 @@ export async function POST(request: NextRequest) {
         }
       }
       let resolvedSpreadsheetIntent = spreadsheetIntent;
-      const previousUserMessage = (storedMessages ?? []).find(message => message.role === "user" && message.status === "completed" &&
-        typeof message.content === "string" && message.id !== userMessageId);
-      const previousTurnModifiedWorkbook = Boolean(previousUserMessage &&
-        (parseSpreadsheetEditPlan(previousUserMessage.content) || classifySelectedDocumentSpreadsheetIntent(previousUserMessage.content, false) === "modify"));
-      const asksForExplicitBlank = /\b(?:blank|empty|template|expense template|empty workbook)\b|(?:空白|模板|费用模板)|\b(?:leere|leer|vorlage)\b/iu.test(question);
-      const genericFileFollowUp = /^(?:please\s+)?(?:generate|create|make|prepare|download|export|give\s+me)\s+(?:(?:the|a|an|new|updated|modified|final)\s+)*(?:excel|xlsx|spreadsheet|workbook|file)(?:\s+file)?[.!?\s]*$/iu.test(question) ||
-        /^(?:请|帮我|麻烦)?(?:重新)?(?:生成|创建|给我|导出|下载)(?:一下|一个|一份|新的|更新后的|修改后的)*(?:excel|xlsx|表格|工作簿|文件)(?:文件)?[。！？\s]*$/iu.test(question) ||
-        /^(?:bitte\s+)?(?:erstelle|generiere|exportiere|lade|gib\s+mir)\s+(?:(?:die|eine|neue|aktualisierte)\s+)*(?:excel|xlsx|tabelle|arbeitsmappe|datei)(?:\s+datei)?[.!?\s]*$/iu.test(question);
-      if (spreadsheetIntent === "create" && persistentArtifact && !asksForExplicitBlank &&
-          (previousTurnModifiedWorkbook || genericFileFollowUp))
-        resolvedSpreadsheetIntent = "export";
+      if (genericCreateFollowUp && persistentArtifact) resolvedSpreadsheetIntent = "export";
       if (persistentArtifact && resolvedSpreadsheetIntent === "export" && access !== true) {
         await setUserMessageStatus(supabase, userId, userMessageId, "failed");
         return jsonError(403, "access_required", "Enable AI Data Access in Settings to retrieve a saved workbook.", undefined,
@@ -695,7 +692,7 @@ export async function POST(request: NextRequest) {
         : undefined;
       const spreadsheetSourceMessage = tableSourceMessage;
       const retrievingSavedArtifact = resolvedSpreadsheetIntent === "export" && (persistentArtifact || savedSpreadsheetDownload);
-      const needsStoredDocument = Boolean(!retrievingSavedArtifact && resolvedSpreadsheetIntent !== "modify" && ordinary && !selectedIdeaId && !original &&
+      const needsStoredDocument = Boolean(!retrievingSavedArtifact && resolvedSpreadsheetIntent !== "modify" && resolvedSpreadsheetIntent !== "create" && ordinary && !selectedIdeaId && !original &&
         (documentReferenceRequest || resolvedSpreadsheetIntent === "document" ||
           (access === true && exchange.input.conversationId && requestedDocumentFields(question).length > 0)));
       const needsRelatedDocumentEvidence = Boolean(!retrievingSavedArtifact && resolvedSpreadsheetIntent !== "modify" &&

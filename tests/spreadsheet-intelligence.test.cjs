@@ -40,6 +40,30 @@ test("spreadsheet requests distinguish capability, create, existing-table export
   assert.equal(context.requestsSpreadsheetExport("Create a daily business expense spreadsheet"), true);
 });
 
+test("delivery verbs do not override the primary workbook operation", () => {
+  const cases = [
+    ["Create a new Excel workbook for parts inventory and give me a download link.", "create"],
+    ["创建一份维修记录 Excel 表格，完成后让我下载。", "create"],
+    ["请生成一个新的 Excel 文件，并提供下载。", "create"],
+    ["Create a new Excel document and give me its download link.", "create"],
+    ["Erstelle eine Arbeitsmappe für den Teilebestand und stelle sie zum Download bereit.", "create"],
+    ["Read this purchase receipt and generate an Excel workbook of the line items, net, VAT, and total; provide a download.", "document"],
+    ["请识别这张采购账单上的全部信息，生成包含商品明细、净额、增值税及总金额的 Excel 表格，并提供下载。", "document"],
+    ["Lies diesen Beleg und erstelle eine Excel-Tabelle mit Netto, Umsatzsteuer und Bruttobetrag zum Download.", "document"],
+    ["Sort the workbook by unit price and give me the updated XLSX download.", "modify"],
+    ["按原文金额排序并提供修改后的 Excel 下载。", "modify"],
+    ["Sortiere die Excel-Positionen nach Preis und stelle die neue Version zum Download bereit.", "modify"],
+    ["Download the latest Excel workbook.", "export"],
+    ["请下载最新版本的 Excel。", "export"],
+    ["Finde die zuletzt erstellte Excel-Datei zum Herunterladen.", null],
+  ];
+  for (const [question, primary] of cases) {
+    assert.equal(context.classifySpreadsheetIntent(question), primary, question);
+    assert.equal(context.requestsSavedSpreadsheetDownload(question), primary === "export" || primary === null, question);
+  }
+  assert.equal(context.classifySelectedDocumentSpreadsheetIntent("Generate an Excel workbook from this and send the download link.", true), "document");
+});
+
 test("blank daily expense request creates a styled, validated XLSX with formulas and no invented records", async () => {
   const generated = await generation.createWorkbookFromRequest("请帮我制作一份空白的每日业务开支Excel表格。", requestId, now);
   assert.equal(generated.model, "aiask-template");

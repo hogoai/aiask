@@ -120,10 +120,10 @@
 .ch-export-table:not(.ch-export-table--compact) table { width: max-content; min-width: 100%; table-layout: auto; }
 .ch-export-table--details table { min-width: 1120px; }
 .ch-export-detail-heading { margin: 12px 0 6px !important; color: var(--ink) !important; font-weight: 600 !important; }
-.ch-export-table--compact table { min-width: 100%; table-layout: fixed; }
+.ch-export-table--compact table { min-width: 100%; table-layout: auto; }
 .ch-export-table--compact :is(th,td) { max-width: none; padding: 7px 5px; }
 .ch-export :is(th,td) { text-align: left; vertical-align: top; border-bottom: 1px solid var(--edge); padding: 7px 8px; max-width: 220px; overflow-wrap: anywhere; }
-.ch-export .ch-export-cell--financial { white-space: nowrap; overflow-wrap: normal; }
+.ch-export .ch-export-cell--financial { min-width: 76px; max-width: none; white-space: nowrap; overflow-wrap: normal; font-variant-numeric: tabular-nums; }
 .ch-export .ch-export-cell--financial:not(:first-child) { text-align: right; }
 .ch-export .ch-export-cell--nowrap { white-space: nowrap; min-width: 104px; overflow-wrap: normal; }
 .ch-export .ch-export-row--review td { background: #fffaf0; }
