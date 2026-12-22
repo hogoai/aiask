@@ -251,6 +251,18 @@ export function requestsSpreadsheetExport(message: string) {
 
 export type SpreadsheetIntent = "capability" | "create" | "export" | "document" | "modify";
 
+/** A delivery or correction of data already discussed, rather than a blank-workbook request. */
+export function requestsConversationTableWorkbook(message: string) {
+  const q = message.normalize("NFKC").trim();
+  if (/\b(?:blank|empty|template|new workbook|new spreadsheet)\b|空白|模板|新建|新的工作簿|\b(?:leer|vorlage|neue arbeitsmappe)\b/iu.test(q)) return false;
+  return /^(?:(?:please|can you|could you)\s+)?(?:generate|create|make|prepare|export)\s+(?:(?:a|an|the)\s+)?(?:downloadable\s+)?(?:excel|xlsx|spreadsheet|workbook)(?:\s+file)?(?:\s+(?:for\s+)?download)?[.!?\s]*$/iu.test(q) ||
+    /^(?:请|帮我|麻烦)?(?:生成|创建|制作|导出)(?:一个|一份|可以下载的|可下载的|能够下载的|可供下载的|能下载的|下载的|成)?(?:excel|xlsx|表格|电子表格|工作簿)(?:文件)?(?:并提供下载|供下载|下载)?[。！？\s]*$/iu.test(q) ||
+    /^(?:bitte\s+)?(?:erstelle|generiere|exportiere)\s+(?:eine?\s+)?(?:herunterladbare?\s+)?(?:excel(?:-datei)?|xlsx(?:-datei)?|tabelle|arbeitsmappe)(?:\s+zum\s+download)?[.!?\s]*$/iu.test(q) ||
+    /^(?:当然)?(?:要|请|得)?(?:把|将)?(?:那些|这些|上面(?:的)?|之前(?:的)?|刚才(?:的)?)?(?:数值|数据|内容|明细)(?:写|填|放)(?:进|入|到)?(?:去|进去|里面|表格|excel|文件)?(?:呀|啊|吧)?[。！？\s]*$/iu.test(q) ||
+    /^(?:put|fill|write|include)\s+(?:the|those|these)?\s*(?:values|data|numbers|rows)\s+(?:in|into|to)\s+(?:it|the\s+(?:file|workbook|spreadsheet|excel))(?:\s+file)?[.!?\s]*$/iu.test(q) ||
+    /^(?:schreib|füge|trage)\s+(?:die\s+)?(?:werte|daten|zahlen)\s+(?:in|ein|in\s+die)\s+(?:datei|tabelle|excel-datei|arbeitsmappe)[.!?\s]*$/iu.test(q);
+}
+
 export function classifySpreadsheetIntent(message: string): SpreadsheetIntent | null {
   const q = message.normalize("NFKC").trim();
   const capability = /^(?:can|could|would) you (?:create|make|generate|build) (?:an? )?(?:excel|spreadsheet|workbook)(?: files?|s)?\??$/i.test(q) ||

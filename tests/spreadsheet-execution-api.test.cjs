@@ -421,3 +421,60 @@ test("creating and downloading a new workbook stays independent of a prior edit"
   assert.deepEqual(payload.spreadsheetExport.sourceDocumentIds, []);
   assert.equal((await getFile(payload.spreadsheetPreview, originalConversation)).status, 200);
 });
+
+test("conversation table becomes the downloaded XLSX and a later values request keeps the populated artifact", async t => {
+  db.ai_conversation_messages.length = 0;
+  db.ai_conversations.splice(0, db.ai_conversations.length, { id: originalConversation, user_id: owner, partner_role: "guide" });
+  const table = "| 商品 | 数量 | 单价 | 行总金额 |\n| --- | ---: | ---: | ---: |\n| 角码 | 2 | 4.25 | 8.50 |\n| 螺丝 | 3 | 1.20 | 3.60 |";
+  db.ai_conversation_messages.push({ id: crypto.randomUUID(), conversation_id: originalConversation, user_id: owner,
+    created_at: new Date(clock += 1000).toISOString(), role: "assistant", kind: "follow_up", status: "completed",
+    content: `采购单明细：\n${table}`, metadata: { workspaceContextReceipt: { sources: {} }, sourceDocumentId: documentId } });
+  t.mock.method(global, "fetch", () => assert.fail("Exporting the conversation table must not call the model."));
+
+  const response = await send("请生成可以下载的EXCEL文件", originalConversation);
+  const payload = await response.json();
+  assert.equal(response.status, 200, JSON.stringify(payload.error));
+  assert.equal(payload.spreadsheetPreview.kind, "table");
+  assert.equal(payload.spreadsheetPreview.totalRows, 2);
+  assert.deepEqual(payload.spreadsheetExport.sourceDocumentIds, [documentId]);
+  assert.equal(payload.spreadsheetExport.artifact.version, 1);
+  const downloaded = await getFile(payload.spreadsheetPreview, originalConversation);
+  assert.equal(downloaded.status, 200);
+  const workbook = XLSX.read(Buffer.from(await downloaded.arrayBuffer()), { type: "buffer" });
+  assert.deepEqual(XLSX.utils.sheet_to_json(workbook.Sheets["Conversation data"], { header: 1 }),
+    [["商品", "数量", "单价", "行总金额"], ["角码", "2", "4.25", "8.50"], ["螺丝", "3", "1.20", "3.60"]]);
+  const again = await send("当然要把数值写进去呀", originalConversation);
+  const repeated = await again.json();
+  assert.equal(again.status, 200, JSON.stringify(repeated.error));
+  assert.equal(repeated.spreadsheetPreview.artifactId, payload.spreadsheetPreview.artifactId);
+  assert.equal(db.ai_conversation_messages.filter(row => row.metadata?.spreadsheetExport).length, 1);
+  const lookup = await send("Find and download the latest Excel file");
+  const retrieved = await lookup.json();
+  assert.equal(lookup.status, 200, JSON.stringify(retrieved.error));
+  assert.equal(retrieved.spreadsheetPreview.artifactId, payload.spreadsheetPreview.artifactId);
+  access = false;
+  assert.equal((await getFile(payload.spreadsheetPreview, originalConversation)).status, 403);
+  access = true;
+});
+
+test("a values correction replaces a blank template with a populated child version", async t => {
+  db.ai_conversation_messages.length = 0;
+  db.ai_conversations.splice(0, db.ai_conversations.length, { id: originalConversation, user_id: owner, partner_role: "guide" });
+  db.ai_conversation_messages.push({ id: crypto.randomUUID(), conversation_id: originalConversation, user_id: owner,
+    created_at: new Date(clock += 1000).toISOString(), role: "assistant", kind: "follow_up", status: "completed",
+    content: "| Item | Amount |\n| --- | ---: |\n| Synthetic part | 14.75 |", metadata: {} });
+  t.mock.method(global, "fetch", () => assert.fail("Blank template and conversation table export are local operations."));
+  const blank = await (await send("Create a new blank daily business expense Excel workbook", originalConversation)).json();
+  assert.equal(blank.spreadsheetPreview.kind, "template");
+  const correctionResponse = await send("当然要把数值写进去呀", originalConversation);
+  const corrected = await correctionResponse.json();
+  assert.equal(correctionResponse.status, 200, JSON.stringify(corrected.error));
+  assert.equal(corrected.spreadsheetPreview.kind, "table");
+  assert.equal(corrected.spreadsheetPreview.artifactVersion, 2);
+  assert.equal(corrected.spreadsheetExport.artifact.parentArtifactId, blank.spreadsheetPreview.artifactId);
+  const file = await getFile(corrected.spreadsheetPreview, originalConversation);
+  assert.equal(file.status, 200);
+  const workbook = XLSX.read(Buffer.from(await file.arrayBuffer()), { type: "buffer" });
+  assert.equal(workbook.Sheets["Conversation data"].B2.v, "14.75");
+  assert.equal((await getFile(blank.spreadsheetPreview, originalConversation)).status, 200);
+});

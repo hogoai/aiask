@@ -40,6 +40,17 @@ test("spreadsheet requests distinguish capability, create, existing-table export
   assert.equal(context.requestsSpreadsheetExport("Create a daily business expense spreadsheet"), true);
 });
 
+test("table delivery and value corrections are distinguished from explicit blank templates", () => {
+  for (const question of ["Generate a downloadable Excel file.", "Put the values into the Excel file.",
+    "请生成可以下载的EXCEL文件", "当然要把数值写进去呀", "Erstelle eine herunterladbare Excel-Datei."]) {
+    assert.equal(context.requestsConversationTableWorkbook(question), true, question);
+  }
+  for (const question of ["Create a new blank Excel workbook", "请生成一个空白Excel模板",
+    "Erstelle eine leere Excel-Vorlage"]) {
+    assert.equal(context.requestsConversationTableWorkbook(question), false, question);
+  }
+});
+
 test("delivery verbs do not override the primary workbook operation", () => {
   const cases = [
     ["Create a new Excel workbook for parts inventory and give me a download link.", "create"],

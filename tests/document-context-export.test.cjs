@@ -961,7 +961,7 @@ test("conversation route requires persistent AI consent and stores document expo
   assert.match(route, /refreshedDocumentEvidence/);
   assert.match(route, /spreadsheetExport: spreadsheetSnapshot/);
   assert.match(route, /spreadsheetSourceMessage/);
-  assert.match(route, /buildConversationTableExport\(spreadsheetSourceContent/);
+  assert.match(route, /buildConversationTableExport\(spreadsheetSourceMessage\.content/);
   assert.match(route, /spreadsheetSnapshot\.kind === "table"/);
   assert.match(route, /spreadsheetModel \?\? "aiask-structured-export"/);
   assert.match(route, /loadPersistentSpreadsheetArtifact/);
