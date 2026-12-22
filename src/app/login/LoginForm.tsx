@@ -139,7 +139,9 @@ export default function LoginForm({ configured, nextPath, errorCode }: { configu
 
   return <>
     {!configured && <div className="auth-setup" role="note"><b>Preview mode — account service not connected</b><p>You can view the sign-in form, but no code can be sent and no account can be created until Supabase is configured. Setup instructions are in the project README.</p></div>}
-    {errorCode && <p className="auth-message error" role="alert">{errorCode === "setup" ? "Authentication setup is incomplete." : "Sign-in could not be completed. Please try again."}</p>}
+    {errorCode && <p className="auth-message error" role="alert">{errorCode === "setup" ? "Authentication setup is incomplete." :
+      errorCode === "verification" ? "Your session could not be verified. Check your connection, then sign in again." :
+        "Sign-in could not be completed. Please try again."}</p>}
     {step === "email" ? <form className="auth-form" onSubmit={submitEmail}>
       <label htmlFor="auth-email">EMAIL ADDRESS</label>
       <input id="auth-email" type="email" readOnly={busy} autoComplete="email" required value={email} onChange={event => setEmail(event.target.value)} placeholder="you@example.com" />

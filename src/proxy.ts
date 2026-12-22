@@ -31,12 +31,22 @@ export async function proxy(request: NextRequest) {
     },
   });
 
-  const { data, error } = await supabase.auth.getClaims();
-  const claims = data?.claims;
-  if (!claims || error) {
+  let claims: unknown;
+  let verificationFailed = false;
+  try {
+    const result = await supabase.auth.getClaims();
+    claims = result.data?.claims;
+    verificationFailed = Boolean(result.error);
+  } catch {
+    // Fail closed when Auth cannot be reached. A thrown network/configuration
+    // error must not turn a private route into an unhandled page exception.
+    verificationFailed = true;
+  }
+  if (!claims || verificationFailed) {
     const next = `${request.nextUrl.pathname}${request.nextUrl.search}`;
     const loginUrl = new URL("/login", request.url);
     loginUrl.searchParams.set("next", next);
+    if (verificationFailed) loginUrl.searchParams.set("error", "verification");
     const redirect = NextResponse.redirect(loginUrl);
     response.cookies.getAll().forEach(cookie => redirect.cookies.set(cookie));
     return redirect;

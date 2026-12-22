@@ -496,3 +496,18 @@ test("a values correction replaces a blank template with a populated child versi
   assert.equal(workbook.Sheets["Conversation data"].B2.v, "14.75");
   assert.equal((await getFile(blank.spreadsheetPreview, originalConversation)).status, 200);
 });
+
+test("historical workbook conversations remain readable while experimental downloads are disabled", async () => {
+  process.env.AIASK_EXPERIMENTAL_SPREADSHEETS = "false";
+  try {
+    const response = await restore(new NextRequest(`https://example.invalid/ai/conversations/${originalConversation}`),
+      { params: Promise.resolve({ id: originalConversation }) });
+    assert.equal(response.status, 200);
+    const { conversation } = await response.json();
+    const saved = conversation.messages.find(message => message.metadata?.spreadsheetExport?.artifact?.version === 2);
+    assert.ok(saved, "A saved historical artifact should survive the feature gate");
+    assert.equal((await getFile(saved.metadata.spreadsheetPreview, originalConversation)).status, 403);
+  } finally {
+    process.env.AIASK_EXPERIMENTAL_SPREADSHEETS = "true";
+  }
+});
