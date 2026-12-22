@@ -3,7 +3,7 @@ import "server-only";
 import { createHash } from "node:crypto";
 import type { createClient } from "../supabase/server";
 import { withOutputBudget, type OutputTask } from "../ai/output-budget";
-import { getModelConfiguration } from "../ai/openai";
+import { requestDeepSeekChatCompletion, getModelConfiguration, type ChatCompletionContent } from "../ai/openai";
 import { capabilityInstructions } from "../ai/capabilities";
 import { partnerInstructions } from "../ai/role-router";
 import { PARTNER_ROLE_ID, type AIASKContext, type PartnerFollowUpMessage } from "../ai/contracts";
@@ -243,7 +243,7 @@ export async function analyzeParts(parts: SourcePart[], question: string, contex
     throw new DocumentError(503, "Private document analysis requires the DeepSeek API endpoint.");
   if (parts.reduce((sum, p) => sum + (p.jpeg?.length ?? 0), 0) > 6 * 1024 * 1024)
     throw new DocumentError(413, "These images are too large to analyze together. Upload a smaller section.");
-  const content: unknown[] = [{ type: "text", text: JSON.stringify({ question,
+  const content: Exclude<ChatCompletionContent, string> = [{ type: "text", text: JSON.stringify({ question,
     history: history.slice(-6).map(item => ({ role: item.role, content: item.content.slice(0, 900) })),
     priorDocumentEvidence: context?.priorDocumentEvidence,
     records: context?.workspaceSnapshot?.records.filter(record => record.source !== "document") }) }];
@@ -262,12 +262,9 @@ export async function analyzeParts(parts: SourcePart[], question: string, contex
       const prompt = attempt.retry ? system + (conversation
         ? " Answer the central question in a few short sentences."
         : " Keep the JSON compact. One sentence summary, only the most important fields, no repetition. Close the object.") : system;
-      const response = await fetch(baseUrl + "/chat/completions", {
-        method: "POST", cache: "no-store", redirect: "error", signal,
-        headers: { Authorization: "Bearer " + apiKey, "Content-Type": "application/json" },
-        body: JSON.stringify({ model, stream: false, max_tokens: attempt.limit, thinking: { type: "disabled" },
-          ...(conversation ? {} : { response_format: { type: "json_object" } }),
-          messages: [{ role: "system", content: prompt }, { role: "user", content }] }),
+      const response = await requestDeepSeekChatCompletion({ baseUrl, apiKey, model }, {
+        messages: [{ role: "system", content: prompt }, { role: "user", content }],
+        signal, maxTokens: attempt.limit, json: !conversation, disableThinking: true,
       });
       attempt.received(response);
       if (!response.ok) {

@@ -103,6 +103,24 @@ function getFile(preview, conversationId, version = preview.artifactVersion) {
   return download(new NextRequest(`https://example.invalid/spreadsheet?${query}`), { params: Promise.resolve({ id: conversationId }) });
 }
 
+async function seedInvoice(withCodes = false) {
+  const date = new Date(clock);
+  const snapshot = attachSpreadsheetArtifact(buildInvoiceExport([{
+    id: documentId, title: "Synthetic receipt", fileName: "synthetic.png",
+    createdAt: date.toISOString(), exists: true, fields: { "document type": "receipt", "gross amount": "28.50 EUR", "currency": "EUR" },
+    lineItems: [{ description: withCodes ? "Winkel WX-20" : "Winkel", quantity: "2", unitPrice: "3.00", amount: "6.00" },
+      { description: "Schraube", quantity: "1", unitPrice: "12.50", amount: "12.50" },
+      { description: "Schelle", quantity: "5", unitPrice: "2.00", amount: "10.00" }],
+    summary: "Synthetic hardware", risks: [], coverage: "Photo",
+  }], date, "en"), { id: originalRequest, ownerId: owner, conversationId: originalConversation, createdAt: date.toISOString() });
+  const originalPreview = previewInvoiceExport(snapshot, originalRequest, await generateSpreadsheetFile(snapshot));
+  db.ai_conversation_messages.push({ id: crypto.randomUUID(), user_id: owner, conversation_id: originalConversation,
+    role: "assistant", kind: "follow_up", status: "completed", reply_to_message_id: originalRequest, created_at: date.toISOString(),
+    content: "Synthetic workbook", metadata: { spreadsheetExport: snapshot, spreadsheetPreview: originalPreview } });
+
+  return { snapshot, originalPreview };
+}
+
 test("actual run, restore and download handlers edit the same saved invoice and reopen the new XLSX", async t => {
   const oldKey = process.env.DEEPSEEK_API_KEY;
   process.env.DEEPSEEK_API_KEY = "fixture";
@@ -126,19 +144,7 @@ test("actual run, restore and download handlers edit the same saved invoice and 
     return Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify(response) } }] });
   });
 
-  const date = new Date(clock);
-  const snapshot = attachSpreadsheetArtifact(buildInvoiceExport([{
-    id: documentId, title: "Synthetic receipt", fileName: "synthetic.png",
-    createdAt: date.toISOString(), exists: true, fields: { "document type": "receipt", "gross amount": "28.50 EUR", "currency": "EUR" },
-    lineItems: [{ description: "Winkel", quantity: "2", unitPrice: "3.00", amount: "6.00" },
-      { description: "Schraube", quantity: "1", unitPrice: "12.50", amount: "12.50" },
-      { description: "Schelle", quantity: "5", unitPrice: "2.00", amount: "10.00" }],
-    summary: "Synthetic hardware", risks: [], coverage: "Photo",
-  }], date, "en"), { id: originalRequest, ownerId: owner, conversationId: originalConversation, createdAt: date.toISOString() });
-  const originalPreview = previewInvoiceExport(snapshot, originalRequest, await generateSpreadsheetFile(snapshot));
-  db.ai_conversation_messages.push({ id: crypto.randomUUID(), user_id: owner, conversation_id: originalConversation,
-    role: "assistant", kind: "follow_up", status: "completed", reply_to_message_id: originalRequest, created_at: date.toISOString(),
-    content: "Synthetic workbook", metadata: { spreadsheetExport: snapshot, spreadsheetPreview: originalPreview } });
+  const { originalPreview } = await seedInvoice();
 
   const recoveredResponse = await send("Find the Excel you generated just now");
   const recovered = await recoveredResponse.json();
@@ -231,4 +237,88 @@ test("typed input contracts reject invented values and Excel formulas retain the
   assert.equal(sheet.J103.f, "SUM(J2:J102)");
   assert.equal(before.workbook.blankRows, 100);
   assert.equal(after.workbook.blankRows, 101);
+});
+
+test("production Chinese commands sort and translate through the API, then retrieve the newest saved XLSX", async t => {
+  db.ai_conversations.splice(0, db.ai_conversations.length, { id: originalConversation, user_id: owner, partner_role: "guide" });
+  db.ai_conversation_messages.length = 0;
+  const { originalPreview } = await seedInvoice(true);
+  const oldKey = process.env.DEEPSEEK_API_KEY;
+  process.env.DEEPSEEK_API_KEY = "fixture";
+  t.after(() => { if (oldKey === undefined) delete process.env.DEEPSEEK_API_KEY; else process.env.DEEPSEEK_API_KEY = oldKey; });
+  const logs = [];
+  t.mock.method(console, "warn", (...args) => logs.push(args));
+  const requests = [];
+  t.mock.method(global, "fetch", async (url, init) => {
+    const body = JSON.parse(init.body);
+    assert.match(url, /\/chat\/completions$/);
+    assert.deepEqual(body.response_format, { type: "json_object" });
+    assert.equal(body.thinking, undefined);
+    const data = JSON.parse(body.messages[1].content);
+    assert.deepEqual(data, { rows: [{ id: "row_2", text: "Schraube" }, { id: "row_3", text: "Schelle" }, { id: "row_4", text: "Winkel WX-20" }] });
+    requests.push(data);
+    if (requests.length === 1) return Response.json({ error: {
+      code: "unsupported_parameter", message: "private raw detail must not be logged",
+    } }, { status: 400 });
+    return Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify({ translations: [
+      { id: "row_4", text: "角码 WX-20" }, { id: "row_2", text: "螺丝" }, { id: "row_3", text: "管夹" },
+    ] }) } }] });
+  });
+
+  const sortQuestion = "请将刚才生成的 Excel 中的商品明细按照商品行总金额从高到低排序，合计行保持在底部，并提供修改后的 Excel 下载。";
+  const sortedResponse = await send(sortQuestion, originalConversation);
+  const sorted = await sortedResponse.json();
+  assert.equal(sortedResponse.status, 200, JSON.stringify(sorted.error));
+  assert.equal(sorted.spreadsheetPreview.artifactVersion, 2);
+  assert.equal(requests.length, 0);
+
+  const translateQuestion = "请在最新版本 Excel 的商品原文名称旁边增加一列商品中文名称，翻译所有商品名称，保留原始数据，并提供下载。";
+  const requestId = crypto.randomUUID();
+  const failedResponse = await send(translateQuestion, originalConversation, requestId);
+  const failed = await failedResponse.json();
+  assert.equal(failedResponse.status, 502);
+  assert.equal(failed.error.code, "spreadsheet_provider_response_invalid");
+  assert.doesNotMatch(failed.error.message, /Responses API|private raw detail/);
+  assert.equal(failed.spreadsheetPreview, undefined);
+  const diag = logs.find(([event, fields]) => event === "ai.spreadsheet.lifecycle" && fields?.providerCode === "unsupported_parameter");
+  assert.equal(diag[1].requestId, requestId);
+  assert.equal(diag[1].failureStage, "translation");
+  assert.equal(diag[1].httpStatus, 400);
+  assert.equal(diag[1].endpointCategory, "chat_completions");
+  assert.doesNotMatch(JSON.stringify(logs), /private raw detail|Schraube/);
+
+  const translatedResponse = await send(translateQuestion, originalConversation, requestId);
+  const translated = await translatedResponse.json();
+  assert.equal(translatedResponse.status, 200, JSON.stringify(translated.error));
+  assert.equal(translated.spreadsheetPreview.artifactVersion, 3);
+  assert.equal(translated.spreadsheetExport.artifact.parentArtifactId, sorted.spreadsheetPreview.artifactId);
+  assert.equal((await (await send(translateQuestion, originalConversation, requestId)).json()).spreadsheetPreview.artifactId, requestId);
+  assert.equal(db.ai_conversation_messages.filter(row => row.reply_to_message_id === requestId).length, 1);
+
+  const retrievedResponse = await send("请下载最新版本的 Excel");
+  const retrieved = await retrievedResponse.json();
+  assert.equal(retrievedResponse.status, 200, JSON.stringify(retrieved.error));
+  assert.match(retrieved.answer, /保存的 Excel 工作簿（版本 3）/u);
+  assert.equal(retrieved.spreadsheetExport, undefined);
+  assert.equal(retrieved.spreadsheetPreview.artifactId, requestId);
+  assert.equal(retrieved.spreadsheetConversationId, originalConversation);
+  assert.equal(requests.length, 2);
+
+  const result = await getFile(retrieved.spreadsheetPreview, retrieved.spreadsheetConversationId);
+  assert.equal(result.status, 200);
+  const editedFile = XLSX.read(Buffer.from(await result.arrayBuffer()), { type: "buffer" });
+  const parentResult = await getFile(originalPreview, originalConversation);
+  const parentFile = XLSX.read(Buffer.from(await parentResult.arrayBuffer()), { type: "buffer" });
+  const lines = XLSX.utils.sheet_to_json(editedFile.Sheets["Line items"], { header: 1 });
+  const source = lines[0].indexOf("Description");
+  const column = lines[0].indexOf("商品中文名称");
+  const amount = lines[0].indexOf("Printed amount");
+  assert.equal(column, source + 1);
+  assert.deepEqual(lines.slice(1, 4).map(row => [row[source], row[column], row[amount]]),
+    [["Schraube", "螺丝", 12.5], ["Schelle", "管夹", 10], ["Winkel WX-20", "角码 WX-20", 6]]);
+  assert.equal(lines[4][amount], 28.5);
+  for (const sheet of ["Invoice summary", "Field review"]) {
+    assert.deepEqual(XLSX.utils.sheet_to_json(editedFile.Sheets[sheet], { header: 1 }),
+      XLSX.utils.sheet_to_json(parentFile.Sheets[sheet], { header: 1 }));
+  }
 });

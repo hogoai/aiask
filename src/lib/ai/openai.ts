@@ -112,6 +112,78 @@ export function getModelConfiguration() {
   };
 }
 
+export type ChatCompletionContent = string | Array<{ type: "text"; text: string } |
+  { type: "image_url"; image_url: { url: string; detail: "high" } }>;
+
+export class DeepSeekChatError extends AIProviderError {
+  readonly endpointCategory = "chat_completions";
+  constructor(message: string, status?: number, readonly providerCode?: string) {
+    super(message, status);
+  }
+}
+
+/** DeepSeek's Chat Completions request differs from the Responses request used for chat. */
+export function requestDeepSeekChatCompletion(config: ReturnType<typeof getModelConfiguration>, options: {
+  messages: Array<{ role: "system" | "user"; content: ChatCompletionContent }>;
+  maxTokens: number; signal: AbortSignal; json?: boolean; disableThinking?: boolean;
+}) {
+  if (!/^https:\/\/api\.deepseek\.com(?:\/v1)?$/.test(config.baseUrl)) {
+    throw new AIConfigurationError("Chat Completions requires the configured DeepSeek HTTPS endpoint.");
+  }
+  return fetch(config.baseUrl + "/chat/completions", {
+    method: "POST", cache: "no-store", redirect: "error", signal: options.signal,
+    headers: { Authorization: "Bearer " + config.apiKey, "Content-Type": "application/json" },
+    body: JSON.stringify({ model: config.model, messages: options.messages, max_tokens: options.maxTokens,
+      stream: false, ...(options.disableThinking ? { thinking: { type: "disabled" } } : {}),
+      ...(options.json ? { response_format: { type: "json_object" } } : {}) }),
+  });
+}
+
+const safeProviderCodes = new Set(["invalid_request_error", "invalid_request", "invalid_parameter", "unsupported_parameter",
+  "authentication_error", "insufficient_balance", "rate_limit_error", "rate_limit_exceeded", "server_error", "model_not_found"]);
+
+export async function requestDeepSeekChatJson<T>(options: {
+  system: string; input: string; signal: AbortSignal; validate: (value: unknown) => T;
+  task?: "planner" | "document";
+}) {
+  const config = getModelConfiguration();
+  try {
+    const result = await withOutputBudget(options.task ?? "document", config.model, options.signal, async attempt => {
+      const response = await requestDeepSeekChatCompletion(config, {
+        messages: [{ role: "system", content: options.system + (attempt.retry ? " Return concise, complete JSON." : "") },
+          { role: "user", content: options.input }],
+        maxTokens: attempt.limit, signal: options.signal, json: true,
+      });
+      attempt.received(response);
+      const payload: unknown = await response.json().catch(() => undefined);
+      if (!response.ok) {
+        const envelope = isRecord(payload) && isRecord(payload.error) ? payload.error : {};
+        const code = [envelope.code, envelope.type].find(item => typeof item === "string" && safeProviderCodes.has(item));
+        throw new DeepSeekChatError("DeepSeek rejected the spreadsheet request.", response.status,
+          typeof code === "string" ? code : "unknown_provider_error");
+      }
+      const choice = isRecord(payload) && Array.isArray(payload.choices) ? payload.choices[0] : undefined;
+      const finish = isRecord(choice) ? choice.finish_reason : undefined;
+      attempt.decoded(payload, finish);
+      if (finish === "length") throw new DeepSeekChatError("DeepSeek reached the spreadsheet response limit.", 502, "output_limit");
+      if (finish === "content_filter") throw new DeepSeekChatError("DeepSeek stopped the spreadsheet response.", 422, "content_filter");
+      const content = isRecord(choice) && isRecord(choice.message) ? choice.message.content : undefined;
+      if (typeof content !== "string" || !content.trim()) {
+        throw new DeepSeekChatError("DeepSeek did not return a structured spreadsheet response.", 502, "empty_output");
+      }
+      let decoded: unknown;
+      try { decoded = JSON.parse(content); }
+      catch { throw new DeepSeekChatError("DeepSeek returned invalid spreadsheet JSON.", 502, "invalid_json"); }
+      return options.validate(decoded);
+    });
+    return { ...result, model: config.model };
+  } catch (error) {
+    if (options.signal.aborted) throw new DeepSeekChatError("The spreadsheet model request timed out.", 504, "timeout");
+    if (error instanceof TypeError) throw new DeepSeekChatError("DeepSeek could not be reached.", 503, "connection");
+    throw error;
+  }
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }

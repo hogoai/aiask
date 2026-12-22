@@ -9,10 +9,10 @@ import { documentLineItemsNeedReanalysis } from "../../../../lib/documents/finan
 import { prepareDirectSpreadsheetSource } from "../../../../lib/documents/direct-spreadsheet-source";
 import { DocumentError } from "../../../../lib/documents/visual-source";
 import { answerFromSpreadsheetArtifact, loadPersistentDocumentContext, loadPersistentSpreadsheetArtifact, PersistentDocumentContextError, spreadsheetArtifactReference, trustedDocumentContextText, trustedSpreadsheetArtifactText } from "../../../../lib/documents/persistent-context";
-import { classifySelectedDocumentSpreadsheetIntent, documentFieldsMissing, mergeDocumentEvidence, referencesPreviousDocument, referencesPreviousSpreadsheetArtifact, referencesRecentDocument, requestedDocumentFields, spreadsheetLanguage, type PersistedDocumentAnalysis } from "../../../../lib/documents/conversation-context";
+import { classifySelectedDocumentSpreadsheetIntent, documentFieldsMissing, mergeDocumentEvidence, referencesPreviousDocument, referencesPreviousSpreadsheetArtifact, referencesRecentDocument, requestsSavedSpreadsheetDownload, requestedDocumentFields, spreadsheetLanguage, type PersistedDocumentAnalysis } from "../../../../lib/documents/conversation-context";
 import { buildConversationTableExport, buildInvoiceExport, generateSpreadsheetFile, previewInvoiceExport, validateSpreadsheetBytes } from "../../../../lib/documents/invoice-export";
 import { createWorkbookFromRequest, planSpreadsheetOperations, spreadsheetCapabilityText, translateProductRows, validateExistingWorkbook } from "../../../../lib/documents/spreadsheet-generation";
-import { executeSpreadsheetEdits, parseSpreadsheetEditPlan, parseSpreadsheetEditPlans, spreadsheetEditWorksheet, SpreadsheetEditError } from "../../../../lib/documents/spreadsheet-edit";
+import { executeSpreadsheetEdits, parseSpreadsheetEditPlan, parseSpreadsheetEditPlans, spreadsheetEditWorksheet, spreadsheetSortDiagnostic, SpreadsheetEditError } from "../../../../lib/documents/spreadsheet-edit";
 import { attachSpreadsheetArtifact } from "../../../../lib/documents/spreadsheet-artifact";
 import type { SpreadsheetArtifactReference, SpreadsheetExportSnapshot, SpreadsheetPreview } from "../../../../lib/documents/spreadsheet-contracts";
 import { calculateArithmeticQuestion } from "../../../../lib/tools/calculator";
@@ -25,7 +25,7 @@ import { listPersonalCalendarEvents } from "../../../../lib/calendar/server-serv
 import { NextResponse, type NextRequest } from "next/server";
 import { createClient } from "../../../../lib/supabase/server";
 import { isSupabaseConfigured } from "../../../../lib/supabase/config";
-import { AIConfigurationError, AIProviderError, classifyOverview, rephraseDailyQuestion, runPartnerFollowUpWithOpenAI, runPartnerWithOpenAI, summarizeWeeklyReview } from "../../../../lib/ai/openai";
+import { AIConfigurationError, AIProviderError, DeepSeekChatError, classifyOverview, rephraseDailyQuestion, runPartnerFollowUpWithOpenAI, runPartnerWithOpenAI, summarizeWeeklyReview } from "../../../../lib/ai/openai";
 import { isAppLocale } from "../../../../i18n/config";
 import { isObject } from "../../../../lib/workspace/browser-records";
 import { isDailyQuestionKind } from "../../../../lib/workspace/daily-question";
@@ -274,12 +274,16 @@ export async function POST(request: NextRequest) {
   // Legacy client flags cannot grant consent or override server routing.
   const question = runRequest.input.userMessage;
   const selectedDocumentId = runRequest.input.context?.selectedDocumentId;
-  const original = runRequest.input.context?.readOriginal && selectedDocumentId;
+  const selectedOriginal = runRequest.input.context?.readOriginal && selectedDocumentId;
   const parsedSpreadsheetPlans = parseSpreadsheetEditPlans(question);
-  const detectedSpreadsheetIntent = classifySelectedDocumentSpreadsheetIntent(question, Boolean(original));
+  const detectedSpreadsheetIntent = classifySelectedDocumentSpreadsheetIntent(question, Boolean(selectedOriginal));
+  const savedSpreadsheetDownload = requestsSavedSpreadsheetDownload(question) && !(selectedOriginal && detectedSpreadsheetIntent === "document");
   const spreadsheetIntent = detectedSpreadsheetIntent === "capability" ? "capability"
     : parsedSpreadsheetPlans.length || detectedSpreadsheetIntent === "modify" ? "modify"
-      : detectedSpreadsheetIntent ?? (referencesPreviousSpreadsheetArtifact(question) ? "export" : null);
+      : savedSpreadsheetDownload ? "export"
+        : detectedSpreadsheetIntent ?? (referencesPreviousSpreadsheetArtifact(question) ? "export" : null);
+  const original = savedSpreadsheetDownload || spreadsheetIntent === "modify" ? undefined : selectedOriginal;
+  const deploymentCommit = /^[a-f0-9]{7,64}$/i.test(process.env.VERCEL_GIT_COMMIT_SHA ?? "") ? process.env.VERCEL_GIT_COMMIT_SHA : null;
   const spreadsheetRequest = spreadsheetIntent !== null && spreadsheetIntent !== "capability";
   const documentReferenceRequest = spreadsheetIntent !== "create" && spreadsheetIntent !== "capability" && referencesPreviousDocument(question);
   const selectedIdeaId = runRequest.input.context?.ideaId && UUID_PATTERN.test(runRequest.input.context.ideaId)
@@ -526,7 +530,7 @@ export async function POST(request: NextRequest) {
           .select("content,metadata,kind").eq("user_id", userId).eq("conversation_id", conversationId)
           .eq("reply_to_message_id", message.id).eq("role", "assistant").maybeSingle();
         if (readError) throw readError;
-        if (reply && reply.kind === (followUp || firstChat ? "follow_up" : "structured_response")) {
+        if (reply && reply.kind === (followUp || firstChat || spreadsheetRequest ? "follow_up" : "structured_response")) {
           return NextResponse.json({ partnerRole: requestRole, role: requestRole, conversationId, userMessageId: message.id,
             contextReceipt: reply.metadata?.workspaceContextReceipt,
             ...(reply.metadata?.spreadsheetPreview ? { spreadsheetPreview: reply.metadata.spreadsheetPreview } : {}),
@@ -534,7 +538,7 @@ export async function POST(request: NextRequest) {
               spreadsheetConversationId: reply.metadata.spreadsheetArtifactReference.sourceConversationId } : {}),
             ...(reply.metadata?.proposal ? { proposal: reply.metadata.proposal } : {}),
             response: { summary: reply.content.slice(0, 5000), content: reply.content }, saved: true,
-            ...(followUp || firstChat ? { answer: reply.content } : { result: reply.metadata?.structuredResponse }),
+            ...(followUp || firstChat || spreadsheetRequest ? { answer: reply.content } : { result: reply.metadata?.structuredResponse }),
           }, { headers: { "Cache-Control": "no-store" } });
         }
       }
@@ -620,7 +624,7 @@ export async function POST(request: NextRequest) {
     } : null);
     if (exchange) {
       if (spreadsheetIntent && spreadsheetIntent !== "capability") console.info("ai.spreadsheet.lifecycle", {
-        requestId: requestId ?? userMessageId, stage: "intent_classified", resolvedIntent: spreadsheetIntent,
+        requestId: requestId ?? userMessageId, deploymentCommit, stage: "intent_classified", resolvedIntent: spreadsheetIntent,
         artifactId: null, artifactVersion: null, worksheet: null,
         operation: parsedSpreadsheetPlans[0]?.kind ?? (referencesPreviousSpreadsheetArtifact(question) ? "artifact_reference" : "document_or_export"),
         validation: "not_started", persistence: "not_started",
@@ -648,7 +652,7 @@ export async function POST(request: NextRequest) {
         try {
           persistentArtifact = await loadPersistentSpreadsheetArtifact(supabase, userId, conversationId,
             question, { crossConversation: artifactReference, timeZone: zone });
-          console.info("ai.spreadsheet.lifecycle", { requestId: requestId ?? userMessageId, stage: "artifact_lookup",
+          console.info("ai.spreadsheet.lifecycle", { requestId: requestId ?? userMessageId, deploymentCommit, stage: "artifact_lookup",
             resolvedIntent: spreadsheetIntent, artifactId: persistentArtifact?.artifact.id ?? null,
             artifactVersion: persistentArtifact?.artifact.version ?? null, worksheetCount: persistentArtifact?.artifact.worksheetNames.length ?? 0,
             operation: artifactReference ? "cross_conversation_lookup" : "conversation_lookup",
@@ -690,10 +694,11 @@ export async function POST(request: NextRequest) {
           now, spreadsheetLanguage(question), []) !== null)
         : undefined;
       const spreadsheetSourceMessage = tableSourceMessage;
-      const needsStoredDocument = Boolean(resolvedSpreadsheetIntent !== "modify" && ordinary && !selectedIdeaId && !original &&
+      const retrievingSavedArtifact = resolvedSpreadsheetIntent === "export" && (persistentArtifact || savedSpreadsheetDownload);
+      const needsStoredDocument = Boolean(!retrievingSavedArtifact && resolvedSpreadsheetIntent !== "modify" && ordinary && !selectedIdeaId && !original &&
         (documentReferenceRequest || resolvedSpreadsheetIntent === "document" ||
           (access === true && exchange.input.conversationId && requestedDocumentFields(question).length > 0)));
-      const needsRelatedDocumentEvidence = Boolean(resolvedSpreadsheetIntent !== "modify" &&
+      const needsRelatedDocumentEvidence = Boolean(!retrievingSavedArtifact && resolvedSpreadsheetIntent !== "modify" &&
         exchange.input.conversationId && ordinary && !selectedIdeaId && original && access === true);
       if (needsStoredDocument && access !== true) {
         await setUserMessageStatus(supabase, userId, userMessageId, "failed");
@@ -784,7 +789,7 @@ export async function POST(request: NextRequest) {
       if (resolvedSpreadsheetIntent === "document" && original) {
         const selected = persistentDocuments.find(document => document.id === original);
         const evidenceStarted = Date.now();
-        console.info("ai.document_spreadsheet.stage", { requestId: requestId ?? userMessageId, stage: "evidence_acquisition",
+        console.info("ai.document_spreadsheet.stage", { requestId: requestId ?? userMessageId, deploymentCommit, stage: "evidence_acquisition",
           selectedDocumentCount: 1, authorization: access === true ? "granted" : "required" });
         try {
           const prepared = await prepareDirectSpreadsheetSource(supabase, userId, original, question,
@@ -794,13 +799,13 @@ export async function POST(request: NextRequest) {
             spreadsheetModel = prepared.model;
             spreadsheetUsage = prepared.usage;
           }
-          console.info("ai.document_spreadsheet.stage", { requestId: requestId ?? userMessageId, stage: "evidence_acquired",
+          console.info("ai.document_spreadsheet.stage", { requestId: requestId ?? userMessageId, deploymentCommit, stage: "evidence_acquired",
             sourceRetrieval: prepared.reanalyzed ? "owner_verified_original" : "saved_evidence_reused",
             visionExtraction: prepared.reanalyzed ? "completed" : "not_needed",
             validatedFieldCount: Object.keys(prepared.document.fields).length, lineItemCount: prepared.document.lineItems.length,
             durationMs: Date.now() - evidenceStarted });
         } catch (error) {
-          console.warn("ai.document_spreadsheet.stage", { requestId: requestId ?? userMessageId, stage: "evidence_acquisition",
+          console.warn("ai.document_spreadsheet.stage", { requestId: requestId ?? userMessageId, deploymentCommit, stage: "evidence_acquisition",
             status: "failed", errorCategory: error instanceof DocumentError ? `document_http_${error.status}` : "evidence_failure",
             durationMs: Date.now() - evidenceStarted });
           throw error;
@@ -820,13 +825,18 @@ export async function POST(request: NextRequest) {
       } else if (resolvedSpreadsheetIntent === "document") {
         spreadsheetSnapshot = buildInvoiceExport(persistentDocuments, now, spreadsheetLanguage(question));
       } else if (resolvedSpreadsheetIntent === "export") {
+        if (savedSpreadsheetDownload && !persistentArtifact) {
+          await setUserMessageStatus(supabase, userId, userMessageId, "failed");
+          return jsonError(404, "spreadsheet_artifact_required", "I couldn't find that saved workbook. Open the conversation where it was created or name the workbook to retrieve.",
+            undefined, { conversationId, userMessageId, historySaved: true });
+        }
         spreadsheetSnapshot = savedSpreadsheetSnapshot
           ? savedSpreadsheetSnapshot
           : buildInvoiceExport(persistentDocuments, now, spreadsheetLanguage(question)) ??
             (spreadsheetSourceContent ? buildConversationTableExport(spreadsheetSourceContent, now, spreadsheetLanguage(question), persistentDocuments.map(document => document.id)) : null);
         if (persistentArtifact && spreadsheetSnapshot === persistentArtifact.snapshot) {
           spreadsheetArtifactRef = spreadsheetArtifactReference(persistentArtifact);
-          console.info("ai.spreadsheet.lifecycle", { requestId: requestId ?? userMessageId, stage: "artifact_resolved",
+          console.info("ai.spreadsheet.lifecycle", { requestId: requestId ?? userMessageId, deploymentCommit, stage: "artifact_resolved",
             resolvedIntent: "retrieve", artifactId: persistentArtifact.artifact.id, artifactVersion: persistentArtifact.artifact.version,
             worksheetCount: persistentArtifact.artifact.worksheetNames.length, operation: "download_existing", validation: "pending" });
         }
@@ -838,14 +848,17 @@ export async function POST(request: NextRequest) {
             { conversationId, userMessageId, historySaved: true });
         }
         let stage = "operation_planning";
-        const editDiagnostic = { requestId: requestId ?? userMessageId, resolvedIntent: "modify",
+        const editDiagnostic = { requestId: requestId ?? userMessageId, deploymentCommit, resolvedIntent: "modify",
           artifactId: previous.artifact?.id, artifactVersion: previous.artifact?.version,
           // Worksheet names can contain private text.
           worksheet: previous.workbook ? "custom" : previous.table ? "conversation_data" : "line_items" };
         try {
           const editPlans = parsedSpreadsheetPlans.length ? parsedSpreadsheetPlans : await planSpreadsheetOperations(question, previous, request.signal);
           console.info("ai.spreadsheet.lifecycle", { ...editDiagnostic, stage,
-            operations: editPlans.map(plan => plan.kind), editableRows: spreadsheetEditWorksheet(previous).rows });
+            operations: editPlans.map(plan => plan.kind),
+            semanticColumns: editPlans.flatMap(plan => plan.kind === "sort-rows" ? [spreadsheetSortDiagnostic(previous, plan.column)]
+              : plan.kind === "add-column" && plan.source ? ["product_description"] : []),
+            editableRows: spreadsheetEditWorksheet(previous).rows });
           stage = "edit_application";
           spreadsheetSnapshot = await executeSpreadsheetEdits(previous, editPlans, async (rows, language) => {
             stage = "translation";
@@ -859,7 +872,21 @@ export async function POST(request: NextRequest) {
           });
         } catch (error) {
           console.warn("ai.spreadsheet.lifecycle", { ...editDiagnostic, stage, validation: "failed", persistence: "not_attempted",
-            failureStage: error instanceof SpreadsheetEditError ? error.code : stage });
+            failureStage: stage, ...(error instanceof SpreadsheetEditError ? { editError: error.code } : {}),
+            ...(error instanceof DeepSeekChatError ? {
+              endpointCategory: error.endpointCategory, httpStatus: error.status ?? null, providerCode: error.providerCode ?? null,
+            } : {}),
+          });
+          if (error instanceof DeepSeekChatError) {
+            await setUserMessageStatus(supabase, userId, userMessageId, "failed");
+            const operation = stage === "translation" ? "translate the product names" : "plan the spreadsheet edit";
+            const details = { conversationId, userMessageId, historySaved: true };
+            if (error.status === 401 || error.status === 402 || error.status === 403)
+              return jsonError(503, "spreadsheet_provider_unavailable", "DeepSeek access or quota prevented the spreadsheet edit. The saved version is still available.", undefined, details);
+            if (error.status === 429 || error.status === 504 || error.status === 503)
+              return jsonError(error.status === 504 ? 504 : 503, "spreadsheet_provider_busy", `DeepSeek couldn't ${operation} in time. Retry this message to continue.`, undefined, details);
+            return jsonError(502, "spreadsheet_provider_response_invalid", `DeepSeek couldn't ${operation}. Retry this message. The saved workbook is still available.`, undefined, details);
+          }
           if (!(error instanceof SpreadsheetEditError)) throw error;
           await setUserMessageStatus(supabase, userId, userMessageId, "failed");
           return jsonError(422, "spreadsheet_edit_invalid", error.message, undefined,
@@ -894,16 +921,16 @@ export async function POST(request: NextRequest) {
         try {
           spreadsheetBytes ??= await generateSpreadsheetFile(spreadsheetSnapshot);
           const validation = validateSpreadsheetBytes(spreadsheetSnapshot, spreadsheetBytes);
-          console.info("ai.document_spreadsheet.stage", { requestId: requestId ?? userMessageId, stage: "workbook_validation",
+          console.info("ai.document_spreadsheet.stage", { requestId: requestId ?? userMessageId, deploymentCommit, stage: "workbook_validation",
             status: "passed", workbookKind: spreadsheetSnapshot.kind ?? "invoice", sheetCount: validation.sheets,
             lineItemCount: spreadsheetSnapshot.lineItems.length, durationMs: Date.now() - generationStarted });
-          console.info("ai.spreadsheet.lifecycle", { requestId: requestId ?? userMessageId, stage: "xlsx_validation",
+          console.info("ai.spreadsheet.lifecycle", { requestId: requestId ?? userMessageId, deploymentCommit, stage: "xlsx_validation",
             resolvedIntent: resolvedSpreadsheetIntent, artifactId: spreadsheetSnapshot.artifact?.id ?? null,
             artifactVersion: spreadsheetSnapshot.artifact?.version ?? null, worksheetCount: validation.sheets,
             operation: spreadsheetArtifactRef ? "reuse_existing" : parsedSpreadsheetPlans[0]?.kind ?? resolvedSpreadsheetIntent,
             validation: "passed", persistence: spreadsheetArtifactRef ? "registry_reference" : "pending" });
         } catch (error) {
-          console.warn("ai.document_spreadsheet.stage", { requestId: requestId ?? userMessageId, stage: "workbook_validation",
+          console.warn("ai.document_spreadsheet.stage", { requestId: requestId ?? userMessageId, deploymentCommit, stage: "workbook_validation",
             status: "failed", errorCategory: "generation_or_validation_failure", durationMs: Date.now() - generationStarted });
           throw error;
         }
@@ -970,7 +997,11 @@ export async function POST(request: NextRequest) {
         answer: artifactAnswer, model: "aiask-validated-workbook", plannerChange: undefined, notesActions: undefined,
         usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
       } : persistentDocuments.length ? null : localReply) ?? (spreadsheetSnapshot ? {
-        answer: resolvedSpreadsheetIntent === "modify"
+        answer: spreadsheetArtifactRef
+          ? spreadsheetLanguage(question) === "zh" ? `已找到保存的 Excel 工作簿（版本 ${spreadsheetArtifactRef.version}），可以直接下载。`
+            : spreadsheetLanguage(question) === "de" ? `Die gespeicherte Excel-Datei (Version ${spreadsheetArtifactRef.version}) steht zum Download bereit.`
+              : `I found the saved Excel workbook (version ${spreadsheetArtifactRef.version}). You can download it below.`
+          : resolvedSpreadsheetIntent === "modify"
           ? spreadsheetLanguage(question) === "zh" ? "已更新并校验 Excel 工作簿。请查看预览并下载新版本。"
             : spreadsheetLanguage(question) === "de" ? "Die Arbeitsmappe wurde aktualisiert und geprüft. In der Vorschau kannst du die neue Version herunterladen."
               : "The workbook was updated and validated. Review the preview and download the new version."
@@ -1088,7 +1119,7 @@ export async function POST(request: NextRequest) {
         ...completion.usage,
         durationMs: Date.now() - startedAt,
       })}`);
-      if (spreadsheetRequest) console.info("ai.spreadsheet.lifecycle", { requestId: requestId ?? userMessageId, stage: "persistence",
+      if (spreadsheetRequest) console.info("ai.spreadsheet.lifecycle", { requestId: requestId ?? userMessageId, deploymentCommit, stage: "persistence",
         resolvedIntent: spreadsheetArtifactRef ? "retrieve" : spreadsheetIntent, artifactId: spreadsheetSnapshot?.artifact?.id ?? spreadsheetArtifactRef?.artifactId ?? null,
         artifactVersion: spreadsheetSnapshot?.artifact?.version ?? spreadsheetArtifactRef?.version ?? null,
         worksheetCount: spreadsheetSnapshot?.artifact?.worksheetNames.length ?? spreadsheetArtifactRef?.worksheetNames.length ?? 0,
@@ -1176,6 +1207,13 @@ export async function POST(request: NextRequest) {
       console.warn("ai.request.unavailable", { role: requestRole, status: "configuration_missing", durationMs: elapsed });
       return jsonError(503, "ai_not_configured", "The server DeepSeek API key is missing. Add it to .env.aiask-dev.local and restart the DEV server.", undefined, retryDetails);
     }
+    if (error instanceof DeepSeekChatError) {
+      console.warn("ai.spreadsheet.lifecycle", { requestId: requestId ?? userMessageId, deploymentCommit,
+        resolvedIntent: spreadsheetIntent, stage: "provider_request", endpointCategory: error.endpointCategory,
+        httpStatus: error.status ?? null, providerCode: error.providerCode ?? null, persistence: "not_attempted" });
+      return jsonError(error.status === 504 ? 504 : error.status === 429 || error.status === 503 ? 503 : 502,
+        "spreadsheet_provider_failed", "DeepSeek could not complete the spreadsheet request. Your question was saved. Retry to continue.", undefined, retryDetails);
+    }
     if (error instanceof AIProviderError) {
       console.warn(`ai.request.failed ${JSON.stringify({
         role: requestRole,
@@ -1187,7 +1225,7 @@ export async function POST(request: NextRequest) {
       if (error.status === 429) return jsonError(503, "provider_busy", "The AI provider is busy or has reached its usage limit. Your question was saved and can be retried.", undefined, retryDetails);
       if (error.status === 401) return jsonError(502, "provider_auth_failed", "The model provider rejected the configured key. Your question was saved and can be retried after checking the provider settings.", undefined, retryDetails);
       if (error.status === 402) return jsonError(503, "provider_balance_required", "The model provider account may need balance or quota. Your question was saved and can be retried later.", undefined, retryDetails);
-      if (error.status === 400) return jsonError(502, "provider_request_invalid", "The model provider rejected this request. Your question was saved; check whether the selected model supports the Responses API.", undefined, retryDetails);
+      if (error.status === 400) return jsonError(502, "provider_request_invalid", "The model provider rejected this request. Your question was saved. Retry the request. If the problem continues, check the DeepSeek configuration.", undefined, retryDetails);
       if (error.status === 404) return jsonError(502, "model_unavailable", "This model is not available on the selected API endpoint. Your question was saved and can be retried with a supported model.", undefined, retryDetails);
       if (error.status === 422 && error.providerDiagnostics?.responseStatus === "incomplete") {
         if (error.providerReason === "max_output_tokens") {

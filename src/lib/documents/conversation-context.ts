@@ -289,10 +289,22 @@ export function classifySelectedDocumentSpreadsheetIntent(message: string, selec
 export function referencesPreviousSpreadsheetArtifact(message: string) {
   const q = message.normalize("NFKC");
   const workbook = /\b(?:excel|xlsx|spreadsheet|workbook|table|file|tabelle|arbeitsmappe|datei)\b|(?:表格|工作簿|文件|Excel)/iu.test(q);
-  const previous = /\b(?:previous|earlier|last|existing|generated|recent|just\s+(?:made|created|generated|now)|a\s+moment\s+ago|moments?\s+ago|from\s+yesterday|yesterday(?:'s)?|the\s+one\s+from\s+before|newest|latest|most\s+recent)\b|(?:刚才|刚生成|刚做|之前|上次|上一份|上一个|最新的|最近生成|昨天的|昨日的|刚才那个|前面那个)|\b(?:gerade|soeben|vorherige|letzte|zuletzt|gestern|kürzlich|erstellt|generierte|aktuelle)\b/iu.test(q);
+  const previous = /\b(?:previous|earlier|last|existing|generated|recent|just\s+(?:made|created|generated|now)|a\s+moment\s+ago|moments?\s+ago|from\s+yesterday|yesterday(?:'s)?|the\s+one\s+from\s+before|newest|latest|most\s+recent)\b|(?:刚才|刚生成|刚做|之前|上次|上一份|上一个|最新(?:的|版本)?|最近生成|昨天的|昨日的|刚才那个|前面那个)|\b(?:gerade|soeben|vorherige|letzte|zuletzt|gestern|kürzlich|erstellt|generierte|aktuelle)\b/iu.test(q);
   if (workbook && previous) return true;
   const lookup = /\b(?:find|locate|retrieve|open|show|where\s+is|where\s+can\s+i\s+find|download)\b.{0,70}\b(?:excel|xlsx|spreadsheet|workbook|file|table)\b|\b(?:excel|xlsx|spreadsheet|workbook|file|table)\b.{0,70}\b(?:find|locate|retrieve|open|show|where|download)\b|(?:在哪里|在哪儿|找到|找出|查找|打开|取回|下载).{0,30}(?:excel|表格|工作簿|文件)|(?:excel|表格|工作簿|文件).{0,30}(?:在哪里|在哪儿|找|查找|打开|取回|下载)|\b(?:finde|suche|öffne|hole)\b.{0,70}\b(?:excel|xlsx|tabelle|arbeitsmappe|datei)\b/iu.test(q);
   return lookup || /(?:workbook|spreadsheet|excel|file|table|tabelle|arbeitsmappe|datei).{0,70}(?:you\s+just|we\s+just|i\s+just|just\s+(?:made|created|generated)|gerade\s+(?:erstellt|generiert)|soeben|yesterday|gestern|昨天|刚才|刚生成|之前|上次|上一份|上一个)|(?:the\s+one\s+you\s+made|the\s+file\s+from\s+before|die\s+gerade\s+erstellte|die\s+zuletzt\s+generierte|刚才生成的(?:Excel|表格|工作簿)|之前的(?:Excel|表格|工作簿)|上一个(?:Excel|表格|工作簿))/iu.test(q);
+}
+
+/** Retrieval of a saved version must never fall back to reanalysis or a new export. */
+export function requestsSavedSpreadsheetDownload(message: string) {
+  const q = message.normalize("NFKC");
+  if (!referencesPreviousSpreadsheetArtifact(q)) return false;
+  return /\b(?:find|retrieve|locate|open|show|download|where|finde|suche|öffne|hole|herunterladen|lade)\b|找到|找出|查找|打开|取回|下载|在哪里|在哪儿/iu.test(q) ||
+    /\b(?:latest|newest|previous|last|zuletzt|letzte|aktuelle)\b|最新(?:的|版本)?|上一个|上一份|刚才生成|之前生成/iu.test(q);
+}
+
+export function wantsLatestSavedSpreadsheet(message: string) {
+  return /\b(?:latest|newest|most recent|zuletzt|neueste[nrms]?)\b|最新(?:的|版本)?|最近生成/iu.test(message.normalize("NFKC"));
 }
 
 export function referencesRecentDocument(message: string) {
@@ -306,7 +318,7 @@ export function comparesDocumentSources(message: string) {
 
 export function spreadsheetLanguage(message: string): "en" | "zh" | "de" {
   if (/\p{Script=Han}/u.test(message)) return "zh";
-  if (/\b(?:ich|bitte|mach|erstelle|rechnung|tabelle|daraus|beleg|umsatzsteuer)\b|[äöüß]/i.test(message)) return "de";
+  if (/\b(?:ich|bitte|mach|erstelle|rechnung|tabelle|daraus|beleg|umsatzsteuer|arbeitsmappe|sortiere|positionsbetrag|absteigend|aufsteigend)\b|[äöüß]/i.test(message)) return "de";
   return "en";
 }
 

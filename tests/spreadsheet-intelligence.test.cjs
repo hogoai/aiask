@@ -12,6 +12,7 @@ Module._load = function (request, ...args) {
   if (request === "server-only") return {};
   return original.call(this, request, ...args);
 };
+const spreadsheetEdit = require("../src/lib/documents/spreadsheet-edit.ts");
 const context = require("../src/lib/documents/conversation-context.ts");
 const generation = require("../src/lib/documents/spreadsheet-generation.ts");
 const exportModule = require("../src/lib/documents/invoice-export.ts");
@@ -135,7 +136,7 @@ test("spreadsheet model failure does not produce a successful artifact", async t
   process.env.DEEPSEEK_BASE_URL = "https://api.deepseek.com";
   t.mock.method(global, "fetch", async () => new Response("provider unavailable", { status: 503 }));
   try {
-    await assert.rejects(generation.createWorkbookFromRequest("Create a project spreadsheet", requestId, now), /model provider rejected/i);
+    await assert.rejects(generation.createWorkbookFromRequest("Create a project spreadsheet", requestId, now), { status: 503, endpointCategory: "chat_completions" });
   } finally {
     if (previous.key === undefined) delete process.env.DEEPSEEK_API_KEY; else process.env.DEEPSEEK_API_KEY = previous.key;
     if (previous.base === undefined) delete process.env.DEEPSEEK_BASE_URL; else process.env.DEEPSEEK_BASE_URL = previous.base;
@@ -194,7 +195,7 @@ test("row-identified translations remain attached to their source product when t
 
 test("ordinary export requests never reuse invoice-only error handling for new workbooks", () => {
   const route = readFileSync("src/app/api/ai/run/route.ts", "utf8");
-  assert.match(route, /classifySelectedDocumentSpreadsheetIntent\(question, Boolean\(original\)\)/);
+  assert.match(route, /classifySelectedDocumentSpreadsheetIntent\(question, Boolean\(selectedOriginal\)\)/);
   assert.match(route, /resolvedSpreadsheetIntent === "create"/);
   assert.match(route, /resolvedSpreadsheetIntent === "document"/);
   assert.match(route, /resolvedSpreadsheetIntent === "modify"/);
@@ -214,4 +215,30 @@ test("failed chat requests leave Send active, allow dismissal and retain drafts 
   assert.match(home, /disabled=\{loading \|\| chat\.busy \|\| \(!text\.trim\(\) && !source\)\}/);
   assert.match(home, /onClick=\{chat\.dismissFailure\}>Dismiss/);
   assert.match(home, /setText\(current => current \|\| draft\.text\)/);
+});
+
+test("local sort semantics and adjacent translation instructions resolve in Chinese, English and German", () => {
+  const cases = [
+    "请将刚才生成的 Excel 中的商品明细按照商品行总金额从高到低排序，合计行保持在底部，并提供修改后的 Excel 下载。",
+    "Sort products by line-item amount from highest to lowest, keeping the total at the bottom.",
+    "Sortiere die Positionen nach Gesamtbetrag absteigend und lasse die Summe unten.",
+    "请根据采购金额由高到低排列",
+  ];
+  for (const prompt of cases) assert.deepEqual(spreadsheetEdit.parseSpreadsheetEditPlans(prompt),
+    [{ kind: "sort-rows", column: "Printed amount", direction: "desc" }], prompt);
+  assert.deepEqual(spreadsheetEdit.parseSpreadsheetEditPlans("Sort by unit price ascending"),
+    [{ kind: "sort-rows", column: "Unit price", direction: "asc" }]);
+  assert.deepEqual(spreadsheetEdit.parseSpreadsheetEditPlans("Sort by calculated amount descending"),
+    [{ kind: "sort-rows", column: "Calculated amount", direction: "desc" }]);
+  for (const prompt of [
+    "请在最新版本 Excel 的商品原文名称旁边增加一列商品中文名称，翻译所有商品名称，保留原始数据，并提供下载。",
+    "Add Chinese product names next to the original product name column, translate all product names and provide the download.",
+    "Füge neben der originalen Artikelbezeichnung eine Spalte mit chinesischen Produktnamen hinzu und stelle den Download bereit.",
+  ]) {
+    const plans = spreadsheetEdit.parseSpreadsheetEditPlans(prompt);
+    assert.equal(plans.length, 1, prompt);
+    assert.equal(plans[0].kind, "add-column", prompt);
+    assert.equal(plans[0].translateTo, "zh", prompt);
+    assert.equal(plans[0].placement, "after-source", prompt);
+  }
 });

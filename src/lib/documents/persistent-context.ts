@@ -1,7 +1,7 @@
 import "server-only";
 import type { createClient } from "../supabase/server";
 import { requestedDocumentFields, selectRelevantDocumentAnalyses, type DocumentEvidenceState, type PersistedDocumentAnalysis } from "./conversation-context";
-import { comparesDocumentSources, referencesPreviousSpreadsheetArtifact } from "./conversation-context";
+import { comparesDocumentSources, referencesPreviousSpreadsheetArtifact, wantsLatestSavedSpreadsheet } from "./conversation-context";
 import { isSpreadsheetArtifactReference, isSpreadsheetExportSnapshot, type SpreadsheetArtifactMetadata, type SpreadsheetArtifactReference, type SpreadsheetExportSnapshot } from "./spreadsheet-contracts";
 
 type Supabase = Awaited<ReturnType<typeof createClient>>;
@@ -245,7 +245,8 @@ export async function loadPersistentSpreadsheetArtifact(
     return (result.data ?? []).filter(message => message.user_id === owner && typeof message.conversation_id === "string" &&
       record(message.metadata) && isSpreadsheetExportSnapshot(message.metadata.spreadsheetExport));
   };
-  let candidates = conversationId ? await loadCandidates(conversationId) : [];
+  const accountLatest = options.crossConversation && wantsLatestSavedSpreadsheet(question);
+  let candidates = conversationId && !accountLatest ? await loadCandidates(conversationId) : [];
   // A recovered card is the currently displayed workbook even when its snapshot lives in another conversation.
   if (conversationId && !options.crossConversation) {
     const { data: references, error } = await supabase.from("ai_conversation_messages")

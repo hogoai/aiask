@@ -9,7 +9,7 @@ type CellInput = { column: string; value: CellValue };
 export type SpreadsheetEditPlan =
   | { kind: "insert-row"; position: "before" | "after" | "before-total"; row?: number; cells: CellInput[] }
   | { kind: "update-cells"; row: number; cells: CellInput[] }
-  | { kind: "add-column"; header: string; source?: "product-description"; sourceColumn?: string; translateTo?: "zh" | "en" | "de" }
+  | { kind: "add-column"; header: string; source?: "product-description"; sourceColumn?: string; placement?: "before-source" | "after-source"; translateTo?: "zh" | "en" | "de" }
   | { kind: "rename-column"; from: string; to: string }
   | { kind: "reorder-column"; column: string; reference: string; position: "before" | "after" }
   | { kind: "sort-rows"; column: string; direction: "asc" | "desc" }
@@ -30,27 +30,39 @@ export function isSpreadsheetEditLanguage(message: string) {
   return /\b(?:add|insert|rename|reorder|move|sort|total|sum|format|translate|change|update|edit)\b|(?:增加|添加|插入|重命名|改名|改为|调整|移动|排序|合计|求和|设置为|格式化|翻译|新增|补充)|\b(?:hinzufügen|einfügen|umbenennen|verschieben|sortieren|summieren|formatieren|übersetzen|ändern)\b/iu.test(q);
 }
 
+const descendingSort = /(?:highest\s+to\s+lowest|largest\s+to\s+smallest|descending|\bdesc\b|from\s+high\s+to\s+low|降序|倒序|[从由]高到低|absteigend|größten\s+zum\s+kleinsten|von\s+hoch\s+nach\s+niedrig)/iu;
+const ascendingSort = /(?:lowest\s+to\s+highest|smallest\s+to\s+largest|ascending|\basc\b|from\s+low\s+to\s+high|升序|正序|[从由]低到高|aufsteigend|von\s+niedrig\s+nach\s+hoch)/iu;
+
 function parseSortPlan(q: string): SpreadsheetEditPlan | null {
-  const descending = /(?:highest\s+to\s+lowest|largest\s+to\s+smallest|descending|desc\b|from\s+high\s+to\s+low|降序|倒序|从高到低|由高到低|absteigend|größten\s+zum\s+kleinsten|von\s+hoch\s+nach\s+niedrig)/iu.test(q);
-  const ascending = /(?:lowest\s+to\s+highest|smallest\s+to\s+largest|ascending|asc\b|from\s+low\s+to\s+high|升序|正序|从低到高|由低到高|aufsteigend|von\s+niedrig\s+nach\s+hoch)/iu.test(q);
-  const explicitUnit = /(?:unit\s+price|price\s+per\s+(?:item|unit)|per-item\s+price|single-item\s+price|einzelpreis|stückpreis|单价|每件价格)/iu.test(q);
-  const explicitLineAmount = /(?:line[- ](?:item\s+)?amount|printed\s+amount|calculated\s+amount|line\s+total|item\s+total|total\s+price|gross\s+line|gesamtpreis|positionsbetrag|zeilensumme|原文金额|计算金额|行金额|商品总价|总价)/iu.test(q);
-  const genericSort = /(?:sort|order|rank|排序|排列|sortiere|ordne)/iu.test(q);
-  if (!genericSort) return null;
-  let column: string | undefined;
-  if (/(?:calculated\s*amount|berechneter betrag|计算金额)/iu.test(q)) column = "Calculated amount";
-  else if (explicitUnit) column = "Unit price";
-  else if (explicitLineAmount) column = "Printed amount";
-  else if (/(?:quantity|menge|数量)/iu.test(q)) column = "Quantity";
-  else if (/(?:product|item|商品|产品|物品|produkt|artikel).{0,30}(?:price|prices|preis|preise|cost|价格|价钱)|(?:price|prices|preis|preise|cost|价格|价钱).{0,30}(?:product|item|商品|产品|物品|produkt|artikel)/iu.test(q)) column = "Unit price";
-  else {
-    const match = /(?:sort|order|rank)\s+(?:the\s+)?(?:rows|items|products|table)?\s*(?:by|using|on)\s+["'“]?(.+?)["'”]?(?:\s+(?:from\s+highest\s+to\s+lowest|from\s+lowest\s+to\s+highest|highest\s+to\s+lowest|lowest\s+to\s+highest|descending|ascending|desc|asc))?(?:[.!?]|$)/iu.exec(q) ??
-      /(?:按|根据)["'“]?(.+?)["'”]?(?:列)?(?:排序|排列)/u.exec(q) ??
-      /(?:sortiere|ordne)\s+(?:die\s+)?(?:zeilen|einträge)?\s*(?:nach|anhand)\s+["'“]?(.+?)["'”]?(?:\s+(?:aufsteigend|absteigend))?(?:[.!?]|$)/iu.exec(q);
-    column = match?.[1]?.trim();
-  }
+  if (!/(?:\b(?:sort|order|rank|sortiere|sortieren|ordne)\b|排序|排列)/iu.test(q)) return null;
+  const descending = descendingSort.test(q);
+  const ascending = ascendingSort.test(q);
+  if (descending && ascending) return null;
+  // Remove direction before finding the column. German "von hoch nach niedrig" also contains the column introducer "nach".
+  const sortSentence = q.replace(descendingSort, "").replace(ascendingSort, "").replace(/\bfrom\s*$/iu, "").trim();
+  const target = /(?:按照|根据|依据|按)\s*([^,，;；。]+?)(?:排序|排列)/u.exec(sortSentence)?.[1] ??
+    /\b(?:by|using|on|nach|anhand)\s+([^,;.!?]+)/iu.exec(sortSentence)?.[1];
+  const field = (target ?? sortSentence).trim().replace(/^["'“„]|["'”]$/gu, "").replace(/列$/u, "").trim();
+  const normalized = sortLabel(field);
+  const matches = Object.entries(sortColumns).filter(([key]) =>
+    columnAliases[key]?.some(alias => matchesSortAlias(normalized, alias)));
+  let column = matches.length === 1 ? matches[0][1] : matches.length === 0 && target ? field : undefined;
+  if (!column && !matches.length &&
+      /(?:product|item|商品|产品|物品|produkt|artikel).{0,30}(?:price|prices|preis|preise|cost|价格|价钱)/iu.test(field)) column = "Unit price";
   if (!column || column.length > 80) return null;
-  return { kind: "sort-rows", column, direction: descending && !ascending ? "desc" : "asc" };
+  return { kind: "sort-rows", column, direction: descending ? "desc" : "asc" };
+}
+
+function sortLabel(value: string) {
+  return lower(value).replace(/[-–—]/gu, " ").replace(/\s+/gu, " ");
+}
+
+function matchesSortAlias(field: string, alias: string) {
+  const name = sortLabel(alias);
+  if (field === name) return true;
+  if (/\p{Script=Han}/u.test(name)) return name.length >= 2 && !["商品", "产品", "说明"].includes(name) && field.includes(name);
+  if (["price", "prices", "preis", "preise", "item", "product", "artikel"].includes(name)) return false;
+  return (" " + field.replace(/[^\p{L}\p{N}]+/gu, " ") + " ").includes(" " + name + " ");
 }
 
 function detectedLanguage(q: string): "zh" | "de" | "en" {
@@ -82,7 +94,9 @@ export function parseSpreadsheetEditPlan(message: string): SpreadsheetEditPlan |
   if (targetLanguage && product && translate && (addColumn || /(?:add|create|translate|翻译|增加|添加|新增|übersetz)/iu.test(q))) {
     const header = targetLanguage === "zh" ? (language === "zh" ? "商品中文名称" : "Chinese product name")
       : targetLanguage === "de" ? "German product name" : "English product name";
-    return { kind: "add-column", header, source: "product-description", translateTo: targetLanguage };
+    const placement = /(?:原文名称|原始名称|商品名称|产品名称).{0,8}(?:左侧|之前)|\bbefore\b.{0,50}(?:name|description)|\blinks neben\b/iu.test(q)
+      ? "before-source" : /旁边|右侧|紧邻|\b(?:next to|beside)\b|\bafter\b.{0,50}(?:name|description)|\bneben\b/iu.test(q) ? "after-source" : undefined;
+    return { kind: "add-column", header, source: "product-description", translateTo: targetLanguage, ...(placement ? { placement } : {}) };
   }
   if (addColumn) {
     const patterns = [
@@ -126,7 +140,17 @@ export function parseSpreadsheetEditPlan(message: string): SpreadsheetEditPlan |
 
 function spreadsheetEditClauses(message: string) {
   const operationStart = String.raw`(?:add|insert|sort|order|rename|format|write|update|set|delete|remove|merge|calculate|translate|füge|sortiere|schreibe|lösche|添加|增加|插入|新增|排序|按|写入|修改|删除|合并|翻译)`;
-  return message.split(new RegExp(String.raw`(?:\s+(?:and|then|und|danach)\s+|[,，;；]\s*(?:(?:and|then|und)\s+)?|(?:然后|并且|再))(?=${operationStart})`, "iu"));
+  const clauses = message.split(new RegExp(String.raw`(?:\s+(?:and|then|und|danach)\s+|[,，;；]\s*(?:(?:and|then|und)\s+)?|(?:然后|并且|再))(?=${operationStart})`, "iu"));
+  return clauses.reduce<string[]>((result, clause) => {
+    const previous = result.at(-1);
+    // "Translate all product names" specifies how to populate the requested adjacent column.
+    if (previous && /(?:chinese|中文|chinesisch|英文|英语|德语|german|english|deutsch|englisch)/iu.test(previous) &&
+        /(?:column|spalte|一列|新增列)/iu.test(previous) &&
+        /^(?:translate\s+(?:(?:all|the)\s+)*(?:product|item)\s+(?:names|descriptions)|翻译(?:所有|全部)?(?:商品|产品)(?:名称|名)|übersetze\s+(?:alle\s+)?(?:produktnamen|artikelbezeichnungen))/iu.test(clause.trim())) {
+      result[result.length - 1] = previous + "，" + clause;
+    } else result.push(clause);
+    return result;
+  }, []);
 }
 
 export function minimumSpreadsheetOperations(message: string) {
@@ -213,7 +237,15 @@ function customFromTable(snapshot: SpreadsheetExportSnapshot, columns: string[],
   } };
 }
 
-export function applySpreadsheetEdit(snapshot: SpreadsheetExportSnapshot, plan: SpreadsheetEditPlan, values: string[] = []) {
+export function applySpreadsheetEdit(snapshot: SpreadsheetExportSnapshot, plan: SpreadsheetEditPlan, values: string[] = []): SpreadsheetExportSnapshot {
+  if (plan.kind === "add-column" && plan.placement) {
+    const { placement, ...addition } = plan;
+    const source = translationColumnHeader(snapshot, plan.sourceColumn);
+    if (!source) throw new SpreadsheetEditError("missing_column", "I couldn't locate the original product-name column.");
+    const withColumn = applySpreadsheetEdit(snapshot, addition, values);
+    return applySpreadsheetEdit(withColumn, { kind: "reorder-column", column: plan.header, reference: source,
+      position: placement === "before-source" ? "before" : "after" });
+  }
   if (plan.kind === "insert-row" || plan.kind === "update-cells") return applyRowEdit(snapshot, plan);
   if (plan.kind === "add-column") {
     if (snapshot.kind === "invoice" || snapshot.kind === undefined) {
@@ -351,7 +383,7 @@ export function applySpreadsheetEdit(snapshot: SpreadsheetExportSnapshot, plan: 
     if (plan.kind === "reorder-column") {
       const key = keyFor(plan.column); const reference = keyFor(plan.reference);
       if (!key || !reference) throw new SpreadsheetEditError("missing_column", "I couldn't match both requested columns.");
-      const order = [...(snapshot.lineItemColumnOrder?.length ? snapshot.lineItemColumnOrder : allKeys)].filter(item => item !== key);
+      const order = allKeys.filter(item => item !== key);
       order.splice(Math.max(0, order.indexOf(reference) + (plan.position === "after" ? 1 : 0)), 0, key);
       return { ...snapshot, lineItemColumnOrder: order };
     }
@@ -403,26 +435,38 @@ export function applySpreadsheetEdit(snapshot: SpreadsheetExportSnapshot, plan: 
 }
 
 const columnAliases: Record<string, string[]> = {
-  description: ["description", "product", "product name", "item", "beschreibung", "artikel", "produktname", "说明", "商品", "商品名称"],
+  description: ["description", "product", "product name", "original product name", "item", "beschreibung", "artikel", "produktname", "artikelbezeichnung", "说明", "商品", "商品名称", "商品原文名称", "原始商品名称", "原文名称"],
   quantity: ["quantity", "menge", "数量"],
   unitPrice: ["unit price", "price", "prices", "einzelpreis", "stückpreis", "preis", "单价", "价格", "每件价格"],
-  amount: ["printed amount", "line amount", "line-item amount", "line total", "total price", "positionsbetrag", "gedruckter betrag", "gesamtpreis", "原文金额", "行金额", "总价"],
+  amount: ["printed amount", "line amount", "line-item amount", "line total", "item total", "total price", "gross line", "positionsbetrag", "gedruckter betrag", "gesamtpreis", "gesamtbetrag", "zeilensumme", "原文金额", "行金额", "行总金额", "采购金额", "总价"],
   calculatedAmount: ["calculated amount", "berechneter betrag", "计算金额"],
   difference: ["difference", "differenz", "差额"],
 };
+
+const sortColumns: Record<string, string> = {
+  amount: "Printed amount", unitPrice: "Unit price", quantity: "Quantity",
+  calculatedAmount: "Calculated amount", description: "Description", difference: "Difference",
+};
+
+export function spreadsheetSortDiagnostic(snapshot: SpreadsheetExportSnapshot, column: string) {
+  const isInvoice = snapshot.kind === "invoice" || snapshot.kind === undefined;
+  const key = isInvoice ? invoiceColumn(snapshot, column)?.key : undefined;
+  if (key && Object.hasOwn(sortColumns, key)) return key;
+  return Object.keys(sortColumns).find(name => columnAliases[name]?.some(alias => sortLabel(alias) === sortLabel(column))) ?? "custom";
+}
 
 function invoiceColumn(snapshot: SpreadsheetExportSnapshot, name: string) {
   const columns = invoiceLineColumns(snapshot);
   const target = lower(name);
   return columns.find(column => lower(column.header) === target || lower(column.key) === target) ??
-    columns.find(column => columnAliases[column.key]?.includes(target));
+    columns.find(column => columnAliases[column.key]?.some(alias => sortLabel(alias) === sortLabel(target)));
 }
 
 function numericColumnIndex(headers: string[], name: string) {
   const direct = headerIndex(headers, name);
   if (direct >= 0) return direct;
-  const aliases = Object.values(columnAliases).find(group => group.includes(lower(name)));
-  const matches = aliases ? headers.flatMap((header, index) => aliases.includes(lower(header)) ? [index] : []) : [];
+  const aliases = Object.values(columnAliases).find(group => group.some(alias => sortLabel(alias) === sortLabel(name)));
+  const matches = aliases ? headers.flatMap((header, index) => aliases.some(alias => sortLabel(alias) === sortLabel(header)) ? [index] : []) : [];
   if (matches.length > 1) throw new SpreadsheetEditError("ambiguous_column", "More than one column matches that name. Specify the exact header.");
   return matches[0] ?? -1;
 }
@@ -545,6 +589,13 @@ function applyRowEdit(snapshot: SpreadsheetExportSnapshot, plan: RowPlan): Sprea
   return { ...snapshot, kind: "custom", workbook: { ...workbook, rows, blankRows } };
 }
 
+function translationColumnHeader(snapshot: SpreadsheetExportSnapshot, requested?: string) {
+  if (snapshot.kind === "invoice" || snapshot.kind === undefined) return invoiceColumn(snapshot, requested ?? "description")?.header;
+  const headers = snapshot.workbook?.columns.map(column => column.header) ?? snapshot.table?.columns ?? [];
+  if (requested) return headers[headerIndex(headers, requested)];
+  return headers.find(header => columnAliases.description.includes(lower(header)));
+}
+
 /** Choose the saved source column. Original descriptions are used for translation. */
 export function spreadsheetTranslationRows(snapshot: SpreadsheetExportSnapshot, sourceColumn?: string) {
   if (snapshot.kind === "invoice" || snapshot.kind === undefined) {
@@ -560,11 +611,17 @@ export function spreadsheetTranslationRows(snapshot: SpreadsheetExportSnapshot, 
 }
 
 export function spreadsheetEditWorksheet(snapshot: SpreadsheetExportSnapshot) {
-  if (snapshot.kind === "invoice" || snapshot.kind === undefined)
-    return { name: "Line items", columns: invoiceLineColumns(snapshot).map(column => column.header), rows: snapshot.lineItems.length };
-  return { name: snapshot.workbook?.sheetName ?? "Conversation data",
-    columns: snapshot.workbook?.columns.map(column => column.header) ?? snapshot.table?.columns ?? [],
-    rows: snapshot.workbook ? snapshot.workbook.rows.length + (snapshot.workbook.blankRows ?? 0) : snapshot.table?.rows.length ?? 0 };
+  const invoice = snapshot.kind === "invoice" || snapshot.kind === undefined;
+  const columns = invoice ? invoiceLineColumns(snapshot).map(column => column.header) :
+    snapshot.workbook?.columns.map(column => column.header) ?? snapshot.table?.columns ?? [];
+  return {
+    name: invoice ? "Line items" : snapshot.workbook?.sheetName ?? "Conversation data",
+    columns,
+    semanticColumns: columns.map(header => ({ header, field: spreadsheetSortDiagnostic(snapshot, header) })),
+    rows: invoice ? snapshot.lineItems.length : snapshot.workbook
+      ? snapshot.workbook.rows.length + (snapshot.workbook.blankRows ?? 0) : snapshot.table?.rows.length ?? 0,
+    sortRange: "data rows; headers, totals and subtotals are protected",
+  };
 }
 
 /** Apply and verify each bounded operation before the caller can persist the new version. */
