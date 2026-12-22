@@ -5,7 +5,7 @@ import { formatPartnerResponse, isPartnerResponse, type ConversationMessageKind 
 import { partnerRoleFromStoredId, validatePlannerChange } from "../../../../../lib/ai/contracts";
 import { isProposal } from "../../../../../lib/ai/plan";
 import { accessPreference } from "../../../../../lib/ai/access";
-import { isSpreadsheetExportSnapshot, isSpreadsheetPreview } from "../../../../../lib/documents/spreadsheet-contracts";
+import { isSpreadsheetArtifactReference, isSpreadsheetExportSnapshot, isSpreadsheetPreview } from "../../../../../lib/documents/spreadsheet-contracts";
 
 export const runtime = "nodejs";
 
@@ -132,7 +132,12 @@ export async function POST(request: NextRequest, context: RouteContext) {
   if ((reply.sourceDocumentId !== undefined && typeof reply.sourceDocumentId !== "string") ||
       (reply.sourceDocumentIds !== undefined && (!Array.isArray(reply.sourceDocumentIds) || reply.sourceDocumentIds.some((id: unknown) => typeof id !== "string"))))
     return jsonError(400, "invalid_reply", "The source document reference is invalid.");
-  const rawSourceIds = [reply.sourceDocumentId, ...(Array.isArray(reply.sourceDocumentIds) ? reply.sourceDocumentIds : [])]
+  if (reply.spreadsheetArtifactReference !== undefined && !isSpreadsheetArtifactReference(reply.spreadsheetArtifactReference))
+    return jsonError(400, "invalid_reply", "The spreadsheet reference is invalid.");
+  const artifactReference = isSpreadsheetArtifactReference(reply.spreadsheetArtifactReference) ? reply.spreadsheetArtifactReference : undefined;
+  if (artifactReference && reply.spreadsheetExport !== undefined)
+    return jsonError(400, "invalid_reply", "A saved spreadsheet cannot be duplicated as a new artifact reference.");
+  const rawSourceIds = [reply.sourceDocumentId, ...(Array.isArray(reply.sourceDocumentIds) ? reply.sourceDocumentIds : []), ...(artifactReference?.sourceDocumentIds ?? [])]
     .filter((id): id is string => typeof id === "string");
   if (rawSourceIds.length > 4 || rawSourceIds.some(id => !documentIdPattern.test(id)))
     return jsonError(400, "invalid_reply", "The source document reference is invalid.");
@@ -150,6 +155,26 @@ export async function POST(request: NextRequest, context: RouteContext) {
       return jsonError(400, "invalid_reply", "The spreadsheet preview is invalid.");
     metadata.spreadsheetExport = snapshot;
     if (isSpreadsheetPreview(reply.spreadsheetPreview)) metadata.spreadsheetPreview = reply.spreadsheetPreview;
+  }
+  if (artifactReference) {
+    if (artifactReference.ownerId !== auth.userId || (accessPreference(auth.user) !== true && artifactReference.sourceDocumentIds.length))
+      return jsonError(403, "artifact_access_denied", "This spreadsheet is not available to the current account or AI Data Access setting.");
+    const { data: sourceReply, error: sourceReplyError } = await auth.supabase.from("ai_conversation_messages")
+      .select("metadata")
+      .eq("conversation_id", artifactReference.sourceConversationId).eq("user_id", auth.userId)
+      .eq("role", "assistant").eq("reply_to_message_id", artifactReference.requestMessageId).maybeSingle();
+    if (sourceReplyError) return jsonError(503, "artifact_unavailable", "The saved spreadsheet reference could not be verified.");
+    const sourceSnapshot = sourceReply?.metadata?.spreadsheetExport;
+    if (!isSpreadsheetExportSnapshot(sourceSnapshot) || sourceSnapshot.artifact?.ownerId !== auth.userId ||
+        sourceSnapshot.artifact.id !== artifactReference.artifactId || sourceSnapshot.artifact.version !== artifactReference.version ||
+        sourceSnapshot.fileName !== artifactReference.fileName || sourceSnapshot.artifact.conversationId !== artifactReference.sourceConversationId ||
+        sourceSnapshot.sourceDocumentIds.join(",") !== artifactReference.sourceDocumentIds.join(","))
+      return jsonError(404, "artifact_unavailable", "The referenced spreadsheet is no longer available to this account.");
+    if (!isSpreadsheetPreview(reply.spreadsheetPreview) || reply.spreadsheetPreview.requestMessageId !== artifactReference.requestMessageId ||
+        reply.spreadsheetPreview.artifactId !== artifactReference.artifactId || reply.spreadsheetPreview.artifactVersion !== artifactReference.version)
+      return jsonError(400, "invalid_reply", "The spreadsheet preview does not match the saved workbook.");
+    metadata.spreadsheetArtifactReference = artifactReference;
+    metadata.spreadsheetPreview = reply.spreadsheetPreview;
   }
   if (sourceIds.length) {
     const { data: sources, error: sourceError } = await auth.supabase.from("documents").select("id,user_id")

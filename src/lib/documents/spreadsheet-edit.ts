@@ -11,7 +11,7 @@ export type SpreadsheetEditPlan =
   | { kind: "format-column"; column: string; format: SpreadsheetColumnSpec["type"] };
 
 export class SpreadsheetEditError extends Error {
-  constructor(readonly code: "unsupported_edit" | "missing_column" | "duplicate_column" | "invalid_values", message: string) {
+  constructor(readonly code: "unsupported_edit" | "missing_column" | "duplicate_column" | "invalid_values" | "ambiguous_column", message: string) {
     super(message);
     this.name = "SpreadsheetEditError";
   }
@@ -22,6 +22,27 @@ const lower = (value: string) => norm(value).toLocaleLowerCase();
 export function isSpreadsheetEditLanguage(message: string) {
   const q = norm(message);
   return /\b(?:add|insert|rename|reorder|move|sort|total|sum|format|translate|change|update|edit)\b|(?:增加|添加|插入|重命名|改名|改为|调整|移动|排序|合计|求和|设置为|格式化|翻译|新增|补充)|\b(?:hinzufügen|einfügen|umbenennen|verschieben|sortieren|summieren|formatieren|übersetzen|ändern)\b/iu.test(q);
+}
+
+function parseSortPlan(q: string): SpreadsheetEditPlan | null {
+  const descending = /(?:highest\s+to\s+lowest|largest\s+to\s+smallest|descending|desc\b|from\s+high\s+to\s+low|降序|倒序|从高到低|由高到低|absteigend|größten\s+zum\s+kleinsten|von\s+hoch\s+nach\s+niedrig)/iu.test(q);
+  const ascending = /(?:lowest\s+to\s+highest|smallest\s+to\s+largest|ascending|asc\b|from\s+low\s+to\s+high|升序|正序|从低到高|由低到高|aufsteigend|von\s+niedrig\s+nach\s+hoch)/iu.test(q);
+  const explicitUnit = /(?:unit\s+price|price\s+per\s+(?:item|unit)|per-item\s+price|single-item\s+price|einzelpreis|stückpreis|单价|每件价格)/iu.test(q);
+  const explicitLineAmount = /(?:line[- ](?:item\s+)?amount|printed\s+amount|calculated\s+amount|line\s+total|item\s+total|total\s+price|gross\s+line|gesamtpreis|positionsbetrag|zeilensumme|原文金额|计算金额|行金额|商品总价|总价)/iu.test(q);
+  const genericSort = /(?:sort|order|rank|排序|排列|sortiere|ordne)/iu.test(q);
+  if (!genericSort) return null;
+  let column: string | undefined;
+  if (explicitUnit) column = "Unit price";
+  else if (explicitLineAmount) column = "Printed amount";
+  else if (/(?:product|item|商品|产品|物品|produkt|artikel).{0,30}(?:price|prices|preis|preise|cost|价格|价钱)|(?:price|prices|preis|preise|cost|价格|价钱).{0,30}(?:product|item|商品|产品|物品|produkt|artikel)/iu.test(q)) column = "Unit price";
+  else {
+    const match = /(?:sort|order|rank)\s+(?:the\s+)?(?:rows|items|products|table)?\s*(?:by|using|on)\s+["'“]?(.+?)["'”]?(?:\s+(?:from\s+highest\s+to\s+lowest|from\s+lowest\s+to\s+highest|highest\s+to\s+lowest|lowest\s+to\s+highest|descending|ascending|desc|asc))?(?:[.!?]|$)/iu.exec(q) ??
+      /(?:按|根据)["'“]?(.+?)["'”]?(?:列)?(?:排序|排列)/u.exec(q) ??
+      /(?:sortiere|ordne)\s+(?:die\s+)?(?:zeilen|einträge)?\s*(?:nach|anhand)\s+["'“]?(.+?)["'”]?(?:\s+(?:aufsteigend|absteigend))?(?:[.!?]|$)/iu.exec(q);
+    column = match?.[1]?.trim();
+  }
+  if (!column || column.length > 80) return null;
+  return { kind: "sort-rows", column, direction: descending && !ascending ? "desc" : "asc" };
 }
 
 function detectedLanguage(q: string): "zh" | "de" | "en" {
@@ -37,7 +58,7 @@ export function parseSpreadsheetEditPlan(message: string): SpreadsheetEditPlan |
     : /(?:german|deutsch|德语)/iu.test(q) ? "de" as const
       : /(?:english|英文|英语|englisch)/iu.test(q) ? "en" as const : undefined;
   const product = /(?:product|item|description|name|商品|产品|物品|名称|produkt|artikel|bezeichnung)/iu.test(q);
-  const translate = /(?:translate|translation|翻译|中文名称|中文名|chinesisch|übertragen|übersetz|übersetzung)/iu.test(q);
+  const translate = /(?:translate|translation|translated|chinese|中文名称|中文名|翻译|chinesisch|übertragen|übersetz|übersetzung)/iu.test(q);
   const addColumn = /(?:add|insert|append|create).{0,80}(?:column|field)|(?:column|field).{0,80}(?:add|insert|append|create)|(?:增加|添加|插入|新增|补充).{0,32}(?:列|字段)|(?:列|字段).{0,32}(?:增加|添加|插入|新增)|(?:füge|füg|ergänze|hinzufügen).{0,80}(?:spalte|feld)|(?:spalte|feld).{0,80}(?:hinzu|ergänzen)/iu.test(q);
   if (targetLanguage && product && translate && (addColumn || /(?:add|create|translate|翻译|增加|添加|新增|übersetz)/iu.test(q))) {
     const header = targetLanguage === "zh" ? (language === "zh" ? "商品中文名称" : "Chinese product name")
@@ -66,10 +87,8 @@ export function parseSpreadsheetEditPlan(message: string): SpreadsheetEditPlan |
     const position = zh ? (/后面/u.test(move[3] ?? "") ? "after" : "before") : de ? (/hinter/iu.test(q) ? "after" : "before") : move[2].toLocaleLowerCase() as "before" | "after";
     return { kind: "reorder-column", column: move[1].trim(), reference: (zh ? move[2] : move[3]).trim(), position };
   }
-  const sort = /(?:sort|order)\s+(?:the\s+)?(?:rows|items|products|table)?\s*(?:by|using)\s+["'“]?(.+?)["'”]?(?:\s+(ascending|descending|asc|desc))?(?:[.!?]|$)/iu.exec(q) ??
-    /(?:按|根据)["'“]?(.+?)["'”]?(?:列)?(?:排序|排列)(?:.*?(降序|倒序|descending|desc|升序|正序|ascending|asc))?/u.exec(q) ??
-    /(?:sortiere|ordne)\s+(?:die\s+)?(?:zeilen|einträge)?\s*(?:nach|anhand)\s+["'“]?(.+?)["'”]?(?:\s+(aufsteigend|absteigend))?(?:[.!?]|$)/iu.exec(q);
-  if (sort) return { kind: "sort-rows", column: sort[1].trim(), direction: /(?:descending|desc|降序|倒序|absteigend)/iu.test(sort[2] ?? "") ? "desc" : "asc" };
+  const sort = parseSortPlan(q);
+  if (sort) return sort;
   const total = /(?:add|calculate|include|show|sum).{0,60}(?:total|sum)\s+(?:for|of|in)\s+["'“]?(.+?)["'”]?(?:[.!?]|$)|(?:total|sum)\s+(?:the|all)?\s*["'“]?(.+?)["'”]?\s*(?:column)?/iu.exec(q) ??
     /(?:对|把)["'“]?(.+?)["'”]?(?:列)?(?:求和|加总|合计)/u.exec(q) ??
     /(?:summe|gesamt|addiere).{0,50}["'“]?(.+?)["'”]?(?:spalte|feld)?(?:[.!?]|$)/iu.exec(q);
@@ -84,6 +103,18 @@ export function parseSpreadsheetEditPlan(message: string): SpreadsheetEditPlan |
     return { kind: "format-column", column: format[1].trim(), format: type };
   }
   return null;
+}
+
+/** Parse a bounded compound request into application-supported operations. */
+export function parseSpreadsheetEditPlans(message: string): SpreadsheetEditPlan[] {
+  const first = parseSpreadsheetEditPlan(message);
+  if (!first) return [];
+  const plans = [first];
+  if (first.kind === "add-column") {
+    const sort = parseSortPlan(norm(message));
+    if (sort) plans.push(sort);
+  }
+  return plans;
 }
 
 function headerIndex(headers: string[], name: string) {
@@ -111,6 +142,17 @@ function numberValue(value: string) {
 function compareCell(left: string | number | null, right: string | number | null) {
   if (typeof left === "number" && typeof right === "number") return left - right;
   return String(left ?? "").localeCompare(String(right ?? ""), undefined, { numeric: true, sensitivity: "base" });
+}
+
+function compareNumericCell(left: string | number | null, right: string | number | null) {
+  const leftNumber = typeof left === "number" ? left : typeof left === "string" ? numberValue(left) : null;
+  const rightNumber = typeof right === "number" ? right : typeof right === "string" ? numberValue(right) : null;
+  if (leftNumber === null || rightNumber === null) throw new SpreadsheetEditError("invalid_values", "Some values in the requested numeric column could not be sorted safely.");
+  return leftNumber - rightNumber;
+}
+
+function isNumericColumn(header: string) {
+  return /(?:quantity|unit\s*price|printed\s*amount|calculated\s*amount|difference|amount|price|cost|total|vat|tax|betrag|preis|menge|mwst|netto|brutto|单价|金额|价格|数量|总价|增值税)/iu.test(header);
 }
 
 function customFromTable(snapshot: SpreadsheetExportSnapshot, columns: string[], rows: Array<Array<string | number | null>>, typedColumn?: { index: number; type: SpreadsheetColumnSpec["type"] }): SpreadsheetExportSnapshot {
@@ -163,8 +205,13 @@ export function applySpreadsheetEdit(snapshot: SpreadsheetExportSnapshot, plan: 
     if (plan.kind === "sort-rows") {
       const index = headerIndex(columns, plan.column);
       if (index < 0) throw new SpreadsheetEditError("missing_column", `I couldn't find the column “${plan.column}”.`);
-      const sorted = rows.map((row, position) => ({ row, position })).sort((a, b) => compareCell(a.row[index] ?? "", b.row[index] ?? "") * (plan.direction === "asc" ? 1 : -1) || a.position - b.position).map(item => item.row);
-      return { ...snapshot, table: { ...snapshot.table, rows: sorted } };
+      const numeric = isNumericColumn(columns[index]);
+      const detail = rows.filter(row => !/^(?:total|sum|summe|合计|总计)$/iu.test(String(row[0] ?? "").trim()));
+      const totals = rows.filter(row => /^(?:total|sum|summe|合计|总计)$/iu.test(String(row[0] ?? "").trim()));
+      const sorted = detail.map((row, position) => ({ row, position })).sort((a, b) =>
+        (numeric ? compareNumericCell(a.row[index] ?? null, b.row[index] ?? null) : compareCell(a.row[index] ?? "", b.row[index] ?? "")) *
+        (plan.direction === "asc" ? 1 : -1) || a.position - b.position).map(item => item.row);
+      return { ...snapshot, table: { ...snapshot.table, rows: [...sorted, ...totals] } };
     }
     if (plan.kind === "add-total") {
       const index = headerIndex(columns, plan.column);
@@ -212,7 +259,10 @@ export function applySpreadsheetEdit(snapshot: SpreadsheetExportSnapshot, plan: 
     if (plan.kind === "sort-rows") {
       const index = headerIndex(headers, plan.column);
       if (index < 0) throw new SpreadsheetEditError("missing_column", `I couldn't find the column “${plan.column}”.`);
-      const sorted = rows.map((row, position) => ({ row, position })).sort((a, b) => compareCell(a.row[index] ?? "", b.row[index] ?? "") * (plan.direction === "asc" ? 1 : -1) || a.position - b.position).map(item => item.row);
+      const numeric = isNumericColumn(headers[index]);
+      const sorted = rows.map((row, position) => ({ row, position })).sort((a, b) =>
+        (numeric ? compareNumericCell(a.row[index] ?? null, b.row[index] ?? null) : compareCell(a.row[index] ?? "", b.row[index] ?? "")) *
+        (plan.direction === "asc" ? 1 : -1) || a.position - b.position).map(item => item.row);
       return { ...snapshot, workbook: { ...workbook, rows: sorted } };
     }
     if (plan.kind === "add-total") {
@@ -243,7 +293,19 @@ export function applySpreadsheetEdit(snapshot: SpreadsheetExportSnapshot, plan: 
     const displayed = (key: string) => snapshot.lineItemHeaderOverrides?.[key] ?? (extras[Number(key.slice(6))]?.header ??
       (baseHeaders[key] ?? [key])[snapshot.language === "en" ? 0 : snapshot.language === "zh" ? 1 : 2]);
     const allKeys = [...baseKeys, ...extras.map((_column, index) => `extra:${index}`)];
-    const keyFor = (name: string) => allKeys.find(key => lower(displayed(key)) === lower(name) || lower(key) === lower(name));
+    const keyFor = (name: string) => {
+      const exact = allKeys.find(key => lower(displayed(key)) === lower(name) || lower(key) === lower(name));
+      if (exact) return exact;
+      const normalized = lower(name);
+      if (/(?:unit\s*price|price\s+per\s+(?:item|unit)|einzelpreis|stückpreis|单价|每件价格)/iu.test(normalized)) return "unitPrice";
+      if (/(?:printed\s*amount|line\s*amount|line\s*total|item\s*total|total\s*price|gesamtpreis|positionsbetrag|zeilensumme|原文金额|行金额|商品总价|总价)/iu.test(normalized)) return "amount";
+      if (/(?:calculated\s*amount|计算金额)/iu.test(normalized)) return "calculatedAmount";
+      if (/(?:quantity|menge|数量)/iu.test(normalized)) return "quantity";
+      if (/(?:product|item|description|produkt|artikel|商品|产品|物品|说明)/iu.test(normalized)) return "description";
+      if (/^(?:price|prices|preis|preise|价格)$/iu.test(normalized)) return "unitPrice";
+      if (/^(?:amount|betrag|金额)$/iu.test(normalized)) return "amount";
+      return undefined;
+    };
     if (plan.kind === "rename-column") {
       const key = keyFor(plan.from);
       if (!key) throw new SpreadsheetEditError("missing_column", `I couldn't find the column “${plan.from}”.`);
@@ -259,14 +321,20 @@ export function applySpreadsheetEdit(snapshot: SpreadsheetExportSnapshot, plan: 
       return { ...snapshot, lineItemColumnOrder: order };
     }
     if (plan.kind === "sort-rows") {
+      if (/^(?:amount|betrag|金额)$/iu.test(lower(plan.column)) && snapshot.lineItems.some(item => item.calculatedAmount !== undefined))
+        throw new SpreadsheetEditError("ambiguous_column", "This workbook has both printed and calculated amounts. Should I sort by the printed amount or the calculated amount?");
       const key = keyFor(plan.column);
       if (!key) throw new SpreadsheetEditError("missing_column", `I couldn't find the column “${plan.column}”.`);
-      const lineField = key === "quantity" ? "quantity" : key === "unitPrice" ? "unitPrice" : key === "amount" ? "amount" : key === "invoiceNumber" ? "invoiceNumber" : key === "description" ? "description" : null;
+      const lineField = key === "quantity" ? "quantity" : key === "unitPrice" ? "unitPrice" : key === "amount" ? "amount" :
+        key === "calculatedAmount" ? "calculatedAmount" : key === "difference" ? "difference" :
+          key === "invoiceNumber" ? "invoiceNumber" : key === "description" ? "description" : null;
       const index = key.startsWith("extra:") ? Number(key.slice(6)) : -1;
+      const numeric = index >= 0 ? extras[index]?.type !== "text" || isNumericColumn(extras[index]?.header ?? "") :
+        !!lineField && lineField !== "invoiceNumber" && lineField !== "description";
       const order = snapshot.lineItems.map((_line, position) => position).sort((a, b) => {
         const left = index >= 0 ? extras[index]?.values[a] ?? "" : lineField ? snapshot.lineItems[a][lineField as keyof InvoiceExportLine] as string | number | null : "";
         const right = index >= 0 ? extras[index]?.values[b] ?? "" : lineField ? snapshot.lineItems[b][lineField as keyof InvoiceExportLine] as string | number | null : "";
-        return compareCell(left, right) * (plan.direction === "asc" ? 1 : -1) || a - b;
+        return (numeric ? compareNumericCell(left, right) : compareCell(left, right)) * (plan.direction === "asc" ? 1 : -1) || a - b;
       });
       return { ...snapshot, lineItems: order.map(index => snapshot.lineItems[index]), lineItemColumns: extras.map(column => ({ ...column, values: order.map(index => column.values[index] ?? "") })) };
     }
@@ -305,4 +373,116 @@ export function applySpreadsheetEdit(snapshot: SpreadsheetExportSnapshot, plan: 
     }
   }
   throw new SpreadsheetEditError("unsupported_edit", "I couldn't safely match that edit to a supported workbook operation. Please name the column and requested change.");
+}
+
+function financialSignature(line: InvoiceExportLine) {
+  return JSON.stringify([line.description, line.quantity, line.unitPrice, line.amount, line.calculatedAmount ?? null,
+    line.difference ?? null, line.validationStatus ?? null, line.reviewNote ?? null, line.document, line.invoiceNumber]);
+}
+
+function invoiceSortValue(snapshot: SpreadsheetExportSnapshot, name: string, index: number) {
+  const q = lower(name);
+  if (/(?:unit\s*price|price\s+per|einzelpreis|stückpreis|单价|每件价格|^price$|^prices$)/iu.test(q)) return snapshot.lineItems[index].unitPrice;
+  if (/(?:calculated\s*amount|计算金额)/iu.test(q)) return snapshot.lineItems[index].calculatedAmount ?? null;
+  if (/(?:difference|差额|differenz)/iu.test(q)) return snapshot.lineItems[index].difference ?? null;
+  if (/(?:printed\s*amount|line\s*amount|line\s*total|item\s*total|total\s*price|gesamtpreis|positionsbetrag|zeilensumme|原文金额|行金额|商品总价|总价|^amount$|^betrag$)/iu.test(q)) return snapshot.lineItems[index].amount;
+  if (/(?:quantity|menge|数量)/iu.test(q)) return snapshot.lineItems[index].quantity;
+  const extra = snapshot.lineItemColumns?.find(column => lower(column.header) === q);
+  if (extra) return extra.values[index] ?? null;
+  const line = snapshot.lineItems[index];
+  if (lower(name) === "description" || lower(name) === "product") return line.description;
+  return null;
+}
+
+function rowCells(snapshot: SpreadsheetExportSnapshot) {
+  if (snapshot.kind === "table" && snapshot.table) return { columns: snapshot.table.columns, rows: snapshot.table.rows };
+  if ((snapshot.kind === "custom" || snapshot.kind === "template") && snapshot.workbook)
+    return { columns: snapshot.workbook.columns.map(column => column.header), rows: snapshot.workbook.rows.map(row => row.map(value => value === null ? "" : String(value))) };
+  return null;
+}
+
+/** Fail closed unless the requested edit is visibly represented in the validated snapshot. */
+export function validateSpreadsheetEdit(before: SpreadsheetExportSnapshot, after: SpreadsheetExportSnapshot, plans: SpreadsheetEditPlan[]) {
+  if (!plans.length || before.kind !== after.kind || before.sourceDocumentIds.join(",") !== after.sourceDocumentIds.join(","))
+    throw new SpreadsheetEditError("invalid_values", "The workbook change did not preserve its source and structure.");
+  const isInvoice = before.kind === "invoice" || before.kind === undefined;
+  if (isInvoice) {
+    if (JSON.stringify(before.records) !== JSON.stringify(after.records) || JSON.stringify(before.fields) !== JSON.stringify(after.fields) ||
+        before.lineItems.length !== after.lineItems.length)
+      throw new SpreadsheetEditError("invalid_values", "The edit changed saved receipt evidence or row count.");
+    const sortedRequested = plans.some(plan => plan.kind === "sort-rows");
+    if (sortedRequested) {
+      const priorColumns = before.lineItemColumns ?? [];
+      const columnMap = priorColumns.map(column => {
+        const rename = plans.find(plan => plan.kind === "rename-column" && lower(plan.from) === lower(column.header));
+        const desired = rename?.kind === "rename-column" ? rename.to : column.header;
+        return after.lineItemColumns?.findIndex(item => lower(item.header) === lower(desired)) ?? -1;
+      });
+      if (columnMap.some(index => index < 0)) throw new SpreadsheetEditError("invalid_values", "A saved workbook column was lost during sorting.");
+      const beforeRows = before.lineItems.map((line, index) => JSON.stringify([financialSignature(line), ...priorColumns.map(column => column.values[index] ?? null)]));
+      const afterRows = after.lineItems.map((line, index) => JSON.stringify([financialSignature(line), ...columnMap.map(columnIndex => after.lineItemColumns?.[columnIndex]?.values[index] ?? null)]));
+      if ([...beforeRows].sort().join("\n") !== [...afterRows].sort().join("\n"))
+        throw new SpreadsheetEditError("invalid_values", "Sorting changed or detached saved product values.");
+    } else if (JSON.stringify(before.lineItems) !== JSON.stringify(after.lineItems)) {
+      throw new SpreadsheetEditError("invalid_values", "The edit changed saved receipt line items.");
+    }
+    for (const plan of plans) {
+      if (plan.kind === "add-column") {
+        const column = after.lineItemColumns?.find(item => lower(item.header) === lower(plan.header));
+        if (!column || column.values.length !== after.lineItems.length || (plan.source &&
+          after.lineItems.some((line, index) => line.description.trim() && !(column.values[index] ?? "").toString().trim())))
+          throw new SpreadsheetEditError("invalid_values", "The requested product-name column was not populated for every saved product row.");
+      }
+      if (plan.kind === "sort-rows") {
+        for (let index = 1; index < after.lineItems.length; index++) {
+          const previous = invoiceSortValue(after, plan.column, index - 1);
+          const current = invoiceSortValue(after, plan.column, index);
+          if (previous === null || current === null || typeof previous === "string" || typeof current === "string")
+            throw new SpreadsheetEditError("invalid_values", "The requested invoice sort field is not a complete numeric column.");
+          if (plan.direction === "asc" ? previous > current : previous < current)
+            throw new SpreadsheetEditError("invalid_values", "The requested invoice rows are not sorted in the requested direction.");
+        }
+      }
+    }
+    return true;
+  }
+  const prior = rowCells(before);
+  const next = rowCells(after);
+  if (!prior || !next) throw new SpreadsheetEditError("invalid_values", "The edited workbook structure could not be verified.");
+  if (prior.rows.length !== next.rows.length) throw new SpreadsheetEditError("invalid_values", "The edit changed the number of saved product rows.");
+  const hasSort = plans.some(plan => plan.kind === "sort-rows");
+  const priorRows = prior.rows.map(row => JSON.stringify(row));
+  const nextRows = next.rows.map(row => JSON.stringify(row));
+  if (!hasSort && plans.every(plan => plan.kind !== "add-column") && priorRows.join("\n") !== nextRows.join("\n"))
+    throw new SpreadsheetEditError("invalid_values", "The edit changed saved workbook rows.");
+  for (const plan of plans) {
+    if (plan.kind === "add-column") {
+      const columnIndex = next.columns.findIndex(header => lower(header) === lower(plan.header));
+      if (columnIndex < 0 || (plan.source && next.rows.some(row => String(row[columnIndex] ?? "").trim() === "")))
+        throw new SpreadsheetEditError("invalid_values", "The requested column or translated values are missing.");
+      const projected = next.rows.map(row => row.filter((_value, index) => index !== columnIndex).map(String));
+      const originalRows = prior.rows.map(row => row.map(String));
+      if ([...projected.map(row => JSON.stringify(row))].sort().join("\n") !== [...originalRows.map(row => JSON.stringify(row))].sort().join("\n"))
+        throw new SpreadsheetEditError("invalid_values", "The new column edit changed existing workbook values.");
+    }
+    if (plan.kind === "sort-rows") {
+      const index = next.columns.findIndex(header => lower(header) === lower(plan.column));
+      if (index < 0) throw new SpreadsheetEditError("missing_column", `I couldn't find the column “${plan.column}”.`);
+      const sortedRows = next.rows.filter(row => !/^(?:total|sum|summe|合计|总计)$/iu.test(String(row[0] ?? "").trim()));
+      for (let row = 1; row < sortedRows.length; row++) {
+        const left = isNumericColumn(next.columns[index]) ? numberValue(String(sortedRows[row - 1][index] ?? "")) : String(sortedRows[row - 1][index] ?? "");
+        const right = isNumericColumn(next.columns[index]) ? numberValue(String(sortedRows[row][index] ?? "")) : String(sortedRows[row][index] ?? "");
+        if (typeof left === "number" && typeof right === "number" && (plan.direction === "asc" ? left > right : left < right))
+          throw new SpreadsheetEditError("invalid_values", "The requested workbook rows are not sorted in the requested direction.");
+        if (typeof left === "string" && typeof right === "string" && (plan.direction === "asc" ? left.localeCompare(right) > 0 : left.localeCompare(right) < 0))
+          throw new SpreadsheetEditError("invalid_values", "The requested workbook rows are not sorted in the requested direction.");
+      }
+      const priorColumnIndices = prior.columns.map(header => next.columns.findIndex(candidate => lower(candidate) === lower(header)));
+      if (priorColumnIndices.some(columnIndex => columnIndex < 0)) throw new SpreadsheetEditError("invalid_values", "A saved workbook column was lost during sorting.");
+      const beforeSorted = [...prior.rows.map(row => JSON.stringify(row.map(String)))].sort().join("\n");
+      const afterSorted = [...next.rows.map(row => JSON.stringify(priorColumnIndices.map(columnIndex => String(row[columnIndex] ?? ""))))].sort().join("\n");
+      if (beforeSorted !== afterSorted) throw new SpreadsheetEditError("invalid_values", "Sorting changed or removed saved workbook rows.");
+    }
+  }
+  return true;
 }

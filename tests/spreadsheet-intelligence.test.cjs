@@ -168,13 +168,38 @@ test("product-name translation is bounded structured data and preserves one tran
   }
 });
 
+test("row-identified translations remain attached to their source product when the provider reorders output", async t => {
+  const previous = { key: process.env.DEEPSEEK_API_KEY, base: process.env.DEEPSEEK_BASE_URL, model: process.env.DEEPSEEK_MODEL };
+  process.env.DEEPSEEK_API_KEY = "synthetic-test-key";
+  process.env.DEEPSEEK_BASE_URL = "https://api.deepseek.com";
+  process.env.DEEPSEEK_MODEL = "deepseek-flash";
+  t.mock.method(global, "fetch", async (_url, init) => {
+    const body = JSON.parse(init.body);
+    const sent = JSON.parse(body.messages[1].content).rows;
+    assert.deepEqual(sent.map(row => row.id), ["item_001", "item_002"]);
+    return Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify({ translations: [
+      { id: "item_002", text: "第二个合成商品" }, { id: "item_001", text: "第一个合成商品" },
+    ] }) } }] });
+  });
+  try {
+    const result = await generation.translateProductRows([{ id: "item_001", text: "Synthetic first product" },
+      { id: "item_002", text: "Synthetic second product" }], "zh");
+    assert.deepEqual(result.values, ["第一个合成商品", "第二个合成商品"]);
+  } finally {
+    if (previous.key === undefined) delete process.env.DEEPSEEK_API_KEY; else process.env.DEEPSEEK_API_KEY = previous.key;
+    if (previous.base === undefined) delete process.env.DEEPSEEK_BASE_URL; else process.env.DEEPSEEK_BASE_URL = previous.base;
+    if (previous.model === undefined) delete process.env.DEEPSEEK_MODEL; else process.env.DEEPSEEK_MODEL = previous.model;
+  }
+});
+
 test("ordinary export requests never reuse invoice-only error handling for new workbooks", () => {
   const route = readFileSync("src/app/api/ai/run/route.ts", "utf8");
   assert.match(route, /classifySelectedDocumentSpreadsheetIntent\(question, Boolean\(original\)\)/);
   assert.match(route, /resolvedSpreadsheetIntent === "create"/);
   assert.match(route, /resolvedSpreadsheetIntent === "document"/);
   assert.match(route, /resolvedSpreadsheetIntent === "modify"/);
-  assert.match(route, /applySpreadsheetEdit\(previous, editPlan, translated\)/);
+  assert.match(route, /edited = applySpreadsheetEdit\(edited, editPlan, translated\)/);
+  assert.match(route, /validateSpreadsheetEdit\(previous, edited, editPlans\)/);
   assert.match(route, /attachSpreadsheetArtifact\(spreadsheetSnapshot/);
   assert.match(route, /sourceDocumentIds\.length/);
   assert.match(readFileSync("src/app/api/ai/conversations/[id]/spreadsheet/route.ts", "utf8"), /eq\("user_id", auth\.user\.id\)/);

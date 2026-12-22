@@ -567,6 +567,70 @@ test("spreadsheet artifact references and edit requests resolve across English, 
     ["按商品名称排序", "sort-rows"],
   ];
   for (const [phrase, kind] of plans) assert.equal(spreadsheetEdit.parseSpreadsheetEditPlan(phrase)?.kind, kind, phrase);
+  assert.deepEqual(spreadsheetEdit.parseSpreadsheetEditPlan("Sort product prices from highest to lowest"),
+    { kind: "sort-rows", column: "Unit price", direction: "desc" });
+  assert.deepEqual(spreadsheetEdit.parseSpreadsheetEditPlan("Sortiere die Produktpreise von hoch nach niedrig"),
+    { kind: "sort-rows", column: "Unit price", direction: "desc" });
+  assert.deepEqual(spreadsheetEdit.parseSpreadsheetEditPlans("Add a Chinese product-name column and sort products by total price from highest to lowest").map(item => item.kind),
+    ["add-column", "sort-rows"]);
+});
+
+test("account-level artifact lookup resolves the true request message for a cross-conversation download", async () => {
+  const ownerId = "123e4567-e89b-42d3-a456-426614174170";
+  const conversationId = "123e4567-e89b-42d3-a456-426614174171";
+  const requestMessageId = "123e4567-e89b-42d3-a456-426614174172";
+  const assistantMessageId = "123e4567-e89b-42d3-a456-426614174173";
+  const snapshot = spreadsheetArtifact.attachSpreadsheetArtifact(exportModule.buildInvoiceExport([{ ...invoice, id: invoice.id }],
+    new Date("2026-12-20T12:00:00Z")), { id: requestMessageId, conversationId, ownerId, createdAt: "2026-12-20T12:00:00Z" });
+  const message = { id: assistantMessageId, reply_to_message_id: requestMessageId, conversation_id: conversationId, user_id: ownerId,
+    role: "assistant", created_at: "2026-12-20T12:00:00Z", metadata: { spreadsheetExport: snapshot, sourceDocumentTitle: invoice.title } };
+  const artifact = await persistent.loadPersistentSpreadsheetArtifact(clientFor({ messages: [message], documents: [
+    { id: invoice.id, user_id: ownerId, title: invoice.title, file_name: invoice.fileName },
+  ], captured: [] }), ownerId, null, "Find the Excel you generated just now", { crossConversation: true, timeZone: "Europe/Berlin" });
+  assert.equal(artifact.messageId, requestMessageId);
+  assert.equal(artifact.artifact.id, requestMessageId);
+  assert.equal(artifact.artifact.storageRef.requestMessageId, requestMessageId);
+  assert.equal(contracts.isSpreadsheetArtifactReference(persistent.spreadsheetArtifactReference(artifact)), true);
+});
+
+test("compound translated-column and numeric descending edits preserve rows, workbook sheets and download data", async () => {
+  const source = { ...invoice, title: "Synthetic hardware receipt", fileName: "synthetic-hardware-receipt.png",
+    lineItems: [
+      { description: "Synthetic cable clip 10 mm", quantity: "2", unitPrice: "3.00 EUR", amount: "6.00 EUR" },
+      { description: "Synthetic steel anchor", quantity: "1", unitPrice: "12.50 EUR", amount: "12.50 EUR" },
+      { description: "Synthetic pipe bracket", quantity: "5", unitPrice: "2.00 EUR", amount: "10.00 EUR" },
+    ] };
+  const before = spreadsheetArtifact.attachSpreadsheetArtifact(exportModule.buildInvoiceExport([source],
+    new Date("2026-12-20T12:00:00Z"), "en"), { id: "123e4567-e89b-42d3-a456-426614174174",
+      conversationId: "123e4567-e89b-42d3-a456-426614174175", ownerId: "123e4567-e89b-42d3-a456-426614174176", createdAt: "2026-12-20T12:00:00Z" });
+  const plans = spreadsheetEdit.parseSpreadsheetEditPlans("Add a Chinese product-name column and sort products by total price from highest to lowest");
+  let after = spreadsheetEdit.applySpreadsheetEdit(before, plans[0], ["合成管夹", "合成钢锚", "合成管支架"]);
+  after = spreadsheetEdit.applySpreadsheetEdit(after, plans[1]);
+  assert.equal(spreadsheetEdit.validateSpreadsheetEdit(before, after, plans), true);
+  const version = spreadsheetArtifact.attachSpreadsheetArtifact(after, { id: "123e4567-e89b-42d3-a456-426614174177",
+    conversationId: before.artifact.conversationId, ownerId: before.artifact.ownerId, createdAt: "2026-12-20T12:05:00Z", parent: before.artifact });
+  assert.equal(version.artifact.parentArtifactId, before.artifact.id);
+  const bytes = await exportModule.generateSpreadsheetFile(version);
+  assert.deepEqual(exportModule.validateSpreadsheetBytes(version, bytes), { bytes: bytes.length, sheets: 3 });
+  const workbook = require("xlsx").read(bytes, { type: "buffer", cellNF: true, cellStyles: true });
+  assert.deepEqual(workbook.SheetNames, ["Invoice summary", "Line items", "Field review"]);
+  const sheet = workbook.Sheets["Line items"];
+  const headers = exportModule.invoiceLineItemColumnHeaders(version);
+  const descriptionColumn = headers.indexOf("Description");
+  const amountColumn = headers.indexOf("Printed amount");
+  const chineseColumn = headers.indexOf("Chinese product name");
+  assert.ok(descriptionColumn >= 0 && amountColumn >= 0 && chineseColumn >= 0, JSON.stringify(headers));
+  assert.deepEqual([1, 2, 3].map(row => sheet[require("xlsx").utils.encode_cell({ r: row, c: descriptionColumn })].v),
+    ["Synthetic steel anchor", "Synthetic pipe bracket", "Synthetic cable clip 10 mm"]);
+  assert.deepEqual([1, 2, 3].map(row => sheet[require("xlsx").utils.encode_cell({ r: row, c: chineseColumn })].v),
+    ["合成钢锚", "合成管支架", "合成管夹"]);
+  assert.deepEqual([1, 2, 3].map(row => sheet[require("xlsx").utils.encode_cell({ r: row, c: amountColumn })].v), [12.5, 10, 6]);
+  assert.equal(sheet[require("xlsx").utils.encode_cell({ r: 4, c: amountColumn })].v, 28.5);
+  const preview = exportModule.previewInvoiceExport(version, "123e4567-e89b-42d3-a456-426614174177", bytes);
+  assert.ok(preview.details.columns.includes("Chinese product name"));
+  assert.equal(preview.artifactVersion, 2);
+  assert.equal(before.lineItemColumns, undefined);
+  assert.deepEqual(before.lineItems.map(item => item.description), ["Synthetic cable clip 10 mm", "Synthetic steel anchor", "Synthetic pipe bracket"]);
 });
 
 test("iterative receipt edits create immutable artifact versions and preserve validated invoice sheets and values", async () => {

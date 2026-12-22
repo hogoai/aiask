@@ -644,18 +644,78 @@ export function validateSpreadsheetBytes(snapshot: SpreadsheetExportSnapshot, by
        parsed.Sheets["Invoice summary"]?.I2?.z !== "#,##0.00;[Red]-#,##0.00" ||
        Number(parsed.Sheets["Invoice summary"]?.["!cols"]?.[0]?.wch ?? 0) < 20))
     throw new Error("The generated invoice workbook formatting could not be verified.");
-  if ((snapshot.kind === "invoice" || snapshot.kind === undefined) && snapshot.lineItemColumns?.length) {
+  if ((snapshot.kind === "invoice" || snapshot.kind === undefined) && snapshot.lineItems.length) {
     const sheet = parsed.Sheets["Line items"];
     const columns = invoiceLineColumns(snapshot);
     if (!sheet || columns.some((column, index) => String(sheet[XLSX.utils.encode_cell({ r: 0, c: index })]?.v ?? "") !== column.header))
       throw new Error("The generated workbook is missing a requested line-item column.");
     for (let rowIndex = 0; rowIndex < snapshot.lineItems.length; rowIndex++) {
       for (let columnIndex = 0; columnIndex < columns.length; columnIndex++) {
-        if (!columns[columnIndex].key.startsWith("extra:")) continue;
         const expectedValue = columns[columnIndex].value(snapshot.lineItems[rowIndex], rowIndex);
-        const actualValue = sheet[XLSX.utils.encode_cell({ r: rowIndex + 1, c: columnIndex })]?.v;
-        if (String(actualValue ?? "") !== String(expectedValue ?? ""))
-          throw new Error("The generated workbook did not preserve the requested line-item values.");
+        const cell = sheet[XLSX.utils.encode_cell({ r: rowIndex + 1, c: columnIndex })];
+        const actualValue = cell?.v;
+        if (typeof expectedValue === "number" ? typeof actualValue !== "number" || Math.abs(actualValue - expectedValue) > 1e-8
+          : String(actualValue ?? "") !== String(typeof expectedValue === "string" ? safeText(expectedValue) : ""))
+          throw new Error("The generated workbook did not preserve the validated line-item values.");
+      }
+    }
+  }
+  if ((snapshot.kind === "invoice" || snapshot.kind === undefined) && snapshot.lineItems.length) {
+    const sheet = parsed.Sheets["Line items"];
+    const columns = invoiceLineColumns(snapshot);
+    if (!sheet) throw new Error("The generated workbook is missing its line-item worksheet.");
+    const completePrinted = snapshot.lineItems.every(item => parseCurrencyAmount(item.amount) !== null);
+    const completeCalculated = snapshot.lineItems.every(item => parseCurrencyAmount(item.calculatedAmount) !== null);
+    const totalRow = snapshot.lineItems.length + 1;
+    const printedIndex = columns.findIndex(column => column.key === "amount");
+    const calculatedIndex = columns.findIndex(column => column.key === "calculatedAmount");
+    if (completePrinted && printedIndex >= 0) {
+      const expected = decimalNumber(roundCurrency(snapshot.lineItems.map(item => parseCurrencyAmount(item.amount)!).reduce((total, item) => add(total, item), { coefficient: BigInt(0), scale: 0 })));
+      if (Number(sheet[XLSX.utils.encode_cell({ r: totalRow, c: printedIndex })]?.v) !== expected)
+        throw new Error("The generated workbook printed total does not match the validated source rows.");
+    }
+    if (completeCalculated && calculatedIndex >= 0) {
+      const expected = decimalNumber(roundCurrency(snapshot.lineItems.map(item => parseCurrencyAmount(item.calculatedAmount)!).reduce((total, item) => add(total, item), { coefficient: BigInt(0), scale: 0 })));
+      if (Number(sheet[XLSX.utils.encode_cell({ r: totalRow, c: calculatedIndex })]?.v) !== expected)
+        throw new Error("The generated workbook calculated total does not match the validated source rows.");
+    }
+  }
+  if (snapshot.kind === "table" && snapshot.table) {
+    const sheet = parsed.Sheets["Conversation data"];
+    if (!sheet) throw new Error("The generated workbook is missing its conversation table.");
+    for (let rowIndex = 0; rowIndex <= snapshot.table.rows.length; rowIndex++) {
+      const expectedRow = rowIndex === 0 ? snapshot.table.columns : snapshot.table.rows[rowIndex - 1];
+      for (let columnIndex = 0; columnIndex < expectedRow.length; columnIndex++) {
+        const expected = safeText(String(expectedRow[columnIndex] ?? ""));
+        const actual = String(sheet[XLSX.utils.encode_cell({ r: rowIndex, c: columnIndex })]?.v ?? "");
+        if (actual !== expected) throw new Error("The generated workbook did not preserve the validated table values.");
+      }
+    }
+  }
+  if ((snapshot.kind === "custom" || snapshot.kind === "template") && snapshot.workbook) {
+    const sheet = parsed.Sheets[snapshot.workbook.sheetName];
+    if (!sheet) throw new Error("The generated workbook is missing its validated worksheet.");
+    for (let columnIndex = 0; columnIndex < snapshot.workbook.columns.length; columnIndex++) {
+      const actual = String(sheet[XLSX.utils.encode_cell({ r: 0, c: columnIndex })]?.v ?? "");
+      if (actual !== safeText(snapshot.workbook.columns[columnIndex].header)) throw new Error("The generated workbook headers do not match the validated specification.");
+    }
+    const rowCount = snapshot.workbook.rows.length + (snapshot.workbook.blankRows ?? 0);
+    for (let rowIndex = 0; rowIndex < rowCount; rowIndex++) {
+      const row = snapshot.workbook.rows[rowIndex] ?? snapshot.workbook.columns.map(() => null);
+      for (let columnIndex = 0; columnIndex < snapshot.workbook.columns.length; columnIndex++) {
+        const column = snapshot.workbook.columns[columnIndex];
+        const cell = sheet[XLSX.utils.encode_cell({ r: rowIndex + 1, c: columnIndex })];
+        if (column.calculation) {
+          if (typeof cell?.f !== "string" || !cell.f.startsWith("IF(") || /[=+@]/.test(cell.f.slice(0, 1)))
+            throw new Error("The generated workbook is missing a trusted application formula.");
+          continue;
+        }
+        const expected = row[columnIndex] ?? null;
+        const actual = cell?.v;
+        if (typeof expected === "number" ? typeof actual !== "number" || Math.abs(actual - expected) > 1e-8
+          : column.type === "date" && typeof expected === "string" ? actual !== excelSerial(expected)
+            : String(actual ?? "") !== String(typeof expected === "string" ? safeText(expected) : ""))
+          throw new Error("The generated workbook does not match the validated worksheet data.");
       }
     }
   }

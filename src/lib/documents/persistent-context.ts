@@ -2,7 +2,7 @@ import "server-only";
 import type { createClient } from "../supabase/server";
 import { requestedDocumentFields, selectRelevantDocumentAnalyses, type DocumentEvidenceState, type PersistedDocumentAnalysis } from "./conversation-context";
 import { comparesDocumentSources, referencesPreviousSpreadsheetArtifact } from "./conversation-context";
-import { isSpreadsheetExportSnapshot, type SpreadsheetArtifactMetadata, type SpreadsheetExportSnapshot } from "./spreadsheet-contracts";
+import { isSpreadsheetExportSnapshot, type SpreadsheetArtifactMetadata, type SpreadsheetArtifactReference, type SpreadsheetExportSnapshot } from "./spreadsheet-contracts";
 
 type Supabase = Awaited<ReturnType<typeof createClient>>;
 
@@ -210,27 +210,37 @@ function artifactWorksheetNames(snapshot: SpreadsheetExportSnapshot) {
 }
 
 function withLegacyArtifact(snapshot: SpreadsheetExportSnapshot, ownerId: string, conversationId: string,
-  messageId: string, createdAt: string): SpreadsheetExportSnapshot {
+  artifactId: string, requestMessageId: string, createdAt: string): SpreadsheetExportSnapshot {
   if (snapshot.artifact) {
     if (snapshot.artifact.ownerId !== ownerId || snapshot.artifact.conversationId !== conversationId) return snapshot;
-    return snapshot;
+    return snapshot.artifact.storageRef ? snapshot : { ...snapshot, artifact: { ...snapshot.artifact,
+      storageRef: { kind: "conversation-message", conversationId, requestMessageId },
+      sourceDocumentIds: [...snapshot.sourceDocumentIds], modifiedAt: snapshot.artifact.modifiedAt ?? createdAt } };
   }
-  return { ...snapshot, artifact: { id: messageId, conversationId, ownerId, artifactType: "xlsx", createdAt,
+  return { ...snapshot, artifact: { id: artifactId, conversationId, ownerId, artifactType: "xlsx", createdAt,
+    modifiedAt: createdAt, sourceDocumentIds: [...snapshot.sourceDocumentIds],
+    storageRef: { kind: "conversation-message", conversationId, requestMessageId },
     version: 1, worksheetNames: artifactWorksheetNames(snapshot), availability: "available" } };
+}
+
+function localDateKey(value: Date, timeZone: string) {
+  const parts = new Intl.DateTimeFormat("en-CA", { year: "numeric", month: "2-digit", day: "2-digit", timeZone }).formatToParts(value);
+  const get = (type: string) => parts.find(part => part.type === type)?.value ?? "";
+  return `${get("year")}-${get("month")}-${get("day")}`;
 }
 
 /** Prefer the active conversation; only search account history after a clear cross-conversation reference. */
 export async function loadPersistentSpreadsheetArtifact(
   supabase: Supabase, owner: string, conversationId: string | null, question: string,
-  options: { crossConversation?: boolean } = {},
+  options: { crossConversation?: boolean; timeZone?: string } = {},
 ): Promise<PersistentSpreadsheetArtifact | null> {
   if (!conversationId && !options.crossConversation) return null;
   if (options.crossConversation && !referencesPreviousSpreadsheetArtifact(question)) return null;
   const loadCandidates = async (conversation?: string | null) => {
-    let query = supabase.from("ai_conversation_messages").select("id,user_id,conversation_id,metadata,created_at")
+    let query = supabase.from("ai_conversation_messages").select("id,reply_to_message_id,user_id,conversation_id,metadata,created_at")
       .eq("user_id", owner).eq("role", "assistant");
     if (conversation) query = query.eq("conversation_id", conversation);
-    const result = await query.not("metadata->spreadsheetExport", "is", null).order("created_at", { ascending: false }).limit(100);
+    const result = await query.not("metadata->spreadsheetExport", "is", null).order("created_at", { ascending: false }).limit(200);
     if (result.error) throw new PersistentDocumentContextError("context_unavailable", 503, "The saved spreadsheet could not be verified.");
     return (result.data ?? []).filter(message => message.user_id === owner && typeof message.conversation_id === "string" &&
       record(message.metadata) && isSpreadsheetExportSnapshot(message.metadata.spreadsheetExport));
@@ -238,16 +248,62 @@ export async function loadPersistentSpreadsheetArtifact(
   let candidates = conversationId ? await loadCandidates(conversationId) : [];
   if (!candidates.length && options.crossConversation) {
     candidates = await loadCandidates(null);
-    const conversations = new Set(candidates.map(message => message.conversation_id));
-    if (conversations.size > 1) throw new PersistentDocumentContextError("ambiguous_reference", 409,
-      "I found spreadsheets in more than one conversation. Open the conversation or name the workbook you want to use.");
+    if (candidates.length > 1) {
+      const query = question.normalize("NFKC").toLocaleLowerCase();
+      const named = candidates.filter(message => {
+        const metadata = record(message.metadata) ? message.metadata : {};
+        const snapshot = isSpreadsheetExportSnapshot(metadata.spreadsheetExport) ? metadata.spreadsheetExport : null;
+        const recordNames = snapshot?.records.flatMap(item => [item.document, item.issuer, item.invoiceNumber]) ?? [];
+        const sources = [...recordNames, typeof metadata.sourceDocumentTitle === "string" ? metadata.sourceDocumentTitle : ""]
+          .map(value => value.normalize("NFKC").toLocaleLowerCase());
+        const tokens = query.match(/[a-z0-9]{4,}/giu) ?? [];
+        return tokens.some(token => sources.some(source => source.includes(token)));
+      });
+      if (named.length) candidates = named;
+      const explicitLatest = /\b(?:just\s+now|a\s+moment\s+ago|moments?\s+ago|latest|newest|most\s+recent|yesterday(?:'s)?|from\s+yesterday|gestern|zuletzt|kürzlich)\b|(?:刚才|刚生成|最近|最新|昨天|昨日)/iu.test(question);
+      if (/\b(?:yesterday(?:'s)?|from\s+yesterday|gestern)\b|(?:昨天|昨日)/iu.test(question)) {
+        try {
+          const timeZone = options.timeZone && Intl.DateTimeFormat().resolvedOptions().timeZone !== options.timeZone ? options.timeZone :
+            options.timeZone ?? "UTC";
+          const today = localDateKey(new Date(), timeZone);
+          const yesterdayDate = new Date(`${today}T12:00:00Z`);
+          yesterdayDate.setUTCDate(yesterdayDate.getUTCDate() - 1);
+          const yesterday = yesterdayDate.toISOString().slice(0, 10);
+          candidates = candidates.filter(message => typeof message.created_at === "string" &&
+            localDateKey(new Date(message.created_at), timeZone) === yesterday);
+        } catch { /* Invalid client timezone falls back to safe recency ordering. */ }
+      }
+      if (candidates.length > 1 && explicitLatest) candidates = candidates.slice(0, 1);
+      else if (candidates.length > 1) {
+        const byArtifact = new Map(candidates.flatMap(message => isSpreadsheetExportSnapshot(message.metadata.spreadsheetExport) && message.metadata.spreadsheetExport.artifact
+          ? [[message.metadata.spreadsheetExport.artifact.id, message.metadata.spreadsheetExport.artifact] as const] : []));
+        const root = (id: string, seen = new Set<string>()): string => {
+          if (seen.has(id)) return id;
+          seen.add(id);
+          const parent = byArtifact.get(id)?.parentArtifactId;
+          return parent && byArtifact.has(parent) ? root(parent, seen) : id;
+        };
+        const roots = candidates.map(message => isSpreadsheetExportSnapshot(message.metadata.spreadsheetExport) && message.metadata.spreadsheetExport.artifact
+          ? root(message.metadata.spreadsheetExport.artifact.id) : "");
+        const sameLineage = roots[0] !== "" && roots.every(item => item === roots[0]);
+        if (sameLineage) candidates = candidates.slice(0, 1);
+        else throw new PersistentDocumentContextError("ambiguous_reference", 409,
+          "I found more than one matching spreadsheet. Name the source document or say whether you mean the latest workbook.");
+      }
+    }
   }
   const candidate = candidates[0];
   if (!candidate || !record(candidate.metadata) || !isSpreadsheetExportSnapshot(candidate.metadata.spreadsheetExport)) return null;
   if (typeof candidate.conversation_id !== "string" || typeof candidate.id !== "string" || candidate.user_id !== owner) return null;
   const createdAt = typeof candidate.created_at === "string" ? candidate.created_at : "";
-  const snapshot = withLegacyArtifact(candidate.metadata.spreadsheetExport, owner, candidate.conversation_id, candidate.id, createdAt);
+  const requestMessageId = typeof candidate.reply_to_message_id === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(candidate.reply_to_message_id)
+    ? candidate.reply_to_message_id : candidate.metadata.spreadsheetExport.artifact?.storageRef?.requestMessageId ??
+      candidate.metadata.spreadsheetExport.artifact?.id ?? candidate.id;
+  const snapshot = withLegacyArtifact(candidate.metadata.spreadsheetExport, owner, candidate.conversation_id,
+    candidate.metadata.spreadsheetExport.artifact?.id ?? candidate.id, requestMessageId, createdAt);
   if (!snapshot.artifact || snapshot.artifact.ownerId !== owner || snapshot.artifact.conversationId !== candidate.conversation_id) return null;
+  if (snapshot.artifact.storageRef && (snapshot.artifact.storageRef.conversationId !== candidate.conversation_id ||
+      snapshot.artifact.storageRef.requestMessageId !== requestMessageId)) return null;
   let sourceDocuments: Array<{ id: string; title: string }> = [];
   if (snapshot.sourceDocumentIds.length) {
     const { data: rows, error: sourceError } = await supabase.from("documents").select("id,user_id,title")
@@ -257,9 +313,15 @@ export async function loadPersistentSpreadsheetArtifact(
       throw new PersistentDocumentContextError("missing_reference", 404, "A source document for this spreadsheet was deleted or is no longer available to this account.");
     sourceDocuments = rows.map(row => ({ id: row.id, title: typeof row.title === "string" ? row.title.slice(0, 180) : "Saved document" }));
   }
-  return { snapshot, artifact: snapshot.artifact, conversationId: candidate.conversation_id, messageId: candidate.id,
+  return { snapshot, artifact: snapshot.artifact, conversationId: candidate.conversation_id, messageId: requestMessageId,
     createdAt,
     sourceDocuments };
+}
+
+export function spreadsheetArtifactReference(artifact: PersistentSpreadsheetArtifact): SpreadsheetArtifactReference {
+  return { artifactId: artifact.artifact.id, ownerId: artifact.artifact.ownerId, fileName: artifact.snapshot.fileName,
+    version: artifact.artifact.version, sourceConversationId: artifact.conversationId, requestMessageId: artifact.messageId,
+    sourceDocumentIds: [...artifact.snapshot.sourceDocumentIds], worksheetNames: [...artifact.artifact.worksheetNames] };
 }
 
 export function trustedSpreadsheetArtifactText(snapshot: SpreadsheetExportSnapshot) {

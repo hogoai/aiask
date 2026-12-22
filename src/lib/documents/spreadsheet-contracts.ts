@@ -32,10 +32,23 @@ export type SpreadsheetArtifactMetadata = {
   ownerId: string;
   artifactType: "xlsx";
   createdAt: string;
+  modifiedAt?: string;
   version: number;
   parentArtifactId?: string;
+  sourceDocumentIds?: string[];
   worksheetNames: string[];
+  storageRef?: { kind: "conversation-message"; conversationId: string; requestMessageId: string };
   availability: "available";
+};
+export type SpreadsheetArtifactReference = {
+  artifactId: string;
+  ownerId: string;
+  fileName: string;
+  version: number;
+  sourceConversationId: string;
+  requestMessageId: string;
+  sourceDocumentIds: string[];
+  worksheetNames: string[];
 };
 export type SpreadsheetLineItemColumn = { header: string; values: Array<string | number | null>; type: SpreadsheetColumnType };
 export type SpreadsheetExportSnapshot = {
@@ -54,6 +67,19 @@ export type SpreadsheetPreview = {
   artifactId?: string; artifactVersion?: number;
   details?: { totalRows: number; columns: string[]; rows: string[][]; validationStatuses?: Array<InvoiceExportLine["validationStatus"]> };
 };
+
+const isUuid = (value: unknown) => typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
+
+export function isSpreadsheetArtifactReference(value: unknown): value is SpreadsheetArtifactReference {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const ref = value as Record<string, unknown>;
+  return isUuid(ref.artifactId) && isUuid(ref.ownerId) && isUuid(ref.sourceConversationId) && isUuid(ref.requestMessageId) &&
+    typeof ref.fileName === "string" && /^AIASK-(?:invoice-summary|table)-\d{8}(?:-v\d+)?\.xlsx$|^AIASK-workbook-\d{8}-[0-9a-f]{8}(?:-v\d+)?\.xlsx$/i.test(ref.fileName) &&
+    Number.isInteger(ref.version) && Number(ref.version) >= 1 && Number(ref.version) <= 10000 &&
+    Array.isArray(ref.sourceDocumentIds) && ref.sourceDocumentIds.length <= 4 && ref.sourceDocumentIds.every(isUuid) &&
+    Array.isArray(ref.worksheetNames) && ref.worksheetNames.length > 0 && ref.worksheetNames.length <= 8 &&
+    ref.worksheetNames.every(name => typeof name === "string" && name.length <= 31 && !/[\\/?*\[\]:]/.test(name));
+}
 
 export function isSpreadsheetPreview(value: unknown): value is SpreadsheetPreview {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
@@ -99,6 +125,12 @@ export function isSpreadsheetExportSnapshot(value: unknown): value is Spreadshee
     typeof artifact.conversationId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(artifact.conversationId) &&
     typeof artifact.ownerId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(artifact.ownerId) &&
     artifact.artifactType === "xlsx" && typeof artifact.createdAt === "string" && Number.isFinite(Date.parse(artifact.createdAt)) &&
+    (artifact.modifiedAt === undefined || (typeof artifact.modifiedAt === "string" && Number.isFinite(Date.parse(artifact.modifiedAt)))) &&
+    (artifact.sourceDocumentIds === undefined || (Array.isArray(artifact.sourceDocumentIds) && artifact.sourceDocumentIds.length <= 4 && artifact.sourceDocumentIds.every(isUuid))) &&
+    (artifact.storageRef === undefined || (!!artifact.storageRef && typeof artifact.storageRef === "object" && !Array.isArray(artifact.storageRef) &&
+      (artifact.storageRef as Record<string, unknown>).kind === "conversation-message" &&
+      (artifact.storageRef as Record<string, unknown>).conversationId === artifact.conversationId &&
+      isUuid((artifact.storageRef as Record<string, unknown>).conversationId) && isUuid((artifact.storageRef as Record<string, unknown>).requestMessageId))) &&
     Number.isInteger(artifact.version) && Number(artifact.version) >= 1 && Number(artifact.version) <= 10000 &&
     (artifact.parentArtifactId === undefined || (typeof artifact.parentArtifactId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(artifact.parentArtifactId))) &&
     (Number(artifact.version) === 1 ? artifact.parentArtifactId === undefined : typeof artifact.parentArtifactId === "string") &&

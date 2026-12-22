@@ -10,11 +10,11 @@ import { routeRoles } from "../../lib/ai/role-router";
 import { browserReminderPreferences, reminderIntent } from "../../lib/ai/capabilities";
 import { savePrivateCapture } from "../../lib/documents/capture";
 import type { DocumentRecord } from "../../lib/documents/types";
-import { isSpreadsheetExportSnapshot, isSpreadsheetPreview, type SpreadsheetPreview } from "../../lib/documents/spreadsheet-contracts";
+import { isSpreadsheetArtifactReference, isSpreadsheetExportSnapshot, isSpreadsheetPreview, type SpreadsheetArtifactReference, type SpreadsheetPreview } from "../../lib/documents/spreadsheet-contracts";
 import { classifySpreadsheetIntent, referencesPreviousDocument } from "../../lib/documents/conversation-context";
 
 export type Source = File | DocumentRecord;
-type Message = { role: "user" | "assistant"; content: string; detail?: string; receipt?: string; sourceDocuments?: Array<{ id: string; title: string }>; plan?: DraftPlan; spreadsheetPreview?: SpreadsheetPreview; spreadsheetConversationId?: string; requestMessageId?: string };
+type Message = { role: "user" | "assistant"; content: string; detail?: string; receipt?: string; sourceDocuments?: Array<{ id: string; title: string }>; plan?: DraftPlan; spreadsheetPreview?: SpreadsheetPreview; spreadsheetConversationId?: string; spreadsheetArtifactReference?: SpreadsheetArtifactReference; requestMessageId?: string };
 type Thread = { lastFile?: { id: string; title: string }; id: string; role: PartnerRole; original: string; perspective: string };
 type Turn = {
   text: string; requestId: string;
@@ -134,6 +134,10 @@ export function useConversation(owner: string | null) {
       const plan = draftPlanFromProposal(proposal, turn.requestId, id, linked);
       const style = presentationFor(turn.text, { introduction: result.model === "aiask-registry", action: !!plan, document: !!doc });
       const spreadsheetPreview = isSpreadsheetPreview(payload.spreadsheetPreview) ? payload.spreadsheetPreview : undefined;
+      const spreadsheetArtifactReference = isSpreadsheetArtifactReference(payload.spreadsheetArtifactReference) ? payload.spreadsheetArtifactReference : undefined;
+      const spreadsheetConversationId = spreadsheetArtifactReference?.sourceConversationId ??
+        (typeof payload.spreadsheetConversationId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(payload.spreadsheetConversationId)
+          ? payload.spreadsheetConversationId : id);
       const sourceRecords = [
         ...(doc ? [{ id: doc.id, title: doc.title }] : []),
         ...(Array.isArray(payload.documentContext?.documents) ? payload.documentContext.documents.flatMap((item: unknown) => item && typeof item === "object" &&
@@ -142,16 +146,18 @@ export function useConversation(owner: string | null) {
       ];
       const sourceDocuments = [...new Map(sourceRecords.map(item => [item.id, item])).values()];
       setMessages(previous => [...previous.filter(message => !result.userMessageId || message.requestMessageId !== result.userMessageId), { role: "assistant", plan, content: result.answer || result.result!.perspective,
-        ...(spreadsheetPreview && result.saved === true ? { spreadsheetPreview, spreadsheetConversationId: id } : {}),
+        ...(spreadsheetPreview && result.saved === true ? { spreadsheetPreview, spreadsheetConversationId,
+          ...(spreadsheetArtifactReference ? { spreadsheetArtifactReference } : {}) } : {}),
         ...(sourceDocuments.length ? { sourceDocuments } : {}), requestMessageId: result.userMessageId,
         receipt: receiptText(payload.contextReceipt), detail: result.result && style !== "action" && style !== "introduction" ? additionalDetails(result.result) : undefined }]);
       if (result.saved === false) {
         const spreadsheetExport = isSpreadsheetExportSnapshot(payload.spreadsheetExport) ? payload.spreadsheetExport : undefined;
-        if (spreadsheetPreview && spreadsheetExport) {
-          const sourceIds = [...new Set([...(spreadsheetExport.sourceDocumentIds ?? []), ...sourceDocuments.map(item => item.id)])];
+        if (spreadsheetPreview && (spreadsheetExport || spreadsheetArtifactReference)) {
+          const sourceIds = [...new Set([...(spreadsheetExport?.sourceDocumentIds ?? []), ...(spreadsheetArtifactReference?.sourceDocumentIds ?? []), ...sourceDocuments.map(item => item.id)])];
           const body = JSON.stringify({ action: "retry_save", userMessageId: result.userMessageId,
             reply: { kind: "follow_up", answer: result.answer, model: result.model, usage: result.usage,
-              spreadsheetExport, spreadsheetPreview, sourceDocumentId: sourceIds.at(-1), sourceDocumentIds: sourceIds } });
+              ...(spreadsheetExport ? { spreadsheetExport } : {}), ...(spreadsheetArtifactReference ? { spreadsheetArtifactReference } : {}),
+              spreadsheetPreview, sourceDocumentId: sourceIds.at(-1), sourceDocumentIds: sourceIds } });
           setFailure({ message: "The preview is ready, but its conversation record did not save.",
             retry: () => recover(id, body), saveOnly: true });
         } else if (spreadsheetPreview) setFailure({ message: "The preview is ready, but its conversation record did not save.",
@@ -215,7 +221,11 @@ export function useConversation(owner: string | null) {
         const plan = draftPlanFromProposal(m.metadata?.proposal, proposalId, id,
           sourceDocumentId ? { id: sourceDocumentId, title: "Original document" } : undefined);
         const spreadsheetPreview = isSpreadsheetPreview(m.metadata?.spreadsheetPreview) ? m.metadata.spreadsheetPreview : undefined;
-        const spreadsheet = spreadsheetPreview ? { spreadsheetPreview, spreadsheetConversationId: id } : {};
+        const spreadsheetArtifactReference = isSpreadsheetArtifactReference(m.metadata?.spreadsheetArtifactReference)
+          ? m.metadata.spreadsheetArtifactReference : undefined;
+        const spreadsheet = spreadsheetPreview ? { spreadsheetPreview,
+          spreadsheetConversationId: spreadsheetArtifactReference?.sourceConversationId ?? id,
+          ...(spreadsheetArtifactReference ? { spreadsheetArtifactReference } : {}) } : {};
         const ids = [...new Set([m.metadata?.sourceDocumentId,
           ...(Array.isArray(m.metadata?.sourceDocumentIds) ? m.metadata.sourceDocumentIds : [])].filter((value): value is string => typeof value === "string"))];
         const sourceDocuments = ids.map(sourceId => ({ id: sourceId,

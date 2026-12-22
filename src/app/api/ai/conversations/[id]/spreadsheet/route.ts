@@ -35,6 +35,9 @@ export async function GET(request: NextRequest, context: RouteContext) {
     if (!isSpreadsheetExportSnapshot(snapshot)) return error(404, "spreadsheet_not_found", "This spreadsheet is no longer available in the conversation.");
     if (snapshot.artifact && (snapshot.artifact.ownerId !== auth.user.id || snapshot.artifact.conversationId !== conversationId))
       return error(403, "artifact_access_denied", "This spreadsheet is not available in the current account or conversation.");
+    if (snapshot.artifact?.storageRef && (snapshot.artifact.storageRef.conversationId !== conversationId ||
+        snapshot.artifact.storageRef.requestMessageId !== requestMessageId))
+      return error(404, "spreadsheet_not_found", "This spreadsheet version is no longer available at the requested location.");
 
     if (snapshot.sourceDocumentIds.length) {
       if (accessPreference(auth.user) !== true)
@@ -49,6 +52,9 @@ export async function GET(request: NextRequest, context: RouteContext) {
 
     const bytes = await generateSpreadsheetFile(snapshot);
     validateSpreadsheetBytes(snapshot, bytes);
+    console.info("ai.spreadsheet.lifecycle", { requestId: request.headers.get("X-Request-Id") ?? crypto.randomUUID(), stage: "download_validation",
+      resolvedIntent: "download", artifactId: snapshot.artifact?.id ?? null, artifactVersion: snapshot.artifact?.version ?? null,
+      worksheetCount: snapshot.artifact?.worksheetNames.length ?? null, operation: "download", validation: "passed", persistence: "verified" });
     return new NextResponse(new Uint8Array(bytes), { status: 200, headers: {
       "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
       "Content-Disposition": `attachment; filename="${snapshot.fileName}"`,
