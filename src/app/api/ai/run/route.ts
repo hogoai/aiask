@@ -16,6 +16,7 @@ import { executeSpreadsheetEdits, parseSpreadsheetEditPlans, spreadsheetEditWork
 import { attachSpreadsheetArtifact } from "../../../../lib/documents/spreadsheet-artifact";
 import type { SpreadsheetArtifactReference, SpreadsheetExportSnapshot, SpreadsheetPreview } from "../../../../lib/documents/spreadsheet-contracts";
 import { calculateArithmeticQuestion } from "../../../../lib/tools/calculator";
+import { createRequestTrace } from "../../../../lib/ai/orchestrator/trace";
 
 export const maxDuration = 90;
 import { lookupKind, plannerSnapshot } from "../../../../lib/planner/lookup";
@@ -273,6 +274,8 @@ export async function POST(request: NextRequest) {
   const livePartnerId: PartnerRole | null = runRequest.kind === "structured" ? runRequest.input.partnerRole : null;
   // Legacy client flags cannot grant consent or override server routing.
   const question = runRequest.input.userMessage;
+  const orchestrationTrace = createRequestTrace(isObject(body) && typeof body.requestId === "string" && UUID_PATTERN.test(body.requestId)
+    ? body.requestId : crypto.randomUUID());
   const selectedDocumentId = runRequest.input.context?.selectedDocumentId;
   const selectedOriginal = runRequest.input.context?.readOriginal && selectedDocumentId;
   const parsedSpreadsheetPlans = parseSpreadsheetEditPlans(question);
@@ -287,6 +290,7 @@ export async function POST(request: NextRequest) {
   const original = savedSpreadsheetDownload || spreadsheetIntent === "modify" || spreadsheetIntent === "create" ? undefined : selectedOriginal;
   const deploymentCommit = /^[a-f0-9]{7,64}$/i.test(process.env.VERCEL_GIT_COMMIT_SHA ?? "") ? process.env.VERCEL_GIT_COMMIT_SHA : null;
   const spreadsheetRequest = spreadsheetIntent !== null && spreadsheetIntent !== "capability";
+  orchestrationTrace.mark("intent_resolution", "passed", { category: spreadsheetRequest ? "spreadsheet" : "conversation" });
   const documentReferenceRequest = spreadsheetIntent !== "create" && spreadsheetIntent !== "capability" && referencesPreviousDocument(question);
   const selectedIdeaId = runRequest.input.context?.ideaId && UUID_PATTERN.test(runRequest.input.context.ideaId)
     ? runRequest.input.context.ideaId
@@ -312,6 +316,7 @@ export async function POST(request: NextRequest) {
   const eligible = !spreadsheetRequest && !introduction && !selectedIdeaId && !selectedDocumentId &&
     ((ordinary && (homePreview || chat === "1" || chat === "0")) || (followUp?.plannerChat && !lookup));
   const modules = eligible ? liveIntent(question) : [];
+  orchestrationTrace.mark("context_retrieval", modules.length ? "started" : "skipped", { sourceCount: modules.length });
   // A short date follow-up inherits only a verified source, never the older answer.
   let lookupText = question;
   if (eligible && !modules.length && followUp?.input.conversationId &&
@@ -339,6 +344,7 @@ export async function POST(request: NextRequest) {
       const current = await liveContext(userId, runRequest.input.partnerRole, lookupText, modules, clock.timeZone, now);
       direct = current.answer;
       contextReceipt = current.receipt;
+      orchestrationTrace.mark("context_retrieval", "passed", { sourceCount: modules.length });
       runRequest.input.context = {
         workspaceSnapshot: current.snapshot, verifiedProactiveEnabled: current.proactiveEnabled,
         goal: "Use current verified records only. File metadata is not file contents. Respect limited selections. " +
@@ -350,6 +356,7 @@ export async function POST(request: NextRequest) {
       if (code === "sign_in_required") return jsonError(401, "sign_in_required", "Sign in again.");
       if (code === "account_changed") return jsonError(409, "account_changed", "Reload your workspace.");
       console.warn("ai.live.retrieval_failed", { modules });
+      orchestrationTrace.mark("context_retrieval", "failed", { sourceCount: modules.length, errorCategory: "retrieval" });
       return jsonError(503, "records_unavailable", "Could not verify current " + modules.join(", ") + " records. No AI request was sent.");
     }
   }
@@ -702,6 +709,8 @@ export async function POST(request: NextRequest) {
         (typeof spreadsheetSourceMessage.metadata?.structuredResponse?.perspective === "string"
           ? buildConversationTableExport(spreadsheetSourceMessage.metadata.structuredResponse.perspective, now,
             spreadsheetLanguage(question), tableSourceIds) : null) : null;
+      if (spreadsheetRequest) orchestrationTrace.mark("evidence_selection", "passed", {
+        category: "spreadsheet", sourceCount: tableSnapshot ? tableSourceIds.length + 1 : persistentArtifact ? 1 : 0 });
       const retrievingSavedArtifact = resolvedSpreadsheetIntent === "export" && (persistentArtifact || savedSpreadsheetDownload);
       const needsStoredDocument = Boolean(!retrievingSavedArtifact && resolvedSpreadsheetIntent !== "modify" && resolvedSpreadsheetIntent !== "create" && ordinary && !selectedIdeaId && !original &&
         (documentReferenceRequest || resolvedSpreadsheetIntent === "document" ||
@@ -867,6 +876,8 @@ export async function POST(request: NextRequest) {
           worksheet: previous.workbook ? "custom" : previous.table ? "conversation_data" : "line_items" };
         try {
           const editPlans = parsedSpreadsheetPlans.length ? parsedSpreadsheetPlans : await planSpreadsheetOperations(question, previous, request.signal);
+          orchestrationTrace.mark("operation_planning", "passed", { category: "spreadsheet", operationCount: editPlans.length });
+          orchestrationTrace.mark("capability_dispatch", "passed", { category: "spreadsheet", operationCount: editPlans.length });
           console.info("ai.spreadsheet.lifecycle", { ...editDiagnostic, stage,
             operations: editPlans.map(plan => plan.kind),
             semanticColumns: editPlans.flatMap(plan => plan.kind === "sort-rows" ? [spreadsheetSortDiagnostic(previous, plan.column)]
@@ -883,6 +894,7 @@ export async function POST(request: NextRequest) {
           }, operation => {
             console.info("ai.spreadsheet.lifecycle", { ...editDiagnostic, stage: "edit_verified", operation, validation: "passed", persistence: "pending" });
           });
+          orchestrationTrace.mark("execution", "passed", { category: "spreadsheet", operationCount: editPlans.length });
           if (JSON.stringify(spreadsheetSnapshot) === JSON.stringify(previous) && persistentArtifact) {
             spreadsheetSnapshot = previous;
             spreadsheetArtifactRef = spreadsheetArtifactReference(persistentArtifact);
@@ -939,8 +951,11 @@ export async function POST(request: NextRequest) {
       if (spreadsheetRequest && spreadsheetSnapshot) {
         const generationStarted = Date.now();
         try {
+          orchestrationTrace.mark("capability_dispatch", "passed", { category: "spreadsheet" });
           spreadsheetBytes ??= await generateSpreadsheetFile(spreadsheetSnapshot);
+          orchestrationTrace.mark("execution", "passed", { category: "spreadsheet" });
           const validation = validateSpreadsheetBytes(spreadsheetSnapshot, spreadsheetBytes);
+          orchestrationTrace.mark("verification", "passed", { category: "spreadsheet" });
           console.info("ai.document_spreadsheet.stage", { requestId: requestId ?? userMessageId, deploymentCommit, stage: "workbook_validation",
             status: "passed", workbookKind: spreadsheetSnapshot.kind ?? "invoice", sheetCount: validation.sheets,
             lineItemCount: spreadsheetSnapshot.lineItems.length, durationMs: Date.now() - generationStarted });
@@ -1128,6 +1143,8 @@ export async function POST(request: NextRequest) {
           ...(contextReceipt ? { workspaceContextReceipt: contextReceipt } : {}),
         },
       );
+      orchestrationTrace.mark("persistence", saved ? "passed" : "failed", {
+        category: spreadsheetRequest ? "spreadsheet" : "conversation", ...(saved ? {} : { errorCategory: "persistence" }) });
       console.info(`ai.request.completed ${JSON.stringify({
         role: requestRole,
         mode: "follow_up",
@@ -1150,6 +1167,7 @@ export async function POST(request: NextRequest) {
           undefined, { conversationId, userMessageId, historySaved: true });
       }
       const sourceReferences = [...persistentDocuments.map(document => ({ id: document.id, title: document.title })), ...(persistentArtifact?.sourceDocuments ?? [])];
+      orchestrationTrace.mark("response_generation", "passed", { category: spreadsheetRequest ? "spreadsheet" : "conversation" });
       return NextResponse.json({ ...outputCandidate, saved, proposal: parsed?.proposal,
         ...(saved && spreadsheetSnapshot && !spreadsheetArtifactRef ? { spreadsheetExport: spreadsheetSnapshot } : {}),
         ...(spreadsheetArtifactRef ? { spreadsheetArtifactReference: spreadsheetArtifactRef } : {}),
