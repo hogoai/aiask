@@ -264,7 +264,8 @@ export function classifySpreadsheetIntent(message: string): SpreadsheetIntent | 
   if (document) return "document";
 
   const modify = /\b(?:add|insert|remove|delete|rename|change|update|reorder|sort|format|edit|translate)\b.{0,90}\b(?:column|row|sheet|worksheet|header|cell|vat|tax|excel|spreadsheet|workbook|price|prices|product|items?)\b|\b(?:column|row|sheet|worksheet|header|cell|product\s+prices?)\b.{0,90}\b(?:add|insert|remove|delete|rename|change|update|reorder|sort|format|edit|translate)\b|(?:添加|增加|删除|移除|修改|调整|更改|排序|翻译).{0,28}(?:列|行|工作表|表格|商品|产品|价格)|(?:列|行|工作表|表格|商品|产品|价格).{0,28}(?:添加|增加|删除|移除|修改|调整|更改|排序|翻译)|\b(?:sortiere|ordne|übersetze)\b.{0,90}\b(?:preis|preise|produkt|artikel|spalte|tabelle|arbeitsmappe)\b/iu.test(q);
-  if (modify) return "modify";
+  const targetedCell = /\b(?:set|write|put|fill|replace)\b.{0,80}\b(?:cell|[A-Z]{1,2}[2-9]\d*)\b|(?:单元格|[A-Z]{1,2}\d+).{0,30}(?:写入|填入|改为|设置|修改)|(?:写入|填入|插入|新增).{0,30}(?:行|单元格)|\b(?:füge|schreibe|setze|trage|ändere)\b.{0,80}\b(?:zeile|zelle|spalte|[A-Z]{1,2}[2-9]\d*)\b/iu.test(q);
+  if (modify || targetedCell) return "modify";
 
   const exporting = /\b(?:export|download|save)\b.{0,80}\b(?:the|this|above|previous|existing|current|new|updated|modified)?\s*(?:excel|xlsx|spreadsheet|workbook|table|file|tabelle|datei)\b|\b(?:excel|xlsx|spreadsheet|workbook|table|file|tabelle|datei)\b.{0,80}\b(?:export|download|save)\b|\b(?:download|export|save|open)\s+(?:it|that|this|the\s+latest\s+one)\b|(?:导出|下载|保存|重新生成|再生成).{0,30}(?:上面|之前|现有|这个|这张|当前|刚才|刚生成的)?(?:excel|表格|文件|工作簿)?|(?:excel|表格|文件|工作簿).{0,30}(?:导出|下载|保存)|(?:请用|用|以).{0,20}(?:excel|表格).{0,25}(?:方式|格式)?(?:罗列|整理|呈现|列出|输出)|\b(?:lade|exportiere|speichere|öffne)\s+(?:es|die\s+datei|die\s+arbeitsmappe)\b/iu.test(q);
   if (exporting) return "export";

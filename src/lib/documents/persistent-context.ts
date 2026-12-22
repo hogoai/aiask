@@ -2,7 +2,7 @@ import "server-only";
 import type { createClient } from "../supabase/server";
 import { requestedDocumentFields, selectRelevantDocumentAnalyses, type DocumentEvidenceState, type PersistedDocumentAnalysis } from "./conversation-context";
 import { comparesDocumentSources, referencesPreviousSpreadsheetArtifact } from "./conversation-context";
-import { isSpreadsheetExportSnapshot, type SpreadsheetArtifactMetadata, type SpreadsheetArtifactReference, type SpreadsheetExportSnapshot } from "./spreadsheet-contracts";
+import { isSpreadsheetArtifactReference, isSpreadsheetExportSnapshot, type SpreadsheetArtifactMetadata, type SpreadsheetArtifactReference, type SpreadsheetExportSnapshot } from "./spreadsheet-contracts";
 
 type Supabase = Awaited<ReturnType<typeof createClient>>;
 
@@ -246,6 +246,29 @@ export async function loadPersistentSpreadsheetArtifact(
       record(message.metadata) && isSpreadsheetExportSnapshot(message.metadata.spreadsheetExport));
   };
   let candidates = conversationId ? await loadCandidates(conversationId) : [];
+  // A recovered card is the currently displayed workbook even when its snapshot lives in another conversation.
+  if (conversationId && !options.crossConversation) {
+    const { data: references, error } = await supabase.from("ai_conversation_messages")
+      .select("metadata,created_at").eq("user_id", owner).eq("role", "assistant")
+      .eq("conversation_id", conversationId).not("metadata->spreadsheetArtifactReference", "is", null)
+      .order("created_at", { ascending: false }).limit(1);
+    if (error) throw new PersistentDocumentContextError("context_unavailable", 503, "The recovered spreadsheet could not be verified.");
+    const card = references?.[0];
+    const reference = card?.metadata?.spreadsheetArtifactReference;
+    if (card && isSpreadsheetArtifactReference(reference) && reference.ownerId === owner &&
+        (!candidates.length || String(card.created_at) > String(candidates[0].created_at))) {
+      const { data: source, error: sourceError } = await supabase.from("ai_conversation_messages")
+        .select("id,reply_to_message_id,user_id,conversation_id,metadata,created_at")
+        .eq("user_id", owner).eq("role", "assistant").eq("conversation_id", reference.sourceConversationId)
+        .eq("reply_to_message_id", reference.requestMessageId).maybeSingle();
+      if (sourceError) throw new PersistentDocumentContextError("context_unavailable", 503, "The recovered spreadsheet could not be verified.");
+      const snapshot = source?.metadata?.spreadsheetExport;
+      if (!source || !isSpreadsheetExportSnapshot(snapshot) || snapshot.artifact?.id !== reference.artifactId ||
+          snapshot.artifact?.version !== reference.version || snapshot.fileName !== reference.fileName)
+        throw new PersistentDocumentContextError("missing_reference", 404, "The recovered workbook version is no longer available.");
+      candidates = [source];
+    }
+  }
   if (!candidates.length && options.crossConversation) {
     candidates = await loadCandidates(null);
     if (candidates.length > 1) {

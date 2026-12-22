@@ -11,8 +11,8 @@ import { DocumentError } from "../../../../lib/documents/visual-source";
 import { answerFromSpreadsheetArtifact, loadPersistentDocumentContext, loadPersistentSpreadsheetArtifact, PersistentDocumentContextError, spreadsheetArtifactReference, trustedDocumentContextText, trustedSpreadsheetArtifactText } from "../../../../lib/documents/persistent-context";
 import { classifySelectedDocumentSpreadsheetIntent, documentFieldsMissing, mergeDocumentEvidence, referencesPreviousDocument, referencesPreviousSpreadsheetArtifact, referencesRecentDocument, requestedDocumentFields, spreadsheetLanguage, type PersistedDocumentAnalysis } from "../../../../lib/documents/conversation-context";
 import { buildConversationTableExport, buildInvoiceExport, generateSpreadsheetFile, previewInvoiceExport, validateSpreadsheetBytes } from "../../../../lib/documents/invoice-export";
-import { createWorkbookFromRequest, spreadsheetCapabilityText, translateProductRows, validateExistingWorkbook } from "../../../../lib/documents/spreadsheet-generation";
-import { applySpreadsheetEdit, isSpreadsheetEditLanguage, parseSpreadsheetEditPlan, parseSpreadsheetEditPlans, SpreadsheetEditError, validateSpreadsheetEdit } from "../../../../lib/documents/spreadsheet-edit";
+import { createWorkbookFromRequest, planSpreadsheetOperations, spreadsheetCapabilityText, translateProductRows, validateExistingWorkbook } from "../../../../lib/documents/spreadsheet-generation";
+import { executeSpreadsheetEdits, parseSpreadsheetEditPlan, parseSpreadsheetEditPlans, spreadsheetEditWorksheet, SpreadsheetEditError } from "../../../../lib/documents/spreadsheet-edit";
 import { attachSpreadsheetArtifact } from "../../../../lib/documents/spreadsheet-artifact";
 import type { SpreadsheetArtifactReference, SpreadsheetExportSnapshot, SpreadsheetPreview } from "../../../../lib/documents/spreadsheet-contracts";
 import { calculateArithmeticQuestion } from "../../../../lib/tools/calculator";
@@ -275,10 +275,11 @@ export async function POST(request: NextRequest) {
   const question = runRequest.input.userMessage;
   const selectedDocumentId = runRequest.input.context?.selectedDocumentId;
   const original = runRequest.input.context?.readOriginal && selectedDocumentId;
-  const parsedSpreadsheetEdit = parseSpreadsheetEditPlan(question);
-  const spreadsheetIntent = classifySelectedDocumentSpreadsheetIntent(question, Boolean(original)) ??
-    (parsedSpreadsheetEdit && isSpreadsheetEditLanguage(question) ? "modify" :
-      referencesPreviousSpreadsheetArtifact(question) ? "export" : null);
+  const parsedSpreadsheetPlans = parseSpreadsheetEditPlans(question);
+  const detectedSpreadsheetIntent = classifySelectedDocumentSpreadsheetIntent(question, Boolean(original));
+  const spreadsheetIntent = detectedSpreadsheetIntent === "capability" ? "capability"
+    : parsedSpreadsheetPlans.length || detectedSpreadsheetIntent === "modify" ? "modify"
+      : detectedSpreadsheetIntent ?? (referencesPreviousSpreadsheetArtifact(question) ? "export" : null);
   const spreadsheetRequest = spreadsheetIntent !== null && spreadsheetIntent !== "capability";
   const documentReferenceRequest = spreadsheetIntent !== "create" && spreadsheetIntent !== "capability" && referencesPreviousDocument(question);
   const selectedIdeaId = runRequest.input.context?.ideaId && UUID_PATTERN.test(runRequest.input.context.ideaId)
@@ -302,7 +303,7 @@ export async function POST(request: NextRequest) {
   if (!access && bulk && !introduction) {
     return jsonError(403, "access_required", "Enable AI Data Access in Settings to use workspace records.");
   }
-  const eligible = !introduction && !selectedIdeaId && !selectedDocumentId &&
+  const eligible = !spreadsheetRequest && !introduction && !selectedIdeaId && !selectedDocumentId &&
     ((ordinary && (homePreview || chat === "1" || chat === "0")) || (followUp?.plannerChat && !lookup));
   const modules = eligible ? liveIntent(question) : [];
   // A short date follow-up inherits only a verified source, never the older answer.
@@ -621,7 +622,7 @@ export async function POST(request: NextRequest) {
       if (spreadsheetIntent && spreadsheetIntent !== "capability") console.info("ai.spreadsheet.lifecycle", {
         requestId: requestId ?? userMessageId, stage: "intent_classified", resolvedIntent: spreadsheetIntent,
         artifactId: null, artifactVersion: null, worksheet: null,
-        operation: parsedSpreadsheetEdit?.kind ?? (referencesPreviousSpreadsheetArtifact(question) ? "artifact_reference" : "document_or_export"),
+        operation: parsedSpreadsheetPlans[0]?.kind ?? (referencesPreviousSpreadsheetArtifact(question) ? "artifact_reference" : "document_or_export"),
         validation: "not_started", persistence: "not_started",
       });
       let persistentDocuments: PersistedDocumentAnalysis[] = [];
@@ -688,14 +689,12 @@ export async function POST(request: NextRequest) {
           typeof message.metadata?.structuredResponse?.perspective === "string" ? message.metadata.structuredResponse.perspective : message.content,
           now, spreadsheetLanguage(question), []) !== null)
         : undefined;
-      const spreadsheetSourceMessage = tableSourceMessage ?? (resolvedSpreadsheetIntent === "modify"
-        ? spreadsheetMessages.find(message => typeof message.metadata?.sourceDocumentId === "string") : undefined);
-      const spreadsheetSourceId = typeof spreadsheetSourceMessage?.metadata?.sourceDocumentId === "string"
-        ? spreadsheetSourceMessage.metadata.sourceDocumentId : null;
-      const needsStoredDocument = Boolean(ordinary && !selectedIdeaId && !original &&
-        (documentReferenceRequest || resolvedSpreadsheetIntent === "document" || (resolvedSpreadsheetIntent === "modify" && spreadsheetSourceId) ||
+      const spreadsheetSourceMessage = tableSourceMessage;
+      const needsStoredDocument = Boolean(resolvedSpreadsheetIntent !== "modify" && ordinary && !selectedIdeaId && !original &&
+        (documentReferenceRequest || resolvedSpreadsheetIntent === "document" ||
           (access === true && exchange.input.conversationId && requestedDocumentFields(question).length > 0)));
-      const needsRelatedDocumentEvidence = Boolean(exchange.input.conversationId && ordinary && !selectedIdeaId && original && access === true);
+      const needsRelatedDocumentEvidence = Boolean(resolvedSpreadsheetIntent !== "modify" &&
+        exchange.input.conversationId && ordinary && !selectedIdeaId && original && access === true);
       if (needsStoredDocument && access !== true) {
         await setUserMessageStatus(supabase, userId, userMessageId, "failed");
         return jsonError(403, "access_required", "Enable AI Data Access in Settings to use a previously analyzed private document.", undefined,
@@ -832,94 +831,42 @@ export async function POST(request: NextRequest) {
             worksheetCount: persistentArtifact.artifact.worksheetNames.length, operation: "download_existing", validation: "pending" });
         }
       } else if (resolvedSpreadsheetIntent === "modify") {
-        const previous: SpreadsheetExportSnapshot | null = savedSpreadsheetSnapshot
-          ? savedSpreadsheetSnapshot
-          : buildInvoiceExport(persistentDocuments, now, spreadsheetLanguage(question)) ??
-            (spreadsheetSourceContent ? buildConversationTableExport(spreadsheetSourceContent, now, spreadsheetLanguage(question), persistentDocuments.map(document => document.id)) : null);
-        if (previous) {
-          const editPlans = parsedSpreadsheetEdit ? parseSpreadsheetEditPlans(question) : parseSpreadsheetEditPlans(question);
-          if (!editPlans.length) {
-            await setUserMessageStatus(supabase, userId, userMessageId, "failed");
-            return jsonError(422, "spreadsheet_edit_unsupported", "Name the column and the change you want to make, such as adding, renaming, sorting or formatting a column.", undefined,
-              { conversationId, userMessageId, historySaved: true });
-          }
-          if (previous.sourceDocumentIds.length) {
-            if (access !== true) {
-              await setUserMessageStatus(supabase, userId, userMessageId, "failed");
-              return jsonError(403, "access_required", "Enable AI Data Access before modifying a workbook linked to a private document.", undefined,
-                { conversationId, userMessageId, historySaved: true });
-            }
-            const { data: owners, error: ownerError } = await supabase.from("documents").select("id,user_id")
-              .eq("user_id", userId).in("id", previous.sourceDocumentIds);
-            if (ownerError) throw ownerError;
-            if (!owners || owners.length !== previous.sourceDocumentIds.length || owners.some(row => row.user_id !== userId)) {
-              await setUserMessageStatus(supabase, userId, userMessageId, "failed");
-              return jsonError(404, "source_unavailable", "A workbook source is no longer available to this account.", undefined,
-                { conversationId, userMessageId, historySaved: true });
-            }
-          }
-          let edited = previous;
-          for (const editPlan of editPlans) {
-            let translated: string[] = [];
-            if (editPlan.kind === "add-column" && editPlan.source === "product-description") {
-            const rows = (previous.kind === "invoice" || previous.kind === undefined)
-              ? previous.lineItems.map((line, index) => ({ id: `line_${String(index + 1).padStart(3, "0")}`, text: line.description }))
-              : previous.kind === "table" && previous.table
-                ? (() => { const index = previous.table!.columns.findIndex(header => /product|item|description|artikel|produkt|商品|产品|物品|说明/iu.test(header));
-                  return index < 0 ? [] : previous.table!.rows.map((row, rowIndex) => ({ id: `row_${String(rowIndex + 1).padStart(3, "0")}`, text: row[index] ?? "" })); })()
-                : previous.workbook
-                  ? (() => { const index = previous.workbook!.columns.findIndex(column => /product|item|description|artikel|produkt|商品|产品|物品|说明/iu.test(column.header));
-                    return index < 0 ? [] : previous.workbook!.rows.map((row, rowIndex) => ({ id: `row_${String(rowIndex + 1).padStart(3, "0")}`, text: String(row[index] ?? "") })); })()
-                  : [];
-            if (!rows.length) {
-              await setUserMessageStatus(supabase, userId, userMessageId, "failed");
-              return jsonError(422, "spreadsheet_edit_unsupported", "I couldn't identify a product-description column in this workbook.", undefined,
-                { conversationId, userMessageId, historySaved: true });
-            }
-            const translation = await translateProductRows(rows, editPlan.translateTo ?? "zh", request.signal);
-            translated = translation.values;
-            spreadsheetModel = translation.model;
-            spreadsheetUsage = translation.usage;
-            }
-            try {
-              edited = applySpreadsheetEdit(edited, editPlan, translated);
-              console.info("ai.spreadsheet.lifecycle", { requestId: requestId ?? userMessageId, stage: "edit_applied",
-                resolvedIntent: "modify", artifactId: persistentArtifact?.artifact.id ?? previous.artifact?.id ?? null,
-                artifactVersion: previous.artifact?.version ?? null, worksheet: previous.kind === "invoice" || previous.kind === undefined ? "line_items" : previous.kind,
-                operation: editPlan.kind, validation: "pending", persistence: "pending" });
-            } catch (error) {
-              if (error instanceof SpreadsheetEditError) {
-                await setUserMessageStatus(supabase, userId, userMessageId, "failed");
-                console.warn("ai.spreadsheet.lifecycle", { requestId: requestId ?? userMessageId, stage: "edit_application",
-                  resolvedIntent: "modify", artifactId: persistentArtifact?.artifact.id ?? previous.artifact?.id ?? null,
-                  artifactVersion: previous.artifact?.version ?? null, operation: editPlan.kind, validation: "failed",
-                  persistence: "not_attempted", failureStage: error.code });
-                return jsonError(422, "spreadsheet_edit_invalid", error.message, undefined,
-                  { conversationId, userMessageId, historySaved: true });
-              }
-              throw error;
-            }
-          }
-          try {
-            validateSpreadsheetEdit(previous, edited, editPlans);
-          } catch (error) {
-            await setUserMessageStatus(supabase, userId, userMessageId, "failed");
-            console.warn("ai.spreadsheet.lifecycle", { requestId: requestId ?? userMessageId, stage: "semantic_validation",
-              resolvedIntent: "modify", artifactId: persistentArtifact?.artifact.id ?? previous.artifact?.id ?? null,
-              artifactVersion: previous.artifact?.version ?? null, operation: editPlans.map(plan => plan.kind).join("+"),
-              validation: "failed", persistence: "not_attempted", failureStage: "semantic_validation" });
-            return jsonError(422, "spreadsheet_semantic_validation_failed",
-              error instanceof Error ? error.message : "The requested workbook changes could not be verified.", undefined,
-              { conversationId, userMessageId, historySaved: true });
-          }
-          spreadsheetSnapshot = edited;
-          console.info("ai.spreadsheet.lifecycle", { requestId: requestId ?? userMessageId, stage: "semantic_validation",
-            resolvedIntent: "modify", artifactId: persistentArtifact?.artifact.id ?? previous.artifact?.id ?? null,
-            artifactVersion: previous.artifact?.version ?? null, operation: editPlans.map(plan => plan.kind).join("+"),
-            validation: "passed", persistence: "pending" });
-          spreadsheetModel ??= "aiask-spreadsheet-editor";
-          spreadsheetUsage ??= { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
+        const previous = persistentArtifact?.snapshot;
+        if (!previous) {
+          await setUserMessageStatus(supabase, userId, userMessageId, "failed");
+          return jsonError(409, "spreadsheet_artifact_required", "Open the saved workbook in this conversation or ask for the previous workbook first.", undefined,
+            { conversationId, userMessageId, historySaved: true });
         }
+        let stage = "operation_planning";
+        const editDiagnostic = { requestId: requestId ?? userMessageId, resolvedIntent: "modify",
+          artifactId: previous.artifact?.id, artifactVersion: previous.artifact?.version,
+          // Worksheet names can contain private text.
+          worksheet: previous.workbook ? "custom" : previous.table ? "conversation_data" : "line_items" };
+        try {
+          const editPlans = parsedSpreadsheetPlans.length ? parsedSpreadsheetPlans : await planSpreadsheetOperations(question, previous, request.signal);
+          console.info("ai.spreadsheet.lifecycle", { ...editDiagnostic, stage,
+            operations: editPlans.map(plan => plan.kind), editableRows: spreadsheetEditWorksheet(previous).rows });
+          stage = "edit_application";
+          spreadsheetSnapshot = await executeSpreadsheetEdits(previous, editPlans, async (rows, language) => {
+            stage = "translation";
+            const result = await translateProductRows(rows, language, request.signal);
+            spreadsheetModel = result.model;
+            spreadsheetUsage = result.usage;
+            stage = "edit_application";
+            return result.values;
+          }, operation => {
+            console.info("ai.spreadsheet.lifecycle", { ...editDiagnostic, stage: "edit_verified", operation, validation: "passed", persistence: "pending" });
+          });
+        } catch (error) {
+          console.warn("ai.spreadsheet.lifecycle", { ...editDiagnostic, stage, validation: "failed", persistence: "not_attempted",
+            failureStage: error instanceof SpreadsheetEditError ? error.code : stage });
+          if (!(error instanceof SpreadsheetEditError)) throw error;
+          await setUserMessageStatus(supabase, userId, userMessageId, "failed");
+          return jsonError(422, "spreadsheet_edit_invalid", error.message, undefined,
+            { conversationId, userMessageId, historySaved: true });
+        }
+        spreadsheetModel ??= "aiask-spreadsheet-editor";
+        spreadsheetUsage ??= { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
       }
       if (spreadsheetSnapshot && resolvedSpreadsheetIntent !== "export") {
         const parent = resolvedSpreadsheetIntent === "modify" ? persistentArtifact?.artifact ?? savedSpreadsheetSnapshot?.artifact : undefined;
@@ -953,7 +900,7 @@ export async function POST(request: NextRequest) {
           console.info("ai.spreadsheet.lifecycle", { requestId: requestId ?? userMessageId, stage: "xlsx_validation",
             resolvedIntent: resolvedSpreadsheetIntent, artifactId: spreadsheetSnapshot.artifact?.id ?? null,
             artifactVersion: spreadsheetSnapshot.artifact?.version ?? null, worksheetCount: validation.sheets,
-            operation: spreadsheetArtifactRef ? "reuse_existing" : parsedSpreadsheetEdit?.kind ?? resolvedSpreadsheetIntent,
+            operation: spreadsheetArtifactRef ? "reuse_existing" : parsedSpreadsheetPlans[0]?.kind ?? resolvedSpreadsheetIntent,
             validation: "passed", persistence: spreadsheetArtifactRef ? "registry_reference" : "pending" });
         } catch (error) {
           console.warn("ai.document_spreadsheet.stage", { requestId: requestId ?? userMessageId, stage: "workbook_validation",
@@ -1023,7 +970,11 @@ export async function POST(request: NextRequest) {
         answer: artifactAnswer, model: "aiask-validated-workbook", plannerChange: undefined, notesActions: undefined,
         usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
       } : persistentDocuments.length ? null : localReply) ?? (spreadsheetSnapshot ? {
-        answer: spreadsheetSnapshot.kind === "table"
+        answer: resolvedSpreadsheetIntent === "modify"
+          ? spreadsheetLanguage(question) === "zh" ? "已更新并校验 Excel 工作簿。请查看预览并下载新版本。"
+            : spreadsheetLanguage(question) === "de" ? "Die Arbeitsmappe wurde aktualisiert und geprüft. In der Vorschau kannst du die neue Version herunterladen."
+              : "The workbook was updated and validated. Review the preview and download the new version."
+          : spreadsheetSnapshot.kind === "table"
           ? /^[\s]*[\p{Script=Han}]/u.test(question)
             ? "我已将上一条回复整理为 Excel 表格预览。下载 .xlsx 文件前，请先检查内容。"
             : /\b(?:ich|bitte|mach|erstelle|tabelle)\b/i.test(question)
@@ -1037,10 +988,6 @@ export async function POST(request: NextRequest) {
             ? /^[\s]*[\p{Script=Han}]/u.test(question) ? "Excel 工作簿已生成并通过文件校验。请先核对预览再下载。"
               : /[äöüß]/i.test(question) ? "Die Excel-Arbeitsmappe wurde erstellt und geprüft. Prüfe die Vorschau vor dem Download."
                 : "The Excel workbook was generated and validated. Review the preview before downloading."
-          : resolvedSpreadsheetIntent === "modify"
-            ? /^[\s]*[\p{Script=Han}]/u.test(question) ? "已按要求更新工作簿，并通过文件校验。请检查预览后下载。"
-              : /[äöüß]/i.test(question) ? "Die Arbeitsmappe wurde wie gewünscht aktualisiert und geprüft. Prüfe die Vorschau vor dem Download."
-                : "The workbook was updated as requested and validated. Review the preview before downloading."
           : /^[\s]*[\p{Script=Han}]/u.test(question)
             ? freshDocumentSource ? "我已检查授权的原始文件并生成 Excel 预览。请核对提取内容和提示，再下载 .xlsx 文件。"
               : "我已根据授权文档证据生成 Excel 预览。请核对提取内容和提示，再下载 .xlsx 文件。"
@@ -1148,17 +1095,12 @@ export async function POST(request: NextRequest) {
         operation: spreadsheetArtifactRef ? "artifact_reference_saved" : "artifact_snapshot_saved",
         validation: "passed", persistence: saved ? "saved" : "failed" });
       if (!saved && spreadsheetSnapshot) {
-        completion.answer = /^[\s]*[\p{Script=Han}]/u.test(question)
-          ? "Excel 文件已生成并校验，但会话记录尚未保存，下载链接目前不可用。请重试保存；原始工作簿不会被覆盖。"
-          : /[äöüß]/iu.test(question)
-            ? "Die Excel-Datei wurde erstellt und geprüft, aber der Eintrag im Gespräch wurde noch nicht gespeichert. Bitte speichere erneut; die vorherige Version bleibt erhalten."
-            : "The Excel file was generated and validated, but its conversation record was not saved yet. Retry the save to enable the download; the previous version remains unchanged.";
-        outputCandidate.answer = completion.answer;
-        outputCandidate.response = { summary: completion.answer.slice(0, 5000), content: completion.answer };
+        return jsonError(503, "spreadsheet_save_failed", "The workbook version could not be saved. Retry to finish saving and make the download available.",
+          undefined, { conversationId, userMessageId, historySaved: true });
       }
       const sourceReferences = [...persistentDocuments.map(document => ({ id: document.id, title: document.title })), ...(persistentArtifact?.sourceDocuments ?? [])];
       return NextResponse.json({ ...outputCandidate, saved, proposal: parsed?.proposal,
-        ...(spreadsheetSnapshot && !spreadsheetArtifactRef ? { spreadsheetExport: spreadsheetSnapshot } : {}),
+        ...(saved && spreadsheetSnapshot && !spreadsheetArtifactRef ? { spreadsheetExport: spreadsheetSnapshot } : {}),
         ...(spreadsheetArtifactRef ? { spreadsheetArtifactReference: spreadsheetArtifactRef } : {}),
         ...(sourceReferences.length ? { documentContext: { documents: [...new Map(sourceReferences.map(document => [document.id, document])).values()] } } : {}),
         ...(refreshedDocumentEvidence.length ? { documentEvidence: refreshedDocumentEvidence } : {}),

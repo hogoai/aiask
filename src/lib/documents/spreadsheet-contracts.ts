@@ -5,6 +5,7 @@ export type InvoiceExportRecord = {
 };
 export type InvoiceExportLine = {
   document: string; invoiceNumber: string; description: string; quantity: number | null; unitPrice: number | null; amount: number | null;
+  userAdded?: true;
   calculatedAmount?: number | null; difference?: number | null;
   validationStatus?: "matches" | "discrepancy" | "rounding" | "possible-adjustment" | "incomplete" | "conflict"; reviewNote?: string;
 };
@@ -249,6 +250,7 @@ export function isSpreadsheetExportSnapshot(value: unknown): value is Spreadshee
       numeric(row, ["quantity", "unitPrice", "netAmount", "vat", "grossAmount", "outstandingAmount"]) &&
       ((row as Record<string, unknown>).vatRate === undefined || numeric(row, ["vatRate"]))) &&
     lineItems.length <= 120 && lineItems.every(row => strings(row, ["document", "invoiceNumber", "description"]) && numeric(row, ["quantity", "unitPrice", "amount"]) &&
+      ((row as Record<string, unknown>).userAdded === undefined || ((row as Record<string, unknown>).userAdded === true && (row as Record<string, unknown>).amount === null)) &&
       ((row as Record<string, unknown>).calculatedAmount === undefined || numeric(row, ["calculatedAmount"])) &&
       ((row as Record<string, unknown>).difference === undefined || numeric(row, ["difference"])) &&
       ((row as Record<string, unknown>).validationStatus === undefined || ["matches", "discrepancy", "rounding", "possible-adjustment", "incomplete", "conflict"].includes(String((row as Record<string, unknown>).validationStatus))) &&

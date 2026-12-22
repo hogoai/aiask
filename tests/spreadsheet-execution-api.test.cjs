@@ -1,0 +1,234 @@
+const assert = require("node:assert/strict");
+const { test } = require("node:test");
+const { readFileSync } = require("node:fs");
+const Module = require("node:module");
+const ts = require("typescript");
+const XLSX = require("xlsx");
+const { NextRequest } = require("next/server");
+
+const load = Module._load;
+const loader = require.extensions[".ts"];
+const owner = crypto.randomUUID();
+const originalConversation = crypto.randomUUID();
+const originalRequest = crypto.randomUUID();
+const documentId = crypto.randomUUID();
+let account = owner;
+let access = true;
+let failNextWrite = false;
+let clock = Date.parse("2026-12-20T12:00:00Z");
+const db = {
+  documents: [{ id: documentId, user_id: owner, title: "Synthetic receipt" }],
+  ai_conversations: [{ id: originalConversation, user_id: owner, partner_role: "guide" }],
+  ai_conversation_messages: [],
+};
+const client = {
+  auth: { getUser: async () => ({ data: { user: { id: account, user_metadata: { aiask_workspace_access_v1: access } } } }) },
+  from(table) {
+    const filters = [];
+    let change, ordering, count;
+    const commit = () => {
+      let rows = db[table].filter(row => row.user_id === account && filters.every(check => check(row)));
+      if (change) {
+        const { method, record } = change;
+        if (method === "update") rows.forEach(row => Object.assign(row, structuredClone(record)));
+        else {
+          if (method === "upsert" && failNextWrite) {
+            failNextWrite = false;
+            return { data: null, error: { code: "synthetic_write_failure" } };
+          }
+          const existing = method === "upsert" && db[table].find(row => row.reply_to_message_id === record.reply_to_message_id);
+          const created = { id: crypto.randomUUID(), created_at: new Date(clock += 1000).toISOString(), ...structuredClone(record) };
+          if (existing) Object.assign(existing, { ...created, id: existing.id });
+          else db[table].push(created);
+          rows = [existing || created];
+        }
+      }
+      if (ordering) rows.sort((a, b) => String(a[ordering.key]).localeCompare(String(b[ordering.key])) * ordering.direction);
+      return { data: structuredClone(rows.slice(0, count)), error: null };
+    };
+    return {
+      select() { return this; },
+      insert(record) { change = { method: "insert", record }; return this; },
+      upsert(record) { change = { method: "upsert", record }; return this; },
+      update(record) { change = { method: "update", record }; return this; },
+      eq(key, value) { filters.push(row => row[key] === value); return this; },
+      in(key, values) { filters.push(row => values.includes(row[key])); return this; },
+      not(key, operator, value) {
+        assert.equal(operator, "is");
+        assert.equal(value, null);
+        const [column, field] = key.split(/->>?/);
+        filters.push(row => (field ? row[column]?.[field] : row[column]) != null);
+        return this;
+      },
+      order(key, { ascending }) { ordering = { key, direction: ascending ? 1 : -1 }; return this; },
+      limit(size) { count = size; return this; },
+      then(resolve) { return Promise.resolve(commit()).then(resolve); },
+      maybeSingle() { const outcome = commit(); return { ...outcome, data: outcome.data?.[0] ?? null }; },
+      single() { return this.maybeSingle(); },
+    };
+  },
+};
+require.extensions[".ts"] = (mod, path) => mod._compile(ts.transpileModule(readFileSync(path, "utf8"), {
+  compilerOptions: { module: ts.ModuleKind.NodeNext, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
+}).outputText, path);
+Module._load = function (request, ...args) {
+  if (request === "server-only") return {};
+  if (request.endsWith("/supabase/config")) return { isSupabaseConfigured: () => true };
+  if (request.endsWith("/supabase/server")) return { createClient: async () => client };
+  return load.call(this, request, ...args);
+};
+const { POST } = require("../src/app/api/ai/run/route.ts");
+const { GET: download } = require("../src/app/api/ai/conversations/[id]/spreadsheet/route.ts");
+const { GET: restore } = require("../src/app/api/ai/conversations/[id]/route.ts");
+const { buildInvoiceExport, previewInvoiceExport, generateSpreadsheetFile, buildDailyExpenseTemplate } = require("../src/lib/documents/invoice-export.ts");
+const { attachSpreadsheetArtifact } = require("../src/lib/documents/spreadsheet-artifact.ts");
+const { executeSpreadsheetEdits } = require("../src/lib/documents/spreadsheet-edit.ts");
+const { decodeSpreadsheetOperations } = require("../src/lib/documents/spreadsheet-generation.ts");
+Module._load = load;
+if (loader) require.extensions[".ts"] = loader;
+else delete require.extensions[".ts"];
+
+function send(userMessage, conversationId, requestId = crypto.randomUUID()) {
+  const request = new NextRequest("https://example.invalid/api/ai/run", {
+    method: "POST", headers: { "content-type": "application/json", "X-AIASK-Home": "1" },
+    body: JSON.stringify({ requestId, userMessage, partnerRole: "guide", expectedUserId: account,
+      ...(conversationId ? { conversationId, mode: "follow_up", originalIdea: "Synthetic receipt", perspectiveContext: "",
+        history: [{ role: "user", content: userMessage }] } : {}) }),
+  });
+  return POST(request);
+}
+
+function getFile(preview, conversationId, version = preview.artifactVersion) {
+  const query = new URLSearchParams({ message: preview.requestMessageId, artifact: preview.artifactId, version: String(version) });
+  return download(new NextRequest(`https://example.invalid/spreadsheet?${query}`), { params: Promise.resolve({ id: conversationId }) });
+}
+
+test("actual run, restore and download handlers edit the same saved invoice and reopen the new XLSX", async t => {
+  const oldKey = process.env.DEEPSEEK_API_KEY;
+  process.env.DEEPSEEK_API_KEY = "fixture";
+  t.after(() => { if (oldKey === undefined) delete process.env.DEEPSEEK_API_KEY; else process.env.DEEPSEEK_API_KEY = oldKey; });
+  let calls = 0;
+  t.mock.method(global, "fetch", async (_url, init) => {
+    calls++;
+    const request = JSON.parse(init.body);
+    const input = JSON.parse(request.messages[1].content);
+    let response;
+    if (input.rows) {
+      assert.deepEqual(input.rows, [{ id: "row_2", text: "Winkel" }, { id: "row_3", text: "Schraube" }, { id: "row_4", text: "Schelle" }]);
+      response = { translations: [{ id: "row_4", text: "管夹" }, { id: "row_2", text: "角码" }, { id: "row_3", text: "螺丝" }] };
+    } else {
+      assert.equal(input.worksheet.name, "Line items");
+      assert.doesNotMatch(JSON.stringify(input.worksheet), /Winkel|Schraube/);
+      response = { operations: input.request.includes("第五行") ? [
+        { op: "insert_row", position: "before", row: 5, cells: [{ column: "Description", value: "备用件" }, { column: "Quantity", value: 2 }] },
+      ] : [{ op: "update_cells", row: 2, cells: [{ column: "Chinese product name", value: "中文备注" }] }] };
+    }
+    return Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify(response) } }] });
+  });
+
+  const date = new Date(clock);
+  const snapshot = attachSpreadsheetArtifact(buildInvoiceExport([{
+    id: documentId, title: "Synthetic receipt", fileName: "synthetic.png",
+    createdAt: date.toISOString(), exists: true, fields: { "document type": "receipt", "gross amount": "28.50 EUR", "currency": "EUR" },
+    lineItems: [{ description: "Winkel", quantity: "2", unitPrice: "3.00", amount: "6.00" },
+      { description: "Schraube", quantity: "1", unitPrice: "12.50", amount: "12.50" },
+      { description: "Schelle", quantity: "5", unitPrice: "2.00", amount: "10.00" }],
+    summary: "Synthetic hardware", risks: [], coverage: "Photo",
+  }], date, "en"), { id: originalRequest, ownerId: owner, conversationId: originalConversation, createdAt: date.toISOString() });
+  const originalPreview = previewInvoiceExport(snapshot, originalRequest, await generateSpreadsheetFile(snapshot));
+  db.ai_conversation_messages.push({ id: crypto.randomUUID(), user_id: owner, conversation_id: originalConversation,
+    role: "assistant", kind: "follow_up", status: "completed", reply_to_message_id: originalRequest, created_at: date.toISOString(),
+    content: "Synthetic workbook", metadata: { spreadsheetExport: snapshot, spreadsheetPreview: originalPreview } });
+
+  const recoveredResponse = await send("Find the Excel you generated just now");
+  const recovered = await recoveredResponse.json();
+  assert.equal(recoveredResponse.status, 200, JSON.stringify(recovered.error));
+  assert.equal(recovered.saved, true, JSON.stringify(recovered.error));
+  assert.equal(recovered.spreadsheetPreview.artifactId, originalRequest);
+  const thread = recovered.conversationId;
+  assert.notEqual(thread, originalConversation);
+
+  const order = "Add a Chinese product-name column, insert a blank row before the total, and sort products by line-item amount in descending order";
+  const requestId = crypto.randomUUID();
+  const editedResponse = await send(order, thread, requestId);
+  const edited = await editedResponse.json();
+  assert.equal(editedResponse.status, 200, JSON.stringify(edited.error));
+  assert.equal(edited.saved, true);
+  assert.equal(edited.spreadsheetPreview.artifactVersion, 2);
+  assert.equal(edited.spreadsheetExport.artifact.parentArtifactId, originalRequest);
+  assert.equal(edited.spreadsheetPreview.details.totalRows, 4);
+  const readFile = async (preview, id) => {
+    const response = await getFile(preview, id);
+    assert.equal(response.status, 200);
+    return XLSX.read(Buffer.from(await response.arrayBuffer()), { type: "buffer", cellFormula: true });
+  };
+  const workbook = await readFile(edited.spreadsheetPreview, thread);
+  assert.deepEqual(workbook.SheetNames, ["Invoice summary", "Line items", "Field review"]);
+  const rows = XLSX.utils.sheet_to_json(workbook.Sheets["Line items"], { header: 1, defval: null });
+  const description = rows[0].indexOf("Description");
+  const translated = rows[0].indexOf("Chinese product name");
+  const printed = rows[0].indexOf("Printed amount");
+  assert.deepEqual(rows.slice(1, 4).map(row => [row[description], row[translated], row[printed]]),
+    [["Schraube", "螺丝", 12.5], ["Schelle", "管夹", 10], ["Winkel", "角码", 6]]);
+  assert.equal(rows[4][description], "");
+  assert.equal(rows[5][printed], 28.5);
+  const parent = await readFile(originalPreview, originalConversation);
+  for (const sheet of ["Invoice summary", "Field review"])
+    assert.deepEqual(XLSX.utils.sheet_to_json(workbook.Sheets[sheet], { header: 1 }), XLSX.utils.sheet_to_json(parent.Sheets[sheet], { header: 1 }));
+  assert.equal(parent.Sheets["Line items"].C2.v, "Winkel");
+
+  assert.equal((await (await send(order, thread, requestId)).json()).spreadsheetPreview.artifactId, requestId);
+  assert.equal(db.ai_conversation_messages.filter(row => row.reply_to_message_id === requestId).length, 1);
+  assert.equal(calls, 1);
+
+  const inserted = await (await send("在第五行前插入一行，说明填写备用件，数量填写2", thread)).json();
+  assert.equal(inserted.saved, true, JSON.stringify(inserted.error));
+  assert.equal(inserted.spreadsheetPreview.artifactVersion, 3);
+
+  failNextWrite = true;
+  const textRequest = "Schreibe den Text 中文备注 in die Zelle für den chinesischen Namen in Zeile 2";
+  const textId = crypto.randomUUID();
+  const writeFailure = await send(textRequest, thread, textId);
+  const failed = await writeFailure.json();
+  assert.equal(writeFailure.status, 503);
+  assert.equal(failed.error.code, "spreadsheet_save_failed");
+  assert.equal(failed.userMessageId, textId);
+  assert.equal(failed.historySaved, true);
+  assert.equal(failed.spreadsheetPreview, undefined);
+  const written = await (await send(textRequest, thread, textId)).json();
+  assert.equal(written.saved, true, JSON.stringify(written.error));
+  assert.equal(written.spreadsheetPreview.artifactVersion, 4);
+  assert.equal((await getFile(written.spreadsheetPreview, thread, 3)).status, 409);
+
+  const details = await restore(new NextRequest(`https://example.invalid/ai/conversations/${thread}`), { params: Promise.resolve({ id: thread }) });
+  assert.equal(details.status, 200);
+  assert.match(JSON.stringify(await details.json()), new RegExp(written.spreadsheetPreview.artifactId));
+  const result = await readFile(written.spreadsheetPreview, thread);
+  const actual = XLSX.utils.sheet_to_json(result.Sheets["Line items"], { header: 1 });
+  assert.equal(actual[1][description], "Schraube");
+  assert.equal(actual[1][translated], "中文备注");
+  assert.equal(actual[4][description], "备用件");
+  assert.equal(actual[6][printed], 28.5);
+
+  access = false;
+  assert.equal((await getFile(written.spreadsheetPreview, thread)).status, 403);
+  access = true;
+  account = crypto.randomUUID();
+  assert.equal((await getFile(written.spreadsheetPreview, thread)).status, 404);
+  account = owner;
+});
+
+test("typed input contracts reject invented values and Excel formulas retain the inserted row range", async () => {
+  assert.throws(() => decodeSpreadsheetOperations({ operations: [
+    { op: "insert_row", position: "before-total", cells: [{ column: "Amount", value: 999 }] },
+  ] }, "Insert a blank row"), /resolve every/);
+  const before = buildDailyExpenseTemplate(new Date(clock), "en", originalRequest);
+  const after = await executeSpreadsheetEdits(before, [{ kind: "insert-row", position: "before-total", cells: [] }],
+    () => assert.fail("This edit needs no model"));
+  const file = XLSX.read(await generateSpreadsheetFile(after), { type: "buffer", cellFormula: true });
+  const sheet = file.Sheets[file.SheetNames[0]];
+  assert.match(sheet.J102.f, /G102/);
+  assert.equal(sheet.J103.f, "SUM(J2:J102)");
+  assert.equal(before.workbook.blankRows, 100);
+  assert.equal(after.workbook.blankRows, 101);
+});

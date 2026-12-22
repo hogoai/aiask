@@ -13,8 +13,14 @@ export default function SpreadsheetExportCard({ preview, conversationId }: { pre
     setBusy(true);
     setError("");
     try {
-      const response = await fetch(`/api/ai/conversations/${encodeURIComponent(conversationId)}/spreadsheet?message=${encodeURIComponent(preview.requestMessageId)}`, {
+      const query = new URLSearchParams({ message: preview.requestMessageId });
+      if (preview.artifactId && preview.artifactVersion) {
+        query.set("artifact", preview.artifactId);
+        query.set("version", String(preview.artifactVersion));
+      }
+      const response = await fetch(`/api/ai/conversations/${encodeURIComponent(conversationId)}/spreadsheet?${query}`, {
         cache: "no-store",
+        headers: { "X-Request-Id": preview.requestMessageId },
       });
       if (!response.ok) {
         const payload = await response.json().catch(() => null);

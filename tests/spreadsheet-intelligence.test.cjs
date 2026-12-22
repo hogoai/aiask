@@ -198,8 +198,7 @@ test("ordinary export requests never reuse invoice-only error handling for new w
   assert.match(route, /resolvedSpreadsheetIntent === "create"/);
   assert.match(route, /resolvedSpreadsheetIntent === "document"/);
   assert.match(route, /resolvedSpreadsheetIntent === "modify"/);
-  assert.match(route, /edited = applySpreadsheetEdit\(edited, editPlan, translated\)/);
-  assert.match(route, /validateSpreadsheetEdit\(previous, edited, editPlans\)/);
+  assert.match(route, /executeSpreadsheetEdits\(previous, editPlans/);
   assert.match(route, /attachSpreadsheetArtifact\(spreadsheetSnapshot/);
   assert.match(route, /sourceDocumentIds\.length/);
   assert.match(readFileSync("src/app/api/ai/conversations/[id]/spreadsheet/route.ts", "utf8"), /eq\("user_id", auth\.user\.id\)/);

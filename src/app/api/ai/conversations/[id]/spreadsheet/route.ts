@@ -33,6 +33,12 @@ export async function GET(request: NextRequest, context: RouteContext) {
     if (replyError) throw replyError;
     const snapshot = reply?.metadata?.spreadsheetExport;
     if (!isSpreadsheetExportSnapshot(snapshot)) return error(404, "spreadsheet_not_found", "This spreadsheet is no longer available in the conversation.");
+    const expectedArtifact = request.nextUrl.searchParams.get("artifact");
+    const expectedVersion = request.nextUrl.searchParams.get("version");
+    if (expectedArtifact !== null || expectedVersion !== null) {
+      if (snapshot.artifact?.id !== expectedArtifact || String(snapshot.artifact?.version) !== expectedVersion)
+        return error(409, "spreadsheet_version_mismatch", "The saved file does not match this preview. Refresh the conversation and try again.");
+    }
     if (snapshot.artifact && (snapshot.artifact.ownerId !== auth.user.id || snapshot.artifact.conversationId !== conversationId))
       return error(403, "artifact_access_denied", "This spreadsheet is not available in the current account or conversation.");
     if (snapshot.artifact?.storageRef && (snapshot.artifact.storageRef.conversationId !== conversationId ||

@@ -368,7 +368,7 @@ function worksheet(rows: Array<Array<string | number | null>>, dateColumn?: numb
 
 type InvoiceLineColumn = { key: string; header: string; type: SpreadsheetColumnType; width: number; value: (item: InvoiceExportLine, index: number) => string | number | null };
 
-function invoiceLineColumns(snapshot: SpreadsheetExportSnapshot): InvoiceLineColumn[] {
+export function invoiceLineColumns(snapshot: SpreadsheetExportSnapshot): InvoiceLineColumn[] {
   const label = labels[snapshot.language];
   const base: InvoiceLineColumn[] = [
     { key: "document", header: label.document, type: "text", width: 25, value: item => item.document },
@@ -425,11 +425,12 @@ function generateInvoiceOrTableWorkbook(snapshot: SpreadsheetExportSnapshot) {
     itemRows.push(lineColumns.map(column => column.value(item, index)));
   }
   if (snapshot.lineItems.length) {
-    const printed = snapshot.lineItems.map(item => parseCurrencyAmount(item.amount));
-    const calculated = snapshot.lineItems.map(item => parseCurrencyAmount(item.calculatedAmount));
-    const printedTotal = printed.every((item): item is NonNullable<typeof item> => item !== null)
+    const sourceLines = snapshot.lineItems.filter(item => !item.userAdded);
+    const printed = sourceLines.map(item => parseCurrencyAmount(item.amount));
+    const calculated = sourceLines.map(item => parseCurrencyAmount(item.calculatedAmount));
+    const printedTotal = printed.length && printed.every((item): item is NonNullable<typeof item> => item !== null)
       ? decimalNumber(roundCurrency(printed.reduce((total, item) => add(total, item), { coefficient: BigInt(0), scale: 0 }))) : null;
-    const calculatedTotal = calculated.every((item): item is NonNullable<typeof item> => item !== null)
+    const calculatedTotal = calculated.length && calculated.every((item): item is NonNullable<typeof item> => item !== null)
       ? decimalNumber(roundCurrency(calculated.reduce((total, item) => add(total, item), { coefficient: BigInt(0), scale: 0 }))) : null;
     itemRows.push(lineColumns.map(column => column.key === "description" ? label.totals : column.key === "amount" ? printedTotal
       : column.key === "calculatedAmount" ? calculatedTotal : column.type === "text" ? "" : null));
@@ -467,6 +468,14 @@ function customCell(value: string | number | null, column: SpreadsheetColumnSpec
   return { t: "s", v: safeText(value) };
 }
 
+function trustedRowFormula(column: SpreadsheetColumnSpec, headerIndices: Map<string, number>, rowNumber: number) {
+  const calculation = column.calculation!;
+  const [left, right] = calculation.inputs.map(input => XLSX.utils.encode_col(headerIndices.get(input)!) + rowNumber);
+  return calculation.operation === "multiply"
+    ? `IF(OR(${left}="",${right}=""),"",ROUND(${left}*${right},2))`
+    : `IF(${left}="","",ROUND(${left}+IF(${right}="",0,${right}),2))`;
+}
+
 function customWorkbook(snapshot: SpreadsheetExportSnapshot) {
   if (!snapshot.workbook || !isSpreadsheetExportSnapshot(snapshot)) throw new Error("This spreadsheet specification is invalid.");
   const spec = snapshot.workbook;
@@ -491,12 +500,7 @@ function customWorkbook(snapshot: SpreadsheetExportSnapshot) {
     spec.columns.forEach((column, columnIndex) => {
       const address = XLSX.utils.encode_cell({ r: rowIndex + 1, c: columnIndex });
       if (column.calculation) {
-        const [leftIndex, rightIndex] = column.calculation.inputs.map(input => headerIndices.get(input)!);
-        const left = XLSX.utils.encode_col(leftIndex) + rowNumber;
-        const right = XLSX.utils.encode_col(rightIndex) + rowNumber;
-        const formula = column.calculation.operation === "multiply"
-          ? `IF(OR(${left}="",${right}=""),"",ROUND(${left}*${right},2))`
-          : `IF(${left}="","",ROUND(${left}+IF(${right}="",0,${right}),2))`;
+        const formula = trustedRowFormula(column, headerIndices, rowNumber);
         const format = column.type === "percentage" ? "0.00%" : "#,##0.00;[Red]-#,##0.00";
         sheet[address] = { t: "str", v: "", f: formula, z: format };
       } else {
@@ -647,7 +651,7 @@ export function validateSpreadsheetBytes(snapshot: SpreadsheetExportSnapshot, by
   if ((snapshot.kind === "invoice" || snapshot.kind === undefined) && snapshot.lineItems.length) {
     const sheet = parsed.Sheets["Line items"];
     const columns = invoiceLineColumns(snapshot);
-    if (!sheet || columns.some((column, index) => String(sheet[XLSX.utils.encode_cell({ r: 0, c: index })]?.v ?? "") !== column.header))
+    if (!sheet || XLSX.utils.decode_range(sheet["!ref"] ?? "A1").e.r !== snapshot.lineItems.length + 1 || columns.some((column, index) => String(sheet[XLSX.utils.encode_cell({ r: 0, c: index })]?.v ?? "") !== safeText(column.header)))
       throw new Error("The generated workbook is missing a requested line-item column.");
     for (let rowIndex = 0; rowIndex < snapshot.lineItems.length; rowIndex++) {
       for (let columnIndex = 0; columnIndex < columns.length; columnIndex++) {
@@ -664,18 +668,19 @@ export function validateSpreadsheetBytes(snapshot: SpreadsheetExportSnapshot, by
     const sheet = parsed.Sheets["Line items"];
     const columns = invoiceLineColumns(snapshot);
     if (!sheet) throw new Error("The generated workbook is missing its line-item worksheet.");
-    const completePrinted = snapshot.lineItems.every(item => parseCurrencyAmount(item.amount) !== null);
-    const completeCalculated = snapshot.lineItems.every(item => parseCurrencyAmount(item.calculatedAmount) !== null);
+    const sourceLines = snapshot.lineItems.filter(item => !item.userAdded);
+    const completePrinted = sourceLines.length && sourceLines.every(item => parseCurrencyAmount(item.amount) !== null);
+    const completeCalculated = sourceLines.length && sourceLines.every(item => parseCurrencyAmount(item.calculatedAmount) !== null);
     const totalRow = snapshot.lineItems.length + 1;
     const printedIndex = columns.findIndex(column => column.key === "amount");
     const calculatedIndex = columns.findIndex(column => column.key === "calculatedAmount");
     if (completePrinted && printedIndex >= 0) {
-      const expected = decimalNumber(roundCurrency(snapshot.lineItems.map(item => parseCurrencyAmount(item.amount)!).reduce((total, item) => add(total, item), { coefficient: BigInt(0), scale: 0 })));
+      const expected = decimalNumber(roundCurrency(sourceLines.map(item => parseCurrencyAmount(item.amount)!).reduce((total, item) => add(total, item), { coefficient: BigInt(0), scale: 0 })));
       if (Number(sheet[XLSX.utils.encode_cell({ r: totalRow, c: printedIndex })]?.v) !== expected)
         throw new Error("The generated workbook printed total does not match the validated source rows.");
     }
     if (completeCalculated && calculatedIndex >= 0) {
-      const expected = decimalNumber(roundCurrency(snapshot.lineItems.map(item => parseCurrencyAmount(item.calculatedAmount)!).reduce((total, item) => add(total, item), { coefficient: BigInt(0), scale: 0 })));
+      const expected = decimalNumber(roundCurrency(sourceLines.map(item => parseCurrencyAmount(item.calculatedAmount)!).reduce((total, item) => add(total, item), { coefficient: BigInt(0), scale: 0 })));
       if (Number(sheet[XLSX.utils.encode_cell({ r: totalRow, c: calculatedIndex })]?.v) !== expected)
         throw new Error("The generated workbook calculated total does not match the validated source rows.");
     }
@@ -700,13 +705,25 @@ export function validateSpreadsheetBytes(snapshot: SpreadsheetExportSnapshot, by
       if (actual !== safeText(snapshot.workbook.columns[columnIndex].header)) throw new Error("The generated workbook headers do not match the validated specification.");
     }
     const rowCount = snapshot.workbook.rows.length + (snapshot.workbook.blankRows ?? 0);
+    const columns = snapshot.workbook.columns;
+    const headerIndices = new Map(columns.map((column, index) => [column.header, index]));
+    const hasTotal = columns.some(column => column.total);
+    if (XLSX.utils.decode_range(sheet["!ref"] ?? "A1").e.r !== rowCount + (hasTotal ? 1 : 0))
+      throw new Error("The generated workbook does not contain the intended row range.");
+    for (const [index, column] of columns.entries()) {
+      if (!column.total) continue;
+      const letter = XLSX.utils.encode_col(index);
+      const total = sheet[XLSX.utils.encode_cell({ r: rowCount + 1, c: index })];
+      if (total?.f !== `SUM(${letter}2:${letter}${Math.max(2, rowCount + 1)})`)
+        throw new Error("The total formula does not cover the intended data rows.");
+    }
     for (let rowIndex = 0; rowIndex < rowCount; rowIndex++) {
       const row = snapshot.workbook.rows[rowIndex] ?? snapshot.workbook.columns.map(() => null);
       for (let columnIndex = 0; columnIndex < snapshot.workbook.columns.length; columnIndex++) {
         const column = snapshot.workbook.columns[columnIndex];
         const cell = sheet[XLSX.utils.encode_cell({ r: rowIndex + 1, c: columnIndex })];
         if (column.calculation) {
-          if (typeof cell?.f !== "string" || !cell.f.startsWith("IF(") || /[=+@]/.test(cell.f.slice(0, 1)))
+          if (cell?.f !== trustedRowFormula(column, headerIndices, rowIndex + 2))
             throw new Error("The generated workbook is missing a trusted application formula.");
           continue;
         }
