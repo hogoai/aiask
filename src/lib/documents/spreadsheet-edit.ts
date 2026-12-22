@@ -140,7 +140,7 @@ export function parseSpreadsheetEditPlan(message: string): SpreadsheetEditPlan |
 
 function spreadsheetEditClauses(message: string) {
   const operationStart = String.raw`(?:add|insert|sort|order|rename|format|write|update|set|delete|remove|merge|calculate|translate|füge|sortiere|schreibe|lösche|添加|增加|插入|新增|排序|按|写入|修改|删除|合并|翻译)`;
-  const clauses = message.split(new RegExp(String.raw`(?:\s+(?:and|then|und|danach)\s+|[,，;；]\s*(?:(?:and|then|und)\s+)?|(?:然后|并且|再))(?=${operationStart})`, "iu"));
+  const clauses = message.split(new RegExp(String.raw`(?:\s+(?:and|then|und|danach)\s+|[,，;；]\s*(?:(?:and|then|und)\s+)?|(?:然后|并且|并|再))(?=${operationStart})`, "iu"));
   return clauses.reduce<string[]>((result, clause) => {
     const previous = result.at(-1);
     // "Translate all product names" specifies how to populate the requested adjacent column.
@@ -237,24 +237,72 @@ function customFromTable(snapshot: SpreadsheetExportSnapshot, columns: string[],
   } };
 }
 
+function existingTranslationIndex(headers: string[], plan: Extract<SpreadsheetEditPlan, { kind: "add-column" }>) {
+  if (!plan.source) return -1;
+  const exact = headerIndex(headers, plan.header);
+  if (exact >= 0) return exact;
+  const language = plan.translateTo ?? "zh";
+  return headers.findIndex(header => {
+    const name = lower(header);
+    const localized = language === "zh" ? /中文|chinese/iu.test(name)
+      : language === "de" ? /德语|german|deutsch/iu.test(name) : /英文|english|englisch/iu.test(name);
+    return localized && /商品|产品|product|item|artikel|produkt/iu.test(name) &&
+      /名称|名字|name|description|bezeichnung/iu.test(name);
+  });
+}
+
+function existingTranslationValues(snapshot: SpreadsheetExportSnapshot, plan: Extract<SpreadsheetEditPlan, { kind: "add-column" }>) {
+  if (snapshot.kind === "invoice" || snapshot.kind === undefined) {
+    const columns = snapshot.lineItemColumns ?? [];
+    const index = existingTranslationIndex(columns.map(column => column.header), plan);
+    return index < 0 ? null : columns[index].values;
+  }
+  const headers = snapshot.workbook?.columns.map(column => column.header) ?? snapshot.table?.columns ?? [];
+  const index = existingTranslationIndex(headers, plan);
+  const rows = snapshot.workbook?.rows ?? snapshot.table?.rows ?? [];
+  return index < 0 ? null : rows.map(row => row[index] ?? "");
+}
+
+function existingTranslationHeader(snapshot: SpreadsheetExportSnapshot, plan: Extract<SpreadsheetEditPlan, { kind: "add-column" }>) {
+  const headers = snapshot.kind === "invoice" || snapshot.kind === undefined
+    ? (snapshot.lineItemColumns ?? []).map(column => column.header)
+    : snapshot.workbook?.columns.map(column => column.header) ?? snapshot.table?.columns ?? [];
+  const index = existingTranslationIndex(headers, plan);
+  return index < 0 ? plan.header : headers[index];
+}
+
 export function applySpreadsheetEdit(snapshot: SpreadsheetExportSnapshot, plan: SpreadsheetEditPlan, values: string[] = []): SpreadsheetExportSnapshot {
   if (plan.kind === "add-column" && plan.placement) {
     const { placement, ...addition } = plan;
     const source = translationColumnHeader(snapshot, plan.sourceColumn);
     if (!source) throw new SpreadsheetEditError("missing_column", "I couldn't locate the original product-name column.");
     const withColumn = applySpreadsheetEdit(snapshot, addition, values);
-    return applySpreadsheetEdit(withColumn, { kind: "reorder-column", column: plan.header, reference: source,
+    return applySpreadsheetEdit(withColumn, { kind: "reorder-column", column: existingTranslationHeader(withColumn, plan), reference: source,
       position: placement === "before-source" ? "before" : "after" });
   }
   if (plan.kind === "insert-row" || plan.kind === "update-cells") return applyRowEdit(snapshot, plan);
   if (plan.kind === "add-column") {
     if (snapshot.kind === "invoice" || snapshot.kind === undefined) {
       const current = snapshot.lineItemColumns ?? [];
+      const existing = existingTranslationIndex(current.map(column => column.header), plan);
+      if (existing >= 0) {
+        if (!values.length) return snapshot;
+        if (values.length !== snapshot.lineItems.length) throw new SpreadsheetEditError("invalid_values", "The translated values did not match the saved receipt rows.");
+        return { ...snapshot, lineItemColumns: current.map((column, index) => index === existing
+          ? { ...column, values: column.values.map((value, row) => String(value ?? "").trim() ? value : values[row] ?? "") } : column) };
+      }
       if (invoiceLineColumns(snapshot).some(column => lower(column.header) === lower(plan.header))) throw new SpreadsheetEditError("duplicate_column", "That workbook column already exists.");
       if (plan.source && values.length !== snapshot.lineItems.length) throw new SpreadsheetEditError("invalid_values", "The translated values did not match the saved receipt rows.");
       return { ...snapshot, lineItemColumns: [...current, { header: plan.header, values: snapshot.lineItems.map((_row, index) => values[index] ?? ""), type: "text" as const }] };
     }
     if (snapshot.kind === "table" && snapshot.table) {
+      const existing = existingTranslationIndex(snapshot.table.columns, plan);
+      if (existing >= 0) {
+        if (!values.length) return snapshot;
+        if (values.length !== snapshot.table.rows.length) throw new SpreadsheetEditError("invalid_values", "The translated values did not match the saved workbook rows.");
+        return { ...snapshot, table: { ...snapshot.table, rows: snapshot.table.rows.map((row, index) =>
+          row.map((cell, column) => column === existing && !String(cell ?? "").trim() ? values[index] ?? "" : cell)) } };
+      }
       if (snapshot.table.columns.some(header => lower(header) === lower(plan.header))) throw new SpreadsheetEditError("duplicate_column", "That workbook column already exists.");
       if (plan.source && values.length !== snapshot.table.rows.length) throw new SpreadsheetEditError("invalid_values", "The translated values did not match the saved workbook rows.");
       return { ...snapshot, table: { ...snapshot.table, columns: [...snapshot.table.columns, plan.header], rows: snapshot.table.rows.map((row, index) => [...row, values[index] ?? ""]) } };
@@ -262,6 +310,13 @@ export function applySpreadsheetEdit(snapshot: SpreadsheetExportSnapshot, plan: 
     if ((snapshot.kind === "custom" || snapshot.kind === "template") && snapshot.workbook) {
       const workbook = snapshot.workbook;
       const headers = workbook.columns.map(column => column.header);
+      const existing = existingTranslationIndex(headers, plan);
+      if (existing >= 0) {
+        if (!values.length) return snapshot;
+        if (values.length !== workbook.rows.length) throw new SpreadsheetEditError("invalid_values", "The translated values did not match the saved workbook rows.");
+        return { ...snapshot, workbook: { ...workbook, rows: workbook.rows.map((row, index) =>
+          row.map((cell, column) => column === existing && !String(cell ?? "").trim() ? values[index] ?? null : cell)) } };
+      }
       if (headers.some(header => lower(header) === lower(plan.header))) throw new SpreadsheetEditError("duplicate_column", "That workbook column already exists.");
       if (plan.source && values.length !== workbook.rows.length) throw new SpreadsheetEditError("invalid_values", "The translated values did not match the saved workbook rows.");
       return { ...snapshot, workbook: { ...workbook, columns: [...workbook.columns, { header: plan.header, type: "text" as const }], rows: workbook.rows.map((row, index) => [...row, values[index] ?? null]) } };
@@ -438,7 +493,7 @@ const columnAliases: Record<string, string[]> = {
   description: ["description", "product", "product name", "original product name", "item", "beschreibung", "artikel", "produktname", "artikelbezeichnung", "说明", "商品", "商品名称", "商品原文名称", "原始商品名称", "原文名称"],
   quantity: ["quantity", "menge", "数量"],
   unitPrice: ["unit price", "price", "prices", "einzelpreis", "stückpreis", "preis", "单价", "价格", "每件价格"],
-  amount: ["printed amount", "line amount", "line-item amount", "line total", "item total", "total price", "gross line", "positionsbetrag", "gedruckter betrag", "gesamtpreis", "gesamtbetrag", "zeilensumme", "原文金额", "行金额", "行总金额", "采购金额", "总价"],
+  amount: ["printed amount", "line amount", "line-item amount", "line total", "item total", "total price", "gross line", "positionsbetrag", "gedruckter betrag", "gesamtpreis", "gesamtbetrag", "zeilensumme", "原文金额", "行金额", "行总金额", "商品总金额", "商品行总金额", "采购金额", "总价"],
   calculatedAmount: ["calculated amount", "berechneter betrag", "计算金额"],
   difference: ["difference", "differenz", "差额"],
 };
@@ -637,14 +692,15 @@ export async function executeSpreadsheetEdits(
     let translations: string[] = [];
     if (plan.kind === "add-column" && plan.source) {
       const rows = spreadsheetTranslationRows(current, plan.sourceColumn);
-      const populated = rows.filter(row => row.text.trim());
-      if (!populated.length) throw new SpreadsheetEditError("missing_column", "I couldn't identify any product text to translate.");
-      const translated = await translate(populated, plan.translateTo ?? "zh");
+      const existing = existingTranslationValues(current, plan);
+      const populated = rows.filter((row, index) => row.text.trim() && !String(existing?.[index] ?? "").trim());
+      if (!rows.some(row => row.text.trim())) throw new SpreadsheetEditError("missing_column", "I couldn't identify any product text to translate.");
+      const translated = populated.length ? await translate(populated, plan.translateTo ?? "zh") : [];
       if (translated.length !== populated.length || translated.some(value => !value.trim()) ||
-          (plan.translateTo === "zh" && !translated.some(value => /\p{Script=Han}/u.test(value))))
+          (translated.length > 0 && plan.translateTo === "zh" && !translated.some(value => /\p{Script=Han}/u.test(value))))
         throw new SpreadsheetEditError("invalid_values", "The translations were incomplete or did not contain the requested language.");
       const byId = new Map(populated.map((row, index) => [row.id, translated[index]]));
-      translations = rows.map(row => byId.get(row.id) ?? "");
+      translations = populated.length ? rows.map((row, index) => String(existing?.[index] ?? "").trim() || byId.get(row.id) || "") : [];
     }
     const edited = applySpreadsheetEdit(current, plan, translations);
     validateSpreadsheetEdit(current, edited, [plan], translations);

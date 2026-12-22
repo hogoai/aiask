@@ -240,6 +240,47 @@ test("structured invoice export keeps extracted values, normalizes an unambiguou
   assert.ok(missingPages.warnings.some(item => item.includes("Only 2 of 3")));
 });
 
+test("a gross-total conflict triggers bounded visual review before invoice preview and XLSX", async () => {
+  const firstRows = [{ description: "Synthetic fixing", quantity: "1", unitPrice: "3922", amount: "3922" },
+    { description: "Synthetic bracket", quantity: "1", unitPrice: "4.90", amount: "4.90" }];
+  const correctedRows = [{ ...firstRows[0], unitPrice: "3.92", amount: "3.92" }, firstRows[1]];
+  const fields = { "document type": "Receipt", "gross amount": "8.82 EUR", currency: "EUR" };
+  assert.equal(financial.documentLineItemsNeedReanalysis(firstRows, fields), true);
+  let calls = 0;
+  const analyze = async () => {
+    calls++;
+    return { result: { perspective: "Synthetic receipt.", fields,
+      lineItems: calls === 1 ? firstRows : correctedRows, risks: [], uncertainty: [] },
+      sourceVersion: "sha256:dddddddddddddddddddddddddddddddd", model: "synthetic-test-model",
+      usage: { inputTokens: 10, outputTokens: 8, totalTokens: 18 } };
+  };
+  const checked = await verification.analyzeDocumentWithVerification({}, "account-a", "123e4567-e89b-42d3-a456-426614174098",
+    "Turn this receipt into Excel", undefined, [], false, true,
+    { analyze, title: "Synthetic receipt", now: new Date("2026-12-20T12:00:00Z") });
+  assert.equal(calls, 2);
+  assert.equal(checked.document.lineItemsState, "VERIFIED");
+  assert.equal(checked.document.lineItems[0].amount, "3.92");
+  assert.equal(checked.document.lineItemObservations[0].items[0].amount, "3922");
+  const snapshot = exportModule.buildInvoiceExport([checked.document], new Date("2026-12-20T12:00:00Z"), "en");
+  const bytes = await exportModule.generateSpreadsheetFile(snapshot);
+  exportModule.validateSpreadsheetBytes(snapshot, bytes);
+  const preview = exportModule.previewInvoiceExport(snapshot, "123e4567-e89b-42d3-a456-426614174099", bytes);
+  const sheet = require("xlsx").read(bytes, { type: "buffer" }).Sheets["Line items"];
+  assert.equal(snapshot.lineItems[0].amount, 3.92);
+  assert.ok(JSON.stringify(preview.details).includes("3.92"));
+  assert.equal(sheet.F2.v, 3.92);
+});
+
+test("conflicting receipt dates stay traceable rather than replacing saved evidence", () => {
+  const prior = { ...invoice, fields: { ...invoice.fields, "invoice date": "19.12.2026" },
+    fieldStates: { "invoice date": "VERIFIED" }, sourceVersion: "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee" };
+  const merged = context.mergeDocumentEvidence(prior, { summary: "Synthetic reread", fields: { "invoice date": "18.12.2026" },
+    lineItems: [], risks: [], coverage: "Page 1/1", sourceVersion: prior.sourceVersion }, ["invoice date"]);
+  assert.equal(merged.fields["invoice date"], "19.12.2026");
+  assert.equal(merged.fieldStates["invoice date"], "UNCERTAIN");
+  assert.equal(merged.fieldObservations["invoice date"][1].value, "18.12.2026");
+});
+
 test("receipt line amounts with an arithmetic-matching trailing marker do not become thousands values", async () => {
   assert.deepEqual(exportModule.parseDocumentLineAmount("9.403", "4", "2.35"),
     { amount: 9.4, ambiguousSourceText: "9.403" });

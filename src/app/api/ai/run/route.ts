@@ -867,6 +867,11 @@ export async function POST(request: NextRequest) {
           }, operation => {
             console.info("ai.spreadsheet.lifecycle", { ...editDiagnostic, stage: "edit_verified", operation, validation: "passed", persistence: "pending" });
           });
+          if (JSON.stringify(spreadsheetSnapshot) === JSON.stringify(previous) && persistentArtifact) {
+            spreadsheetSnapshot = previous;
+            spreadsheetArtifactRef = spreadsheetArtifactReference(persistentArtifact);
+            resolvedSpreadsheetIntent = "export";
+          }
         } catch (error) {
           console.warn("ai.spreadsheet.lifecycle", { ...editDiagnostic, stage, validation: "failed", persistence: "not_attempted",
             failureStage: stage, ...(error instanceof SpreadsheetEditError ? { editError: error.code } : {}),

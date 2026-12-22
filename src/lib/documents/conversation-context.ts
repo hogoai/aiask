@@ -1,4 +1,4 @@
-import { documentLineDiscrepancies, lineItemsMatch, type SourceLineItem } from "./financial-consistency";
+import { documentLineDiscrepancies, documentLineItemsNeedReanalysis, lineItemsMatch, type SourceLineItem } from "./financial-consistency";
 
 export type PersistedDocumentLineItem = SourceLineItem;
 export type DocumentFieldObservation = { value: string; sourceVersion?: string; sourceReference?: string };
@@ -215,8 +215,8 @@ export function mergeDocumentEvidence(
       lineItemObservations.push({ items: prior.lineItems, ...(prior.sourceVersion ? { sourceVersion: prior.sourceVersion } : {}) });
     if (!lineItemObservations.some(item => lineItemsMatch(item.items, fresh.lineItems) && item.sourceVersion === fresh.sourceVersion))
       lineItemObservations.push({ items: fresh.lineItems, ...(fresh.sourceVersion ? { sourceVersion: fresh.sourceVersion } : {}) });
-    const priorNeedsReview = documentLineDiscrepancies(prior.lineItems).length > 0;
-    const freshNeedsReview = documentLineDiscrepancies(fresh.lineItems).length > 0;
+    const priorNeedsReview = documentLineItemsNeedReanalysis(prior.lineItems, prior.fields);
+    const freshNeedsReview = documentLineItemsNeedReanalysis(fresh.lineItems, fresh.fields);
     if ((priorNeedsReview && !freshNeedsReview) || differentSourceVersion) {
       lineItems = fresh.lineItems;
       lineItemsState = freshNeedsReview ? "UNCERTAIN" : "VERIFIED";
@@ -259,6 +259,13 @@ export function classifySpreadsheetIntent(message: string): SpreadsheetIntent | 
     /^(?:kannst du|kann aiask) (?:excel|tabellen|arbeitsmappen)(?:[- ]dateien)? (?:erstellen|machen|exportieren)\??$/i.test(q);
   if (capability) return "capability";
 
+  // An imperative lookup of a saved version remains a lookup even when its
+  // descriptive title mentions a receipt and says it was "generated" earlier.
+  if (referencesPreviousSpreadsheetArtifact(q) &&
+      /^(?:please\s+|can you\s+|could you\s+|bitte\s+|请|帮我|麻烦)?\s*(?:find|locate|retrieve|open|show|download|finde|suche|öffne|hole|lade|找到|找出|查找|打开|取回|下载)/iu.test(q) &&
+      !/(?:并|然后|再|and|then|und)\s*(?:修改|编辑|增加|添加|排序|插入|翻译|modify|edit|add|sort|insert|translate|bearbeite|ändere)/iu.test(q))
+    return "export";
+
   const documentSource = /\b(?:invoice|receipt|bill|letter|rechnung|beleg|quittung)\b|\b(?:this|that|attached|selected|original)\s+(?:document|file)\b|发票|收据|小票|账单|信件|附件|(?:这份|该|原始|所选)(?:文件|文档)/iu.test(q);
   const workbookTarget = /\b(?:excel|xlsx|spreadsheet|workbook|tabelle|arbeitsmappe)\b|表格|工作簿/iu.test(q);
   const document = documentSource &&
@@ -286,6 +293,7 @@ export function classifySpreadsheetIntent(message: string): SpreadsheetIntent | 
 export function classifySelectedDocumentSpreadsheetIntent(message: string, selectedDocument: boolean): SpreadsheetIntent | null {
   const intent = classifySpreadsheetIntent(message);
   if (!selectedDocument || intent === "capability" || intent === "modify") return intent;
+  if (intent === "export" && requestsSavedSpreadsheetDownload(message, intent)) return intent;
   const explicitlyBlank = /\b(?:blank|empty|template|expense template|empty workbook)\b|(?:空白|模板|费用模板)/iu.test(message);
   if (intent === "create" && explicitlyBlank) return intent;
   const asksForWorkbook = /\b(?:excel|xlsx|spreadsheet|workbook|table)\b|(?:excel|表格|电子表格|工作簿)/iu.test(message);

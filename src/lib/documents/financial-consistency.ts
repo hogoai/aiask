@@ -58,8 +58,18 @@ export function documentLineDiscrepancies(items: readonly SourceLineItem[]) {
   return validateDocumentLineItems(items).filter(line => line.status === "discrepancy");
 }
 
-export function documentLineItemsNeedReanalysis(items: readonly SourceLineItem[]) {
-  return documentLineDiscrepancies(items).length > 0;
+export function documentLineItemsNeedReanalysis(items: readonly SourceLineItem[], fields: Record<string, string> = {}) {
+  if (documentLineDiscrepancies(items).length > 0) return true;
+  const gross = parseCurrencyAmount(fields["gross amount"] ?? fields.total ?? fields.amount);
+  if (!gross || gross.coefficient <= BigInt(0)) return false;
+  const grossMinor = roundCurrency(gross).coefficient;
+  // A line greater than the entire printed receipt may reflect a lost decimal
+  // separator or tax marker. Keep its source text and request visual review.
+  return items.some(item => {
+    const printed = parseDocumentLineAmount(item.amount ?? "", item.quantity, item.unitPrice).amount;
+    const parsed = printed === null ? null : parseCurrencyAmount(printed);
+    return parsed !== null && roundCurrency(parsed).coefficient > grossMinor;
+  });
 }
 
 export function lineItemsMatch(left: readonly SourceLineItem[], right: readonly SourceLineItem[]) {

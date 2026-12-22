@@ -323,6 +323,57 @@ test("production Chinese commands sort and translate through the API, then retri
   }
 });
 
+test("compound Chinese edit reuses existing translations, sorts the XLSX, and retrieves the saved version", async t => {
+  db.ai_conversations.splice(0, db.ai_conversations.length, { id: originalConversation, user_id: owner, partner_role: "guide" });
+  db.ai_conversation_messages.length = 0;
+  await seedInvoice();
+  const oldKey = process.env.DEEPSEEK_API_KEY;
+  process.env.DEEPSEEK_API_KEY = "fixture";
+  t.after(() => { if (oldKey === undefined) delete process.env.DEEPSEEK_API_KEY; else process.env.DEEPSEEK_API_KEY = oldKey; });
+  let translationCalls = 0;
+  t.mock.method(global, "fetch", async (_url, init) => {
+    translationCalls++;
+    const data = JSON.parse(JSON.parse(init.body).messages[1].content);
+    assert.deepEqual(data.rows.map(row => row.id), ["row_2", "row_3", "row_4"]);
+    return Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify({ translations: [
+      { id: "row_2", text: "角码" }, { id: "row_3", text: "螺丝" }, { id: "row_4", text: "管夹" },
+    ] }) } }] });
+  });
+  const request = "请在刚才生成的 Excel 中增加一列商品中文名称，并按照商品总金额从高到低排序，提供修改后的文件下载。";
+  const response = await send(request, originalConversation);
+  const first = await response.json();
+  assert.equal(response.status, 200, JSON.stringify(first.error));
+  assert.equal(first.spreadsheetPreview.artifactVersion, 2);
+  const firstFile = await getFile(first.spreadsheetPreview, originalConversation);
+  assert.equal(firstFile.status, 200);
+  const firstBytes = Buffer.from(await firstFile.arrayBuffer());
+  const sheet = XLSX.read(firstBytes, { type: "buffer" }).Sheets["Line items"];
+  const rows = XLSX.utils.sheet_to_json(sheet, { header: 1 });
+  const name = rows[0].indexOf("商品中文名称"), amount = rows[0].indexOf("Printed amount");
+  assert.ok(name >= 0 && amount >= 0);
+  assert.deepEqual(rows.slice(1, 4).map(row => [row[name], row[amount]]), [["螺丝", 12.5], ["管夹", 10], ["角码", 6]]);
+  assert.deepEqual(first.spreadsheetPreview.details.rows.slice(0, 3).map(row => row[amount]), ["12.50", "10.00", "6.00"]);
+
+  const repeatedResponse = await send(request, originalConversation);
+  const repeated = await repeatedResponse.json();
+  assert.equal(repeatedResponse.status, 200, JSON.stringify(repeated.error));
+  assert.equal(repeated.spreadsheetPreview.artifactId, first.spreadsheetPreview.artifactId);
+  assert.equal(repeated.spreadsheetPreview.artifactVersion, 2);
+  assert.equal(repeated.spreadsheetExport, undefined);
+  assert.equal(translationCalls, 1);
+  assert.equal(db.ai_conversation_messages.filter(row => row.metadata?.spreadsheetExport?.artifact?.version === 2).length, 1);
+
+  const lookup = await send("请找到我刚才生成的采购账单 Excel 最新版本，并提供下载。");
+  const retrieved = await lookup.json();
+  assert.equal(lookup.status, 200, JSON.stringify(retrieved.error));
+  assert.equal(retrieved.spreadsheetPreview.artifactId, first.spreadsheetPreview.artifactId);
+  assert.equal(retrieved.spreadsheetExport, undefined);
+  assert.equal(translationCalls, 1);
+  const retrievedFile = await getFile(retrieved.spreadsheetPreview, retrieved.spreadsheetConversationId);
+  assert.equal(retrievedFile.status, 200);
+  assert.equal(Buffer.compare(Buffer.from(await retrievedFile.arrayBuffer()), firstBytes), 0);
+});
+
 test("the first document conversion creates a downloadable workbook when the user requests delivery", async t => {
   t.mock.method(global, "fetch", () => assert.fail("This conversion uses the already authorized, complete receipt analysis."));
   const requests = [

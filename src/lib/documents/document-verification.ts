@@ -29,7 +29,7 @@ function documentFromResult(id: string, title: string, fileName: string | undefi
     fieldStates: "fieldStates" in result ? result.fieldStates : undefined,
     fieldReferences: "fieldReferences" in result ? result.fieldReferences : undefined,
     sourceVersion: analysis.sourceVersion,
-    lineItemsState: documentLineItemsNeedReanalysis(lineItems) ? "UNCERTAIN" : lineItems.length ? "VERIFIED" : "NOT_EXTRACTED",
+    lineItemsState: documentLineItemsNeedReanalysis(lineItems, result.fields) ? "UNCERTAIN" : lineItems.length ? "VERIFIED" : "NOT_EXTRACTED",
     evidenceStatus: "fresh-source-read",
   };
 }
@@ -74,7 +74,8 @@ export async function analyzeDocumentWithVerification(
     ? mergeDocumentEvidence(options.prior, firstDocument, [])
     : firstDocument;
   const attempts = document.reanalysisAttempts?.["line items"] ?? 0;
-  const candidateNeedsReview = documentLineItemsNeedReanalysis(firstDocument.lineItems) || documentLineItemsNeedReanalysis(document.lineItems) ||
+  const candidateNeedsReview = documentLineItemsNeedReanalysis(firstDocument.lineItems, firstDocument.fields) ||
+    documentLineItemsNeedReanalysis(document.lineItems, document.fields) ||
     document.lineItemsState === "UNCERTAIN";
   if (!candidateNeedsReview || attempts >= MAX_DOCUMENT_FIELD_REANALYSIS_ATTEMPTS) {
     if (candidateNeedsReview) document = addUnresolvedReview(document,
@@ -100,6 +101,8 @@ export async function analyzeDocumentWithVerification(
     if (!second.result) throw new DocumentError(502, "The high-detail source recheck returned no structured evidence.");
     const fresh = documentFromResult(documentId, title, fileName, second, now);
     document = mergeDocumentEvidence(document, fresh, ["line items"]);
+    if (documentLineItemsNeedReanalysis(document.lineItems, document.fields))
+      document = addUnresolvedReview(document, "A line amount conflicts with the receipt total or its quantity and unit price. The source value needs review.");
     const merged = analysisWithDocument(second, document, question);
     return { analysis: { ...merged, usage: usageTotal(first.usage, second.usage) }, document, reanalyzed: true };
   } catch (error) {

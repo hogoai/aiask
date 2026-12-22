@@ -55,13 +55,14 @@ test("delivery verbs do not override the primary workbook operation", () => {
     ["Sortiere die Excel-Positionen nach Preis und stelle die neue Version zum Download bereit.", "modify"],
     ["Download the latest Excel workbook.", "export"],
     ["请下载最新版本的 Excel。", "export"],
-    ["Finde die zuletzt erstellte Excel-Datei zum Herunterladen.", null],
+    ["Finde die zuletzt erstellte Excel-Datei zum Herunterladen.", "export"],
   ];
   for (const [question, primary] of cases) {
     assert.equal(context.classifySpreadsheetIntent(question), primary, question);
     assert.equal(context.requestsSavedSpreadsheetDownload(question), primary === "export" || primary === null, question);
   }
   assert.equal(context.classifySelectedDocumentSpreadsheetIntent("Generate an Excel workbook from this and send the download link.", true), "document");
+  assert.equal(context.classifySelectedDocumentSpreadsheetIntent("请找到我刚才生成的采购账单 Excel 最新版本，并提供下载。", true), "export");
 });
 
 test("blank daily expense request creates a styled, validated XLSX with formulas and no invented records", async () => {
