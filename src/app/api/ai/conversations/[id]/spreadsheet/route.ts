@@ -4,6 +4,7 @@ import { isSupabaseConfigured } from "../../../../../../lib/supabase/config";
 import { accessPreference } from "../../../../../../lib/ai/access";
 import { isSpreadsheetExportSnapshot } from "../../../../../../lib/documents/spreadsheet-contracts";
 import { generateSpreadsheetFile, validateSpreadsheetBytes } from "../../../../../../lib/documents/invoice-export";
+import { spreadsheetServerEnabled } from "../../../../../../lib/ai/experimental-features";
 
 export const runtime = "nodejs";
 
@@ -15,6 +16,7 @@ function error(status: number, code: string, message: string) {
 }
 
 export async function GET(request: NextRequest, context: RouteContext) {
+  if (!spreadsheetServerEnabled()) return error(403, "feature_unavailable", "Spreadsheet downloads are unavailable in this version.");
   if (!isSupabaseConfigured()) return error(503, "auth_not_configured", "Sign-in storage is not configured.");
   const { id: conversationId } = await context.params;
   const requestMessageId = request.nextUrl.searchParams.get("message");

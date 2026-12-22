@@ -17,6 +17,7 @@ import { attachSpreadsheetArtifact } from "../../../../lib/documents/spreadsheet
 import type { SpreadsheetArtifactReference, SpreadsheetExportSnapshot, SpreadsheetPreview } from "../../../../lib/documents/spreadsheet-contracts";
 import { calculateArithmeticQuestion } from "../../../../lib/tools/calculator";
 import { createRequestTrace } from "../../../../lib/ai/orchestrator/trace";
+import { spreadsheetServerEnabled } from "../../../../lib/ai/experimental-features";
 
 export const maxDuration = 90;
 import { lookupKind, plannerSnapshot } from "../../../../lib/planner/lookup";
@@ -290,6 +291,8 @@ export async function POST(request: NextRequest) {
   const original = savedSpreadsheetDownload || spreadsheetIntent === "modify" || spreadsheetIntent === "create" ? undefined : selectedOriginal;
   const deploymentCommit = /^[a-f0-9]{7,64}$/i.test(process.env.VERCEL_GIT_COMMIT_SHA ?? "") ? process.env.VERCEL_GIT_COMMIT_SHA : null;
   const spreadsheetRequest = spreadsheetIntent !== null && spreadsheetIntent !== "capability";
+  if (spreadsheetIntent && !spreadsheetServerEnabled())
+    return jsonError(403, "feature_unavailable", "Spreadsheet generation and editing are unavailable in this version. You can still discuss documents and tables in AIASK.");
   orchestrationTrace.mark("intent_resolution", "passed", { category: spreadsheetRequest ? "spreadsheet" : "conversation" });
   const documentReferenceRequest = spreadsheetIntent !== "create" && spreadsheetIntent !== "capability" && referencesPreviousDocument(question);
   const selectedIdeaId = runRequest.input.context?.ideaId && UUID_PATTERN.test(runRequest.input.context.ideaId)

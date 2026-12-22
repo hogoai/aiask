@@ -1,5 +1,6 @@
 import type { AIASKContext } from "./contracts";
 import type { AIContextSource } from "./context-engine";
+import { spreadsheetUIEnabled } from "./experimental-features";
 
 export const reminderIntent = /remind|notif(?:y|ication)|alerts?\b|\bpush\b|提醒|通知|推送|erinner|benachricht/i;
 export const taskIntent = /\b(tasks?|to-?dos?)\b|任务|待办|待辦|aufgaben/i;
@@ -136,6 +137,7 @@ export function systemCapabilities(context?: AIASKContext) {
     if (context?.verifiedPlannerSources?.some(source => source === def.source)) access = true;
     if (name === "Workspace" && (snapshot || context?.verifiedPlannerSources?.length)) access = true;
     if (name === "Daily Briefing") enabled = "unknown";
+    if (name === "Spreadsheets") enabled = spreadsheetUIEnabled();
     if (name === "Proactive Insights") enabled = context?.verifiedProactiveEnabled ?? "unknown";
     if (name === "Notification Channels" && context?.verifiedPlannerSources?.includes("tasks")) access = true;
     return { name, implemented: true, enabled, access, aiSuggestions: def.aiSuggestions, confirmation: def.confirmation,
@@ -148,9 +150,10 @@ export function capabilityInstructions(message: string, context?: AIASKContext) 
   const reminder = reminderIntent.test(message);
   const overview = isStandaloneHelp(message);
   const vision = capabilities["Vision-First"].match.test(message);
-  const selected = systemCapabilities(context).filter(item => overview || capabilities[item.name].match.test(message)
+  const selected = systemCapabilities(context).filter(item => (item.name !== "Spreadsheets" || spreadsheetUIEnabled()) &&
+    (overview || capabilities[item.name].match.test(message)
     || (vision && item.name === "Letters & Documents")
-    || (reminder && ["To-do", "Calendar", "Proactive Insights"].includes(item.name)));
+    || (reminder && ["To-do", "Calendar", "Proactive Insights"].includes(item.name))));
   if (!selected.length) return "";
   return [
     "AIASK feature facts. Unknown access or settings mean unverified, not disabled. Never imply access to unsupplied records. Do not recite internal flags.",
@@ -170,7 +173,7 @@ export function productIntroduction(message: string) {
 export function registryIntroduction(language: Language) {
   const index = { en: 0, zh: 1, de: 2 }[language];
   const lines = Object.entries(capabilities).flatMap(([name, feature]) =>
-    feature.benefit ? ["- **" + name + "** — " + feature.benefit[index]] : []);
+    feature.benefit && (name !== "Spreadsheets" || spreadsheetUIEnabled()) ? ["- **" + name + "** — " + feature.benefit[index]] : []);
   const start = ["I’m AIASK. Ask a question or share a file on Home.",
     "我是 AIASK。你可以从首页提问，或分享一个文件。", "Ich bin AIASK. Stelle auf Home eine Frage oder teile eine Datei."];
   const next = ["Try “Explain this letter and suggest a reminder.” Review and confirm before saving.",

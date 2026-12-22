@@ -1,4 +1,7 @@
 const assert = require("node:assert/strict");
+// Exercise the experimental implementation explicitly; stable builds keep it off.
+process.env.AIASK_EXPERIMENTAL_SPREADSHEETS = "true";
+process.env.NEXT_PUBLIC_AIASK_EXPERIMENTAL_SPREADSHEETS = "true";
 const { test } = require("node:test");
 const { readFileSync } = require("node:fs");
 const Module = require("node:module");
@@ -102,6 +105,21 @@ function getFile(preview, conversationId, version = preview.artifactVersion) {
   const query = new URLSearchParams({ message: preview.requestMessageId, artifact: preview.artifactId, version: String(version) });
   return download(new NextRequest(`https://example.invalid/spreadsheet?${query}`), { params: Promise.resolve({ id: conversationId }) });
 }
+
+test("stable configuration blocks workbook creation and downloads at the API boundary", async () => {
+  process.env.AIASK_EXPERIMENTAL_SPREADSHEETS = "false";
+  try {
+    const creation = await send("Create a blank Excel workbook");
+    assert.equal(creation.status, 403);
+    assert.equal((await creation.json()).error.code, "feature_unavailable");
+    const file = await download(new NextRequest("https://example.invalid/spreadsheet"),
+      { params: Promise.resolve({ id: originalConversation }) });
+    assert.equal(file.status, 403);
+    assert.equal((await file.json()).error.code, "feature_unavailable");
+  } finally {
+    process.env.AIASK_EXPERIMENTAL_SPREADSHEETS = "true";
+  }
+});
 
 async function seedInvoice(withCodes = false) {
   const date = new Date(clock);

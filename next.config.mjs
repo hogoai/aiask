@@ -13,8 +13,12 @@ const nextConfig = {
     "/api/ai/run": ["./node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs"],
   },
 };
+if (process.env.NEXT_PUBLIC_AIASK_EXPERIMENTAL_SPREADSHEETS === "true" &&
+    process.env.AIASK_EXPERIMENTAL_SPREADSHEETS !== "true") {
+  throw new Error("Spreadsheet UI requires its server-side feature switch.");
+}
 // The older Preview URL override is scoped to feature/simple-mode.
-if (process.env.VERCEL_ENV === "preview" && process.env.VERCEL_GIT_COMMIT_REF === "feature/conversational-home") {
+if (process.env.VERCEL_ENV === "preview" && ["feature/conversational-home", "integration/v0.1.2"].includes(process.env.VERCEL_GIT_COMMIT_REF)) {
   const devUrl = "https://qvnmhmpebxltwegqmtpw.supabase.co";
   const configured = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim().replace(/\/$/, "");
   if (configured && configured !== devUrl) throw new Error("Conversational Preview requires AIASK-DEV.");
