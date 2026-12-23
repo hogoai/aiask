@@ -14,7 +14,9 @@ import { buildConversationTableExport, buildInvoiceExport, generateSpreadsheetFi
 import { createWorkbookFromRequest, planSpreadsheetOperations, spreadsheetCapabilityText, translateProductRows, validateExistingWorkbook } from "../../../../lib/documents/spreadsheet-generation";
 import { documentTranslationPlan, executeSpreadsheetEdits, parseSpreadsheetEditPlans, spreadsheetEditWorksheet, spreadsheetSortDiagnostic, SpreadsheetEditError } from "../../../../lib/documents/spreadsheet-edit";
 import { attachSpreadsheetArtifact } from "../../../../lib/documents/spreadsheet-artifact";
-import { saveGeneratedSpreadsheet } from "../../../../lib/documents/generated-files";
+import { saveGeneratedSpreadsheet, saveGeneratedWord } from "../../../../lib/documents/generated-files";
+import { answerWordRequest, WordRequestError } from "../../../../lib/documents/word-request";
+import { classifyWordIntent } from "../../../../lib/documents/word-contracts";
 import type { SpreadsheetArtifactReference, SpreadsheetExportSnapshot, SpreadsheetPreview } from "../../../../lib/documents/spreadsheet-contracts";
 import { calculateArithmeticQuestion } from "../../../../lib/tools/calculator";
 import { createRequestTrace } from "../../../../lib/ai/orchestrator/trace";
@@ -280,11 +282,14 @@ export async function POST(request: NextRequest) {
     ? body.requestId : crypto.randomUUID());
   const selectedDocumentId = runRequest.input.context?.selectedDocumentId;
   const selectedOriginal = runRequest.input.context?.readOriginal && selectedDocumentId;
-  const parsedSpreadsheetPlans = parseSpreadsheetEditPlans(question);
-  const detectedSpreadsheetIntent = classifySelectedDocumentSpreadsheetIntent(question, Boolean(selectedOriginal));
-  const savedSpreadsheetDownload = !parsedSpreadsheetPlans.length &&
+  // A request that names Word is never a spreadsheet request, even if it mentions a table or a receipt.
+  const wordChat = homePreview && !followUp?.workspaceNotesScope && !runRequest.input.context?.ideaId;
+  const wordIntent = wordChat ? classifyWordIntent(question) : null;
+  const parsedSpreadsheetPlans = wordIntent ? [] : parseSpreadsheetEditPlans(question);
+  const detectedSpreadsheetIntent = wordIntent ? null : classifySelectedDocumentSpreadsheetIntent(question, Boolean(selectedOriginal));
+  const savedSpreadsheetDownload = !wordIntent && !parsedSpreadsheetPlans.length &&
     requestsSavedSpreadsheetDownload(question, detectedSpreadsheetIntent);
-  const spreadsheetIntent = detectedSpreadsheetIntent === "capability" ? "capability"
+  const spreadsheetIntent = wordIntent ? null : detectedSpreadsheetIntent === "capability" ? "capability"
     : detectedSpreadsheetIntent === "document" ? "document"
     : parsedSpreadsheetPlans.length || detectedSpreadsheetIntent === "modify" ? "modify"
       : savedSpreadsheetDownload || requestsConversationTableWorkbook(question) ? "export"
@@ -317,7 +322,7 @@ export async function POST(request: NextRequest) {
   if (!access && bulk && !introduction) {
     return jsonError(403, "access_required", "Enable AI Data Access in Settings to use workspace records.");
   }
-  const eligible = !spreadsheetRequest && !introduction && !selectedIdeaId && !selectedDocumentId &&
+  const eligible = !spreadsheetRequest && !wordIntent && !introduction && !selectedIdeaId && !selectedDocumentId &&
     ((ordinary && (homePreview || chat === "1" || chat === "0")) || (followUp?.plannerChat && !lookup));
   const modules = eligible ? liveIntent(question) : [];
   orchestrationTrace.mark("context_retrieval", modules.length ? "started" : "skipped", { sourceCount: modules.length });
@@ -401,7 +406,7 @@ export async function POST(request: NextRequest) {
     introduction: !!introduction, document: !!original, proactive: modules.includes("proactive"),
     detailed: runRequest.input.responseMode === "detailed",
   });
-  const firstChat = !followUp && (automatic || (spreadsheetIntent !== null && !runRequest.input.conversationId) ||
+  const firstChat = !followUp && (automatic || ((spreadsheetIntent !== null || wordIntent !== null) && !runRequest.input.conversationId) ||
     ((homePreview || request.headers.get("X-AIASK-Chat") === "1") && (style === "conversation" || style === "document")));
   let idea = followUp?.originalIdea ?? runRequest.input.userMessage;
   let notesContextMarker: string | null = followUp?.notesContextKey
@@ -543,15 +548,16 @@ export async function POST(request: NextRequest) {
           .select("content,metadata,kind").eq("user_id", userId).eq("conversation_id", conversationId)
           .eq("reply_to_message_id", message.id).eq("role", "assistant").maybeSingle();
         if (readError) throw readError;
-        if (reply && reply.kind === (followUp || firstChat || spreadsheetRequest ? "follow_up" : "structured_response")) {
+        if (reply && reply.kind === (followUp || firstChat || spreadsheetRequest || wordIntent ? "follow_up" : "structured_response")) {
           return NextResponse.json({ partnerRole: requestRole, role: requestRole, conversationId, userMessageId: message.id,
             contextReceipt: reply.metadata?.workspaceContextReceipt,
+            ...(reply.metadata?.wordDocument ? { wordDocument: reply.metadata.wordDocument } : {}),
             ...(reply.metadata?.spreadsheetPreview ? { spreadsheetPreview: reply.metadata.spreadsheetPreview } : {}),
             ...(reply.metadata?.spreadsheetArtifactReference ? { spreadsheetArtifactReference: reply.metadata.spreadsheetArtifactReference,
               spreadsheetConversationId: reply.metadata.spreadsheetArtifactReference.sourceConversationId } : {}),
             ...(reply.metadata?.proposal ? { proposal: reply.metadata.proposal } : {}),
             response: { summary: reply.content.slice(0, 5000), content: reply.content }, saved: true,
-            ...(followUp || firstChat || spreadsheetRequest ? { answer: reply.content } : { result: reply.metadata?.structuredResponse }),
+            ...(followUp || firstChat || spreadsheetRequest || wordIntent ? { answer: reply.content } : { result: reply.metadata?.structuredResponse }),
           }, { headers: { "Cache-Control": "no-store" } });
         }
       }
@@ -619,6 +625,37 @@ export async function POST(request: NextRequest) {
 
   const startedAt = Date.now();
   try {
+    // Without the word "Word", only a conversation that already has a document can continue it.
+    const wordReply = wordIntent || (wordChat && requestedConversationId && !original && !introduction &&
+      calculateArithmeticQuestion(question) === null && !/\b(?:excel|xlsx|spreadsheet|workbook|arbeitsmappe)\b|工作簿/iu.test(question))
+      ? await answerWordRequest({ supabase, userId, question, intent: wordIntent, conversationId, continued: Boolean(requestedConversationId),
+        requestMessageId: userMessageId, access: access === true, ...(original ? { original } : {}), now, currentDate: clock.date, startedAt, signal: request.signal })
+      : null;
+    if (wordReply) {
+      const { snapshot, bytes, sourceDocuments } = wordReply;
+      const saved = await saveAssistantMessage(supabase, userId, conversationId, userMessageId, "follow_up", wordReply.answer, {
+        ...(snapshot ? { wordDocument: snapshot } : {}),
+        ...(sourceDocuments.length ? { sourceDocumentId: sourceDocuments.at(-1)!.id, sourceDocumentTitle: sourceDocuments.at(-1)!.title,
+          sourceDocumentIds: sourceDocuments.map(source => source.id) } : { generalChat: true }),
+        model: wordReply.model, usage: wordReply.usage,
+      });
+      console.info("ai.word.completed", { requestId: requestId ?? userMessageId, deploymentCommit, intent: wordIntent ?? "continued",
+        version: snapshot?.artifact.version ?? null, blocks: snapshot?.content.blocks.length ?? 0, created: Boolean(bytes),
+        unmet: snapshot?.requirements.filter(item => item.status === "unmet").length ?? 0, saved, model: wordReply.model, ...wordReply.usage, durationMs: Date.now() - startedAt });
+      if (!saved && snapshot) return jsonError(503, "word_save_failed", "The Word document could not be saved. Retry to create it again.",
+        undefined, { conversationId, userMessageId, historySaved: true });
+      if (snapshot && bytes) {
+        try { await saveGeneratedWord(supabase, userId, snapshot, bytes); }
+        catch (error) {
+          // The conversation already holds this document. Files saves it the next time it opens.
+          console.warn("generated_files.save_deferred", { requestId: requestId ?? userMessageId, code: (error as { code?: string })?.code ?? null });
+        }
+      }
+      return NextResponse.json({ partnerRole: requestRole, role: requestRole, response: { summary: wordReply.answer.slice(0, 5000), content: wordReply.answer },
+        answer: wordReply.answer, ...(snapshot ? { wordDocument: snapshot } : {}), usage: wordReply.usage, model: wordReply.model,
+        conversationId, userMessageId, saved, ...(sourceDocuments.length ? { documentContext: { documents: sourceDocuments } } : {}),
+      }, { headers: { "Cache-Control": "no-store" } });
+    }
     const arithmeticResult = !original && spreadsheetIntent === null ? calculateArithmeticQuestion(question) : null;
     const overview = spreadsheetIntent === "capability" || arithmeticResult !== null ? undefined : introduction ??
       ((automatic || spreadsheetIntent !== null) ? undefined : await classifyOverview(userMessageContent, request.signal));
@@ -1279,6 +1316,7 @@ export async function POST(request: NextRequest) {
     await supabase.from("ai_conversations").update({ updated_at: new Date().toISOString() }).eq("id", conversationId).eq("user_id", userId);
     const retryDetails = { conversationId, userMessageId, historySaved: true };
     if (error instanceof DocumentError) return jsonError(error.status, "document_analysis_failed", error.message, undefined, retryDetails);
+    if (error instanceof WordRequestError) return jsonError(error.status, error.code, error.message, undefined, retryDetails);
     if (error instanceof AIConfigurationError) {
       console.warn("ai.request.unavailable", { role: requestRole, status: "configuration_missing", durationMs: elapsed });
       return jsonError(503, "ai_not_configured", "The server DeepSeek API key is missing. Add it to .env.aiask-dev.local and restart the DEV server.", undefined, retryDetails);
@@ -1287,6 +1325,10 @@ export async function POST(request: NextRequest) {
       console.warn("ai.spreadsheet.lifecycle", { requestId: requestId ?? userMessageId, deploymentCommit,
         resolvedIntent: spreadsheetIntent, stage: "provider_request", endpointCategory: error.endpointCategory,
         httpStatus: error.status ?? null, providerCode: error.providerCode ?? null, persistence: "not_attempted" });
+      if (wordIntent || / Word document /.test(error.message))
+        return jsonError(error.status === 504 ? 504 : error.status === 429 || error.status === 503 ? 503 : 502, "word_provider_failed",
+          error.status === 504 ? "Writing this Word document took too long. Your question was saved. Retry, or ask for a shorter document."
+            : "DeepSeek could not complete the Word document. Your question was saved. Retry to continue.", undefined, retryDetails);
       return jsonError(error.status === 504 ? 504 : error.status === 429 || error.status === 503 ? 503 : 502,
         "spreadsheet_provider_failed", "DeepSeek could not complete the spreadsheet request. Your question was saved. Retry to continue.", undefined, retryDetails);
     }

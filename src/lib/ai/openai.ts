@@ -144,41 +144,42 @@ const safeProviderCodes = new Set(["invalid_request_error", "invalid_request", "
 
 export async function requestDeepSeekChatJson<T>(options: {
   system: string; input: string; signal: AbortSignal; validate: (value: unknown) => T;
-  task?: "planner" | "document";
+  task?: "planner" | "document"; disableThinking?: boolean; subject?: string;
 }) {
   const config = getModelConfiguration();
+  const subject = options.subject ?? "spreadsheet";
   try {
     const result = await withOutputBudget(options.task ?? "document", config.model, options.signal, async attempt => {
       const response = await requestDeepSeekChatCompletion(config, {
         messages: [{ role: "system", content: options.system + (attempt.retry ? " Return concise, complete JSON." : "") },
           { role: "user", content: options.input }],
-        maxTokens: attempt.limit, signal: options.signal, json: true,
+        maxTokens: attempt.limit, signal: options.signal, json: true, disableThinking: options.disableThinking,
       });
       attempt.received(response);
       const payload: unknown = await response.json().catch(() => undefined);
       if (!response.ok) {
         const envelope = isRecord(payload) && isRecord(payload.error) ? payload.error : {};
         const code = [envelope.code, envelope.type].find(item => typeof item === "string" && safeProviderCodes.has(item));
-        throw new DeepSeekChatError("DeepSeek rejected the spreadsheet request.", response.status,
+        throw new DeepSeekChatError(`DeepSeek rejected the ${subject} request.`, response.status,
           typeof code === "string" ? code : "unknown_provider_error");
       }
       const choice = isRecord(payload) && Array.isArray(payload.choices) ? payload.choices[0] : undefined;
       const finish = isRecord(choice) ? choice.finish_reason : undefined;
       attempt.decoded(payload, finish);
-      if (finish === "length") throw new DeepSeekChatError("DeepSeek reached the spreadsheet response limit.", 502, "output_limit");
-      if (finish === "content_filter") throw new DeepSeekChatError("DeepSeek stopped the spreadsheet response.", 422, "content_filter");
+      if (finish === "length") throw new DeepSeekChatError(`DeepSeek reached the ${subject} response limit.`, 502, "output_limit");
+      if (finish === "content_filter") throw new DeepSeekChatError(`DeepSeek stopped the ${subject} response.`, 422, "content_filter");
       const content = isRecord(choice) && isRecord(choice.message) ? choice.message.content : undefined;
       if (typeof content !== "string" || !content.trim()) {
-        throw new DeepSeekChatError("DeepSeek did not return a structured spreadsheet response.", 502, "empty_output");
+        throw new DeepSeekChatError(`DeepSeek did not return a structured ${subject} response.`, 502, "empty_output");
       }
       let decoded: unknown;
       try { decoded = JSON.parse(content); }
-      catch { throw new DeepSeekChatError("DeepSeek returned invalid spreadsheet JSON.", 502, "invalid_json"); }
+      catch { throw new DeepSeekChatError(`DeepSeek returned invalid ${subject} JSON.`, 502, "invalid_json"); }
       return options.validate(decoded);
     });
     return { ...result, model: config.model };
   } catch (error) {
-    if (options.signal.aborted) throw new DeepSeekChatError("The spreadsheet model request timed out.", 504, "timeout");
+    if (options.signal.aborted) throw new DeepSeekChatError(`The ${subject} model request timed out.`, 504, "timeout");
     if (error instanceof TypeError) throw new DeepSeekChatError("DeepSeek could not be reached.", 503, "connection");
     throw error;
   }

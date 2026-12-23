@@ -12,9 +12,10 @@ import { savePrivateCapture } from "../../lib/documents/capture";
 import type { DocumentRecord } from "../../lib/documents/types";
 import { isSpreadsheetArtifactReference, isSpreadsheetExportSnapshot, isSpreadsheetPreview, type SpreadsheetArtifactReference, type SpreadsheetPreview } from "../../lib/documents/spreadsheet-contracts";
 import { classifySpreadsheetIntent, referencesPreviousDocument } from "../../lib/documents/conversation-context";
+import { classifyWordIntent, isWordSnapshot, type WordSnapshot } from "../../lib/documents/word-contracts";
 
 export type Source = File | DocumentRecord;
-type Message = { role: "user" | "assistant"; content: string; detail?: string; receipt?: string; sourceDocuments?: Array<{ id: string; title: string }>; plan?: DraftPlan; spreadsheetPreview?: SpreadsheetPreview; spreadsheetConversationId?: string; spreadsheetArtifactReference?: SpreadsheetArtifactReference; requestMessageId?: string };
+type Message = { role: "user" | "assistant"; content: string; detail?: string; receipt?: string; sourceDocuments?: Array<{ id: string; title: string }>; plan?: DraftPlan; wordDocument?: WordSnapshot; spreadsheetPreview?: SpreadsheetPreview; spreadsheetConversationId?: string; spreadsheetArtifactReference?: SpreadsheetArtifactReference; requestMessageId?: string };
 type Thread = { lastFile?: { id: string; title: string }; id: string; role: PartnerRole; original: string; perspective: string };
 type Turn = {
   text: string; requestId: string;
@@ -71,7 +72,8 @@ export function useConversation(owner: string | null) {
   async function run(turn: Turn) {
     if (request.current || !owner) return;
     const signal = begin();
-    setProgress(classifySpreadsheetIntent(turn.text) === "document" ? "Preparing a spreadsheet from the document…" :
+    setProgress(classifyWordIntent(turn.text) === "write" ? "Writing and checking the Word document. This can take up to a minute…" :
+      classifySpreadsheetIntent(turn.text) === "document" ? "Preparing a spreadsheet from the document…" :
       turn.source ? "Reading document…" : undefined);
     try {
       if (turn.source instanceof File) {
@@ -146,6 +148,7 @@ export function useConversation(owner: string | null) {
       ];
       const sourceDocuments = [...new Map(sourceRecords.map(item => [item.id, item])).values()];
       setMessages(previous => [...previous.filter(message => !result.userMessageId || message.requestMessageId !== result.userMessageId), { role: "assistant", plan, content: result.answer || result.result!.perspective,
+        ...(result.saved === true && isWordSnapshot(payload.wordDocument) ? { wordDocument: payload.wordDocument } : {}),
         ...(spreadsheetPreview && result.saved === true ? { spreadsheetPreview, spreadsheetConversationId,
           ...(spreadsheetArtifactReference ? { spreadsheetArtifactReference } : {}) } : {}),
         ...(sourceDocuments.length ? { sourceDocuments } : {}), requestMessageId: result.userMessageId,
@@ -232,7 +235,7 @@ export function useConversation(owner: string | null) {
           title: sourceId === m.metadata?.sourceDocumentId && typeof m.metadata?.sourceDocumentTitle === "string" ? m.metadata.sourceDocumentTitle : "Saved document" }));
         return isPartnerResponse(result) ? { role: m.role, content: result.perspective, detail: additionalDetails(result), receipt, plan,
           ...(sourceDocuments.length ? { sourceDocuments } : {}), ...spreadsheet }
-          : { role: m.role, content: m.content, receipt, plan, ...(sourceDocuments.length ? { sourceDocuments } : {}), ...spreadsheet };
+          : { role: m.role, content: m.content, receipt, plan, ...(isWordSnapshot(m.metadata?.wordDocument) ? { wordDocument: m.metadata.wordDocument } : {}), ...(sourceDocuments.length ? { sourceDocuments } : {}), ...spreadsheet };
       }));
       const last = history.at(-1);
       if (last?.role === "user" && (last.status === "failed" || last.status === "save_failed")) {

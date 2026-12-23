@@ -342,6 +342,12 @@ function safeText(value: string) {
   return /^[\s]*[=+@\-]/u.test(text) ? `'${text}` : text;
 }
 
+/** Fixed entry dates keep the file identical each time the same version is generated. */
+function packWorkbook(zip: JSZip) {
+  for (const entry of Object.values(zip.files)) entry.date = new Date("2026-01-01T00:00:00Z");
+  return zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE", compressionOptions: { level: 6 } });
+}
+
 function worksheet(rows: Array<Array<string | number | null>>, dateColumn?: number,
   options: { widths?: number[]; currencyColumns?: number[]; percentageColumns?: number[]; numericColumns?: number[]; dateColumns?: number[] } = {}) {
   const sheet: XLSX.WorkSheet = {};
@@ -605,7 +611,7 @@ async function applyCustomWorkbookStyles(bytes: Buffer, snapshot: SpreadsheetExp
   });
   zip.file("xl/styles.xml", customStyles);
   zip.file("xl/worksheets/sheet1.xml", sheetXml);
-  return zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE", compressionOptions: { level: 6 } });
+  return packWorkbook(zip);
 }
 
 async function applyInvoiceWorkbookStyles(bytes: Buffer, snapshot: SpreadsheetExportSnapshot) {
@@ -641,7 +647,7 @@ async function applyInvoiceWorkbookStyles(bytes: Buffer, snapshot: SpreadsheetEx
     else xml = xml.replace(/<sheetFormatPr\b/, `<sheetViews>${frozenView}</sheetViews><sheetFormatPr`);
     zip.file(plan.sheet, xml);
   }
-  return zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE", compressionOptions: { level: 6 } });
+  return packWorkbook(zip);
 }
 
 export async function generateSpreadsheetFile(snapshot: SpreadsheetExportSnapshot) {

@@ -1,6 +1,8 @@
 import type { createClient } from "../supabase/server";
 import { generateSpreadsheetFile, validateSpreadsheetBytes } from "./invoice-export";
 import { isSpreadsheetExportSnapshot, type SpreadsheetExportSnapshot } from "./spreadsheet-contracts";
+import { generateWordFile, validateWordBytes } from "./word-file";
+import { isWordSnapshot, type WordSnapshot } from "./word-contracts";
 import { GENERATED_FILE_BUCKET, GENERATED_FILE_MIME_TYPES, type GeneratedFile, type GeneratedFileKind } from "./generated-file-types";
 
 type Supabase = Awaited<ReturnType<typeof createClient>>;
@@ -16,35 +18,68 @@ function spreadsheetLabels(snapshot: SpreadsheetExportSnapshot) {
   return { title: title.slice(0, 180), source: documents.slice(0, 400) || null };
 }
 
-/** Save one workbook version as an independent private file. Saving it again changes nothing. */
-export async function saveGeneratedSpreadsheet(supabase: Supabase, userId: string, input: {
-  id: string; snapshot: SpreadsheetExportSnapshot; bytes: Uint8Array; conversationId: string; createdAt: string;
+/** Save one version as an independent private file. Saving it again changes nothing. */
+async function saveGeneratedFile(supabase: Supabase, userId: string, input: {
+  id: string; kind: GeneratedFileKind; title: string; source: string | null; fileName: string; parentId: string | null; version: number;
+  bytes: Uint8Array; conversationId: string; createdAt: string;
 }) {
   const { data: existing, error: lookupError } = await supabase.from("generated_files").select("id")
     .eq("user_id", userId).eq("id", input.id).maybeSingle();
   if (lookupError) throw lookupError;
   if (existing) return;
-  const { snapshot, bytes } = input;
-  const storagePath = `${userId}/${input.id}.xlsx`;
+  const { bytes, kind, parentId } = input;
+  const storagePath = `${userId}/${input.id}.${kind}`;
   const { error: uploadError } = await supabase.storage.from(GENERATED_FILE_BUCKET)
-    .upload(storagePath, bytes, { contentType: GENERATED_FILE_MIME_TYPES.xlsx, upsert: false });
+    .upload(storagePath, bytes, { contentType: GENERATED_FILE_MIME_TYPES[kind], upsert: false });
   // An earlier attempt may have stored the same file and then failed to add its record.
   if (uploadError && !/already exists|duplicate/i.test(uploadError.message)) throw uploadError;
-  const labels = spreadsheetLabels(snapshot);
-  const parentId = snapshot.artifact?.parentArtifactId ?? null;
+  let { title } = input;
   if (parentId) {
     // A new version keeps the name the user gave the previous one.
     const { data: parent, error: parentError } = await supabase.from("generated_files").select("title,deleted_at")
       .eq("user_id", userId).eq("id", parentId).maybeSingle();
     if (parentError) throw parentError;
-    if (parent && !parent.deleted_at) labels.title = parent.title;
+    if (parent && !parent.deleted_at) title = parent.title;
   }
   const { error } = await supabase.from("generated_files").insert({
-    id: input.id, user_id: userId, parent_id: parentId, version: snapshot.artifact?.version ?? 1,
-    kind: "xlsx", title: labels.title, source_label: labels.source, file_name: snapshot.fileName, byte_size: bytes.byteLength,
+    id: input.id, user_id: userId, parent_id: parentId, version: input.version,
+    kind, title, source_label: input.source, file_name: input.fileName, byte_size: bytes.byteLength,
     storage_path: storagePath, conversation_id: input.conversationId, created_at: input.createdAt,
   });
   if (error && error.code !== "23505") throw error;
+}
+
+export async function saveGeneratedSpreadsheet(supabase: Supabase, userId: string, input: {
+  id: string; snapshot: SpreadsheetExportSnapshot; bytes: Uint8Array; conversationId: string; createdAt: string;
+}) {
+  const { snapshot, ...file } = input;
+  await saveGeneratedFile(supabase, userId, { ...file, ...spreadsheetLabels(snapshot), kind: "xlsx", fileName: snapshot.fileName,
+    parentId: snapshot.artifact?.parentArtifactId ?? null, version: snapshot.artifact?.version ?? 1 });
+}
+
+export async function saveGeneratedWord(supabase: Supabase, userId: string, snapshot: WordSnapshot, bytes: Uint8Array) {
+  const { id, version, parentArtifactId, conversationId, createdAt } = snapshot.artifact;
+  await saveGeneratedFile(supabase, userId, { id, version, conversationId, createdAt, bytes, kind: "docx", source: null,
+    title: snapshot.content.title, fileName: snapshot.fileName, parentId: parentArtifactId ?? null });
+}
+
+type SavedMessage = { id: string; conversation_id: string; created_at: string; metadata: Record<string, unknown> | null };
+
+/** Rebuild the file held in a message. Returns the step that saves it, or null when there is nothing valid to save. */
+async function fileInMessage(supabase: Supabase, userId: string, message: SavedMessage) {
+  const word = message.metadata?.wordDocument;
+  if (word !== undefined) {
+    if (!isWordSnapshot(word) || word.artifact.ownerId !== userId) return null;
+    const bytes = await generateWordFile(word.content, word.artifact.createdAt);
+    await validateWordBytes(word.content, bytes);
+    return () => saveGeneratedWord(supabase, userId, word, bytes);
+  }
+  const snapshot = message.metadata?.spreadsheetExport;
+  if (!isSpreadsheetExportSnapshot(snapshot) || (snapshot.artifact && snapshot.artifact.ownerId !== userId)) return null;
+  const bytes = await generateSpreadsheetFile(snapshot);
+  validateSpreadsheetBytes(snapshot, bytes);
+  return () => saveGeneratedSpreadsheet(supabase, userId, { id: snapshot.artifact?.id ?? message.id, snapshot, bytes,
+    conversationId: message.conversation_id, createdAt: message.created_at });
 }
 
 async function storedRows(supabase: Supabase, userId: string) {
@@ -73,27 +108,35 @@ function visibleFiles(rows: StoredRow[]): GeneratedFile[] {
   }));
 }
 
-/** Workbooks that exist in a conversation but have no file record, including those made before this feature. */
-async function unsavedWorkbooks(supabase: Supabase, userId: string, rows: Array<{ id: string }>, conversationId?: string) {
-  let query = supabase.from("ai_conversation_messages")
-    .select("id,artifact_id:metadata->spreadsheetExport->artifact->>id")
-    .eq("user_id", userId).eq("role", "assistant").not("metadata->spreadsheetExport", "is", null);
-  if (conversationId) query = query.eq("conversation_id", conversationId);
-  const { data, error } = await query.order("created_at", { ascending: true }).limit(1000);
-  if (error) throw error;
+/** Messages whose file has no record yet, including workbooks made before this feature. */
+async function unsavedFiles(supabase: Supabase, userId: string, rows: Array<{ id: string }>, conversationId?: string) {
   const known = new Set(rows.map(row => row.id));
-  return ((data ?? []) as unknown as Array<{ id: string; artifact_id: string | null }>)
-    .filter(message => !known.has(message.artifact_id ?? message.id)).map(message => message.id);
+  const found = await Promise.all((["spreadsheetExport", "wordDocument"] as const).map(async key => {
+    let query = supabase.from("ai_conversation_messages")
+      .select(`id,created_at,artifact_id:metadata->${key}->artifact->>id`)
+      .eq("user_id", userId).eq("role", "assistant").not(`metadata->${key}`, "is", null);
+    if (conversationId) query = query.eq("conversation_id", conversationId);
+    const { data, error } = await query.order("created_at", { ascending: true }).limit(1000);
+    if (error) throw error;
+    return (data ?? []) as unknown as Array<{ id: string; created_at: string; artifact_id: string | null }>;
+  }));
+  return found.flat().sort((a, b) => a.created_at.localeCompare(b.created_at)).filter(message => {
+    const id = message.artifact_id ?? message.id;
+    if (known.has(id)) return false;
+    // A reply that only shows an existing document again is not another file.
+    known.add(id);
+    return true;
+  }).map(message => message.id);
 }
 
 export async function listGeneratedFiles(supabase: Supabase, userId: string) {
   const rows = await storedRows(supabase, userId);
-  return { files: visibleFiles(rows), pending: (await unsavedWorkbooks(supabase, userId, rows)).length };
+  return { files: visibleFiles(rows), pending: (await unsavedFiles(supabase, userId, rows)).length };
 }
 
-/** Save a small batch of older workbooks so one request stays short. */
+/** Save a small batch of older files so one request stays short. */
 export async function syncGeneratedFiles(supabase: Supabase, userId: string, batch = 5) {
-  const missing = await unsavedWorkbooks(supabase, userId, await storedRows(supabase, userId));
+  const missing = await unsavedFiles(supabase, userId, await storedRows(supabase, userId));
   let saved = 0;
   if (missing.length) {
     const { data, error } = await supabase.from("ai_conversation_messages").select("id,conversation_id,created_at,metadata")
@@ -101,16 +144,13 @@ export async function syncGeneratedFiles(supabase: Supabase, userId: string, bat
     if (error) throw error;
     for (const message of data ?? []) {
       if (saved >= batch) break;
-      const snapshot: unknown = message.metadata?.spreadsheetExport;
-      if (!isSpreadsheetExportSnapshot(snapshot) || (snapshot.artifact && snapshot.artifact.ownerId !== userId)) continue;
       try {
-        const bytes = await generateSpreadsheetFile(snapshot);
-        validateSpreadsheetBytes(snapshot, bytes);
-        await saveGeneratedSpreadsheet(supabase, userId, { id: snapshot.artifact?.id ?? message.id, snapshot, bytes,
-          conversationId: message.conversation_id, createdAt: message.created_at });
+        const save = await fileInMessage(supabase, userId, message);
+        if (!save) continue;
+        await save();
         saved += 1;
       } catch (reason) {
-        // One unreadable workbook must not block the others.
+        // One unreadable file must not block the others.
         console.warn("generated_files.sync_failed", { code: (reason as { code?: string })?.code ?? null });
       }
     }
@@ -118,26 +158,19 @@ export async function syncGeneratedFiles(supabase: Supabase, userId: string, bat
   return { ...await listGeneratedFiles(supabase, userId), saved };
 }
 
-/** Before a conversation is deleted, keep its workbooks that are not in Files yet. A storage failure stops the deletion. */
-export async function keepConversationWorkbooks(supabase: Supabase, userId: string, conversationId: string) {
-  const missing = await unsavedWorkbooks(supabase, userId, await storedRows(supabase, userId), conversationId);
+/** Before a conversation is deleted, keep its files that are not in Files yet. A storage failure stops the deletion. */
+export async function keepConversationFiles(supabase: Supabase, userId: string, conversationId: string) {
+  const missing = await unsavedFiles(supabase, userId, await storedRows(supabase, userId), conversationId);
   if (!missing.length) return;
   const { data, error } = await supabase.from("ai_conversation_messages").select("id,conversation_id,created_at,metadata")
     .eq("user_id", userId).in("id", missing).order("created_at", { ascending: true });
   if (error) throw error;
   for (const message of data ?? []) {
-    const snapshot: unknown = message.metadata?.spreadsheetExport;
-    if (!isSpreadsheetExportSnapshot(snapshot) || (snapshot.artifact && snapshot.artifact.ownerId !== userId)) continue;
-    let bytes: Awaited<ReturnType<typeof generateSpreadsheetFile>>;
-    try {
-      bytes = await generateSpreadsheetFile(snapshot);
-      validateSpreadsheetBytes(snapshot, bytes);
-    } catch {
-      // This workbook cannot be downloaded from its conversation either.
-      continue;
-    }
-    await saveGeneratedSpreadsheet(supabase, userId, { id: snapshot.artifact?.id ?? message.id, snapshot, bytes,
-      conversationId, createdAt: message.created_at });
+    let save: Awaited<ReturnType<typeof fileInMessage>>;
+    try { save = await fileInMessage(supabase, userId, message); }
+    // This file cannot be downloaded from its conversation either.
+    catch { continue; }
+    await save?.();
   }
 }
 
