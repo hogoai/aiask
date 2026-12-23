@@ -3,7 +3,7 @@
 import { useState, type ReactNode } from "react";
 import Link from "next/link";
 import { Download, FileText } from "lucide-react";
-import { wordRuns, type WordBlock, type WordSnapshot } from "../../lib/documents/word-contracts";
+import { wordFormat, wordRuns, type WordBlock, type WordSnapshot } from "../../lib/documents/word-contracts";
 
 function Runs({ text }: { text: string }): ReactNode {
   return wordRuns(text).map((run, index) => run.bold ? <strong key={index}>{run.text}</strong> : <span key={index}>{run.text}</span>);
@@ -27,6 +27,7 @@ export default function WordDocumentCard({ document: snapshot }: { document: Wor
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const { content, artifact, fileName } = snapshot;
+  const label = wordFormat(snapshot) === "pdf" ? "PDF" : "Word";
 
   async function download() {
     if (busy) return;
@@ -37,7 +38,7 @@ export default function WordDocumentCard({ document: snapshot }: { document: Wor
       const response = await fetch(`/api/ai/conversations/${encodeURIComponent(artifact.conversationId)}/word?${query}`, { cache: "no-store" });
       if (!response.ok) {
         const payload = await response.json().catch(() => null);
-        throw new Error(typeof payload?.error?.message === "string" ? payload.error.message : "The Word document could not be downloaded.");
+        throw new Error(typeof payload?.error?.message === "string" ? payload.error.message : "The document could not be downloaded.");
       }
       const url = URL.createObjectURL(await response.blob());
       const link = document.createElement("a");
@@ -48,19 +49,19 @@ export default function WordDocumentCard({ document: snapshot }: { document: Wor
       link.remove();
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "The Word document could not be downloaded.");
+      setError(reason instanceof Error ? reason.message : "The document could not be downloaded.");
     } finally { setBusy(false); }
   }
 
-  return <section className="ch-export ch-word" aria-label={`Word document ${content.title}`}>
-    <header><FileText size={18}/><strong>{content.title}</strong><span>Word{artifact.version > 1 ? ` · Version ${artifact.version}` : ""}</span></header>
+  return <section className="ch-export ch-word" aria-label={`${label} document ${content.title}`}>
+    <header><FileText size={18}/><strong>{content.title}</strong><span>{label}{artifact.version > 1 ? ` · Version ${artifact.version}` : ""}</span></header>
     <div className="ch-word-page" lang={content.language} tabIndex={0} role="region" aria-label="Document preview">
       {content.showTitle && <p className="ch-word-title">{content.title}</p>}
       {content.blocks.map((block, index) => <Block key={index} block={block}/>)}
     </div>
     {error && <p role="alert">{error}</p>}
     <div className="ch-word-actions">
-      <button type="button" onClick={() => void download()} disabled={busy}><Download size={16}/>{busy ? "Preparing…" : "Download Word"}</button>
+      <button type="button" onClick={() => void download()} disabled={busy}><Download size={16}/>{busy ? "Preparing…" : `Download ${label}`}</button>
       <Link href="/?view=documents&files=created">Saved in Files</Link>
     </div>
   </section>;

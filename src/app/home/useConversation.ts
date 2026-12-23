@@ -12,7 +12,7 @@ import { savePrivateCapture } from "../../lib/documents/capture";
 import type { DocumentRecord } from "../../lib/documents/types";
 import { isSpreadsheetArtifactReference, isSpreadsheetExportSnapshot, isSpreadsheetPreview, type SpreadsheetArtifactReference, type SpreadsheetPreview } from "../../lib/documents/spreadsheet-contracts";
 import { classifySpreadsheetIntent, referencesPreviousDocument } from "../../lib/documents/conversation-context";
-import { classifyWordIntent, isWordSnapshot, type WordSnapshot } from "../../lib/documents/word-contracts";
+import { classifyPdfIntent, classifyWordIntent, isWordSnapshot, type WordSnapshot } from "../../lib/documents/word-contracts";
 
 export type Source = File | DocumentRecord;
 type Message = { role: "user" | "assistant"; content: string; detail?: string; receipt?: string; sourceDocuments?: Array<{ id: string; title: string }>; plan?: DraftPlan; wordDocument?: WordSnapshot; spreadsheetPreview?: SpreadsheetPreview; spreadsheetConversationId?: string; spreadsheetArtifactReference?: SpreadsheetArtifactReference; requestMessageId?: string };
@@ -72,7 +72,8 @@ export function useConversation(owner: string | null) {
   async function run(turn: Turn) {
     if (request.current || !owner) return;
     const signal = begin();
-    setProgress(classifyWordIntent(turn.text) === "write" ? "Writing and checking the Word document. This can take up to a minute…" :
+    setProgress(classifyPdfIntent(turn.text) === "write" ? "Writing and checking the PDF. This can take up to a minute…" :
+      classifyWordIntent(turn.text) === "write" ? "Writing and checking the Word document. This can take up to a minute…" :
       classifySpreadsheetIntent(turn.text) === "document" ? "Preparing a spreadsheet from the document…" :
       turn.source ? "Reading document…" : undefined);
     try {
