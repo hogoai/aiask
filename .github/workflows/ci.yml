@@ -3,10 +3,11 @@ name: AIASK CI
 on:
   push:
     branches:
-      - dev/office-stabilization
+      - 'dev/**'
+      - 'feature/conversational-home'
   pull_request:
     branches:
-      - dev/office-stabilization
+      - main
   workflow_dispatch:
 
 permissions:

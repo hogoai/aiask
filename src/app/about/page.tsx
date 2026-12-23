@@ -1,11 +1,11 @@
+import { SIMPLE_MODE } from "../../lib/ai/simple-mode";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { ArrowDown, ArrowRight, ArrowUpRight, BrainCircuit, Check, Compass, MessageCircleQuestion, ShieldCheck, Target, Users, Workflow } from "lucide-react";
-import SiteNavigation from "../SiteNavigation";
 import "./about.css";
 
 export const metadata: Metadata = {
-  title: "About AIASK — Your AI team",
+  title: "About AIASK — Your AI partner",
   description: "Learn how AIASK brings people and AI together to think clearly, make thoughtful decisions, and move forward.",
 };
 
@@ -28,14 +28,13 @@ const flow = ["Capture a thought", "Clarify what matters", "Explore possibilitie
 
 export default function AboutPage() {
   return <main className="about-page">
-    <SiteNavigation active="about" />
 
     <section className="about-hero about-wrap" aria-labelledby="about-title">
       <div className="about-hero-copy">
         <p className="about-kicker">A DIFFERENT KIND OF AI</p>
-        <h1 id="about-title">Not an AI that takes over.<br /><em>Your team for clearer thinking.</em></h1>
+        <h1 id="about-title">Not an AI that takes over.<br /><em>Your partner for clearer thinking.</em></h1>
         <p className="about-lead">AIASK is built on a different idea: AI should not simply wait for instructions or blindly execute tasks. It should help people think more clearly, challenge assumptions, make better decisions, and turn intentions into meaningful action.</p>
-        <div className="about-actions"><Link className="about-button about-button-dark" href="/#how">Explore how AIASK works <ArrowRight size={15} /></Link><a className="about-text-link" href="#roles">Meet the six roles <ArrowDown size={14} /></a></div>
+        <div className="about-actions"><Link className="about-button about-button-dark" href="/#how">Explore how AIASK works <ArrowRight size={15} /></Link><a className="about-text-link" href="/partners">Ask AI Partner <ArrowDown size={14} /></a></div>
       </div>
       <aside className="partnership-card" aria-label="Human and AI collaboration">
         <span className="partnership-icon"><Users size={21} /></span>
@@ -62,12 +61,12 @@ export default function AboutPage() {
       </div>
     </section>
 
-    <section className="about-section about-roles" id="roles">
+    {!SIMPLE_MODE && <section className="about-section about-roles" id="roles">
       <div className="about-wrap">
         <div className="about-section-heading"><p className="about-kicker">ONE COORDINATED EXPERIENCE</p><h2>Six ways to support<br /><em>your thinking and actions.</em></h2><p className="section-intro">These are complementary roles in one AI experience, sharing relevant context rather than operating as six disconnected products.</p></div>
         <div className="about-role-grid">{roles.map(({ icon: Icon, name, copy }, index) => <article className="about-role-card" key={name}><div className="about-role-top"><span>0{index + 1}</span><Icon size={19} aria-hidden="true" /></div><div className="about-role-name">{name}</div><p>{copy}</p></article>)}</div>
       </div>
-    </section>
+    </section>}
 
     <section className="about-section about-workflow" id="how">
       <div className="about-wrap workflow-layout"><div><p className="about-kicker">HOW AIASK WORKS</p><h2>From a thought<br /><em>to meaningful progress.</em></h2><p className="section-intro">Start with an unfinished thought, a question, a personal goal, or a work challenge. AIASK helps find an appropriate next step without forcing every idea to become a project or commercial opportunity.</p></div>
@@ -80,6 +79,6 @@ export default function AboutPage() {
       <div className="about-wrap trust-layout"><div><p className="about-kicker">TRUST &amp; HUMAN AGENCY</p><h2>Support without<br /><em>taking over.</em></h2><p className="section-intro">Good AI support strengthens your judgment and agency. It does not replace them.</p></div><ul className="trust-list"><li><ShieldCheck size={17} /> You remain in control of your goals and priorities.</li><li><ShieldCheck size={17} /> AI should explain its reasoning and acknowledge uncertainty.</li><li><ShieldCheck size={17} /> Important actions require appropriate user authorization.</li><li><ShieldCheck size={17} /> You can challenge recommendations, revise plans, pause follow-ups, or decline suggestions.</li><li><ShieldCheck size={17} /> Action support should help without becoming intrusive or controlling.</li></ul></div>
     </section>
 
-    <section className="about-closing"><div className="about-wrap"><p className="about-kicker">YOUR AI TEAM FOR THE WAY FORWARD</p><h2>Think together.<br /><em>Move forward.</em></h2><p>You bring the questions, ambitions, and experience. AIASK brings another perspective, thoughtful guidance, and support for the journey ahead.</p><div className="about-actions"><Link className="about-button about-button-light" href="/#top">Start with a thought <ArrowRight size={15} /></Link><Link className="about-closing-link" href="/#how">Explore AIASK <ArrowUpRight size={14} /></Link></div></div></section>
+    <section className="about-closing"><div className="about-wrap"><p className="about-kicker">YOUR AI PARTNER FOR THE WAY FORWARD</p><h2>Think together.<br /><em>Move forward.</em></h2><p>You bring the questions, ambitions, and experience. AIASK brings another perspective, thoughtful guidance, and support for the journey ahead.</p><div className="about-actions"><Link className="about-button about-button-light" href="/#top">Start with a thought <ArrowRight size={15} /></Link><Link className="about-closing-link" href="/#how">Explore AIASK <ArrowUpRight size={14} /></Link></div></div></section>
   </main>;
 }

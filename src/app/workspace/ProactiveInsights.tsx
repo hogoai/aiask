@@ -1,26 +1,36 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { ArrowRight, Clock3, MessageCircleQuestion, Sparkles } from "lucide-react";
-import type { ProactiveCase, TriggerType, WorkflowCommand } from "../../lib/proactive/contracts";
+import { PROACTIVE_CATEGORIES, type ProactiveCategory, type ProactiveCase, type TriggerType, type WorkflowCommand } from "../../lib/proactive/contracts";
 import type { WorkflowAccountScope } from "../../lib/proactive/storage";
+import type { LegacyWorkflowReview } from "../../lib/proactive/controller";
 import type { TaskReview } from "../../lib/proactive/sources";
 import { workflowSuggestion } from "../../lib/proactive/interfaces";
-import { workflowRoleNames, type WorkflowCoachRequest, type WorkflowConversationLink } from "../../lib/proactive/coach";
+import { selectInsightCards, selectSnoozedCases } from "../../lib/proactive/presentation";
+import InsightCard from "./InsightCard";
+import { type WorkflowCoachRequest, type WorkflowConversationLink } from "../../lib/proactive/coach";
 import { formatWorkflowTime, localFollowUpInstant } from "../../lib/proactive/time";
 import { isTimeZone } from "../../lib/proactive/rules";
+import type { UnifiedWorkspaceData } from "../../lib/workspace/unified-data";
 import { useProactiveController } from "./useProactiveController";
 import "./proactive-insights.css";
 
 type Props = {
   account: WorkflowAccountScope;
+  workspaceData: UnifiedWorkspaceData;
   onDiscuss: (request: WorkflowCoachRequest) => void;
   conversationLink: WorkflowConversationLink | null;
 };
 const statusText: Record<ProactiveCase["workflowStatus"], string> = {
   pending: "Queued", waiting_for_answer: "Waiting for your answer", answered: "Answer saved",
   waiting_for_followup: "Follow-up scheduled", snoozed: "Snoozed", dismissed: "Follow-up dismissed", resolved: "Follow-up resolved",
+};
+const categoryLabels: Record<ProactiveCategory, string> = {
+  deadlines: "Task deadlines and next steps",
+  calendar: "Calendar preparation and conflicts",
+  followups: "Agreed follow-ups",
 };
 
 function quickAnswers(trigger: TriggerType) {
@@ -60,14 +70,15 @@ export default function ProactiveInsights(props: Props) {
   const account = props.account;
   if (account.status !== "ready" || !account.userId) return <section className="workspace-panel proactive-panel" aria-labelledby="proactive-insights-title">
     <h2 id="proactive-insights-title">Proactive Insights</h2>
-    <p>{account.status === "loading" ? "Verifying your account..." : "Sign in to connect Calendar, To-do, or AI Team conversations to private follow-ups."}</p>
+    <p>{account.status === "loading" ? "Verifying your account..." : "Sign in to connect Calendar, To-do, or AI Partner conversations to private follow-ups."}</p>
     {account.status !== "loading" && <Link href="/login?next=%2Fworkspace">Sign in <ArrowRight size={13} /></Link>}
   </section>;
   return <ScopedInsights key={account.userId} {...props} ownerId={account.userId} />;
 }
 
-function ScopedInsights({ ownerId, onDiscuss, conversationLink }: Props & { ownerId: string }) {
-  const { controller, view, busy, notice, setNotice, run, refresh } = useProactiveController(ownerId);
+function ScopedInsights({ ownerId, onDiscuss, conversationLink, workspaceData }: Props & { ownerId: string }) {
+  const { controller, view, busy, notice, setNotice, run, refresh } = useProactiveController(ownerId, workspaceData);
+  const processedConversationLink = useRef<string | null>(null);
   const [reviewOpen, setReviewOpen] = useState(false);
   const [acknowledged, setAcknowledged] = useState(false);
   const [reviews, setReviews] = useState<TaskReview[] | null>(null);
@@ -75,8 +86,13 @@ function ScopedInsights({ ownerId, onDiscuss, conversationLink }: Props & { owne
   const [ownershipConfirmed, setOwnershipConfirmed] = useState(false);
   const [search, setSearch] = useState("");
   const [timeZoneDraft, setTimeZoneDraft] = useState("");
+  const [legacyReview, setLegacyReview] = useState<LegacyWorkflowReview | null>(null);
+  const [legacyConfirmed, setLegacyConfirmed] = useState(false);
   const ready = view?.status === "ready";
   const state = ready ? view.state : null;
+  const now = new Date();
+  const cards = state && ready ? selectInsightCards(state, view.sourceViews, now) : [];
+  const snoozed = state && ready ? selectSnoozedCases(state, view.sourceViews, now) : [];
   const selectedReview = reviews?.find(review => review.record.id === selectedId);
   const pilotMetrics = state ? {
     asked: state.cases.reduce((count, item) => count + item.memory.questions.length, 0),
@@ -84,15 +100,22 @@ function ScopedInsights({ ownerId, onDiscuss, conversationLink }: Props & { owne
     dismissed: state.cases.reduce((count, item) => count + item.memory.history.filter(entry => entry.event === "user_dismissed").length, 0),
   } : null;
   useEffect(() => {
-    if (conversationLink?.ownerId !== ownerId) return;
+    if (conversationLink?.ownerId !== ownerId || view?.status !== "ready") return;
+    const linkKey = `${conversationLink.caseId}:${conversationLink.conversationId}`;
+    if (processedConversationLink.current === linkKey) return;
     const before = controller.snapshot();
     if (before.status !== "ready") return;
     let active = true;
+    processedConversationLink.current = linkKey;
     void controller.dispatch(before.token, { type: "link_conversation", caseId: conversationLink.caseId, conversationId: conversationLink.conversationId }).then(result => {
-      if (active && result.status === "ready") { setNotice("Coach conversation linked."); void refresh(); }
+      if (!active) return;
+      if (result.status === "ready") { setNotice("AI Partner conversation linked."); void refresh(); }
+      else { processedConversationLink.current = null; setNotice("AI Partner conversation could not be linked. Reload the latest workflow and try again."); void refresh(); }
+    }).catch(() => {
+      if (active) { processedConversationLink.current = null; setNotice("AI Partner conversation could not be linked. Reload the latest workflow and try again."); }
     });
     return () => { active = false; };
-  }, [conversationLink, controller, ownerId, refresh, setNotice]);
+  }, [conversationLink, controller, ownerId, refresh, setNotice, view?.status]);
 
   function openReview(id = "") {
     setReviewOpen(true); setSelectedId(id); setReviews(null); setOwnershipConfirmed(false); setSearch("");
@@ -101,39 +124,97 @@ function ScopedInsights({ ownerId, onDiscuss, conversationLink }: Props & { owne
   function loadReviews() {
     if (view?.status !== "ready") return;
     setOwnershipConfirmed(false);
-    try { setReviews(controller.reviewTasks(view.token, acknowledged)); setNotice(""); }
+    try { setReviews([...controller.reviewCloudTasks(view.token), ...controller.reviewTasks(view.token, acknowledged)]); setNotice(""); }
     catch { setNotice("Browser tasks could not be read. No data was imported or changed."); }
   }
-  function discuss(item: ProactiveCase) {
+  function discuss(item: ProactiveCase, draft?: string) {
     if (view?.status !== "ready") return;
     try {
       onDiscuss({ requestId: crypto.randomUUID(), ownerId, handoff: controller.coachHandoff(view.token, item.id),
-        draft: item.blocker ? "Help me list the questions to clarify this blocker and choose a next step." : "Help me work out the next step for this task." });
-    } catch { setNotice("Review the latest task snapshot before discussing it with the Coach."); void refresh(); }
+        draft: draft ?? (item.blocker ? "Help me list the questions to clarify this blocker and choose a next step."
+          : item.triggerType === "calendar_prepare" ? "Help me prepare for this Calendar event. Suggest any useful task or reminder, but wait for my confirmation before saving anything."
+            : item.triggerType === "calendar_conflict" ? "Help me review these overlapping Calendar events and suggest a practical next step."
+              : item.triggerType === "idea_opportunity" ? "Help me develop this in-progress idea into one practical next step."
+                : "Help me review this item and work out a practical next step.") });
+    } catch { setNotice("Review the latest task snapshot before discussing it with AI Partner."); void refresh(); }
   }
 
   return <section className="workspace-panel proactive-panel" aria-labelledby="proactive-insights-title">
-    <div className="proactive-heading"><div><span className="panel-kicker"><Sparkles size={13} /> YOUR AI TEAM, FOLLOWING THROUGH</span>
-      <h2 id="proactive-insights-title">Proactive Insights</h2><p>Keep one useful question moving, at your pace.</p></div>
-      {ready && <button type="button" onClick={() => openReview()} disabled={busy}>Connect a task</button>}</div>
+    <div className="proactive-heading"><div><span className="panel-kicker"><Sparkles size={13} /> YOUR AI PARTNER, FOLLOWING THROUGH</span>
+      <h2 id="proactive-insights-title">Proactive Insights</h2><p>Useful issues, preparation and follow-up from your workspace.</p></div></div>
     {!view && <p role="status">Loading your workflow...</p>}
-    {view && !ready && <div role="alert"><p>{view.status === "corrupt" || view.status === "unsupported_version"
-      ? "Workflow data cannot be read safely. The saved data has been preserved."
-      : view.status === "locking_unavailable" ? "This browser cannot safely save concurrent workflow updates. Use a browser with Web Locks support."
-      : "Your workflow is temporarily unavailable. Your saved data is preserved."}</p><button type="button" onClick={() => void refresh()}>Try again</button></div>}
+    {view && !ready && (view.status === "loading"
+      ? <p role="status">Loading your signed-in cloud workflow…</p>
+      : <div role="alert"><p>{view.status === "corrupt" || view.status === "unsupported_version"
+        ? "Workflow data cannot be read safely. The saved data has been preserved."
+        : view.status === "locking_unavailable" ? "This browser cannot safely save concurrent workflow updates. Use a browser with Web Locks support."
+          : view.status === "size_limit" ? "Cloud workflow storage is full for now. Nothing already saved was removed; the latest change was not confirmed."
+            : "Your cloud workflow is temporarily unavailable. No browser workflow was substituted."}</p><button type="button" onClick={() => void refresh()}>Try again</button></div>)}
     {ready && state && <>
+      {workspaceData.mode === "cloud" && [workspaceData.collections.calendarEvents, workspaceData.collections.tasks, workspaceData.collections.ideas]
+        .some(collection => collection.status === "error" || collection.status === "unavailable") &&
+        <p className="proactive-data-status" role="status">Some workspace records could not be refreshed. Insights from those sources are paused.</p>}
+      {cards.length ? <div className="proactive-insight-list" aria-label="Current insights">{cards.map(card => {
+        const item = state.cases.find(entry => entry.id === card.caseId)!;
+        return <InsightCard key={card.caseId} insight={card} onDiscuss={() => discuss(item)}
+          onAddTask={card.trigger === "calendar_prepare" ? () => discuss(item,
+            `Suggest one preparation task for “${card.title}”${card.date ? ` on ${card.date}` : ""}. Show it for my confirmation before saving.`) : undefined}
+          onLater={() => void run(token => controller.dispatch(token, { type: "snooze", caseId: item.id,
+            until: new Date(Date.now() + 4 * 60 * 60 * 1000).toISOString() }), "We’ll bring this insight back later today.")}
+          onDismiss={() => void run(token => controller.dispatch(token, { type: "dismiss", caseId: item.id }), "Insight dismissed.")} />;
+      })}</div> : <p className="proactive-empty-line">No new insights right now.</p>}
+      {snoozed.length > 0 && <details className="proactive-snoozed"><summary>Later ({snoozed.length})</summary>
+        <ul>{snoozed.map(item => <li key={item.id}><span>{item.sourceSnapshot.title}</span><small>Returns {new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeStyle: "short" }).format(new Date(item.nextFollowUpAt!))}</small>
+          <button type="button" disabled={busy} onClick={() => void run(token => controller.dispatch(token, { type: "dismiss", caseId: item.id }), "Insight dismissed.")}>Dismiss</button></li>)}</ul>
+      </details>}
+      <details className="proactive-secondary">
+        <summary>Follow-up history and settings</summary>
+      <button type="button" className="proactive-connect-task" onClick={() => openReview()} disabled={busy}>Connect a task for manual follow-up</button>
       <div className="proactive-settings">
         <label><input type="checkbox" checked={state.settings.enabled} disabled={busy} onChange={event => {
           const enabled = event.target.checked; void run(token => controller.settings(token, { enabled }), enabled ? "Proactive questions enabled." : "Proactive questions paused.");
         }} /> Proactive questions</label>
-        <span className="proactive-daily-limit">At most one new question per local day ({state.settings.timeZone})</span>
+        <label>New questions per day<select aria-label="New proactive questions per day" value={state.settings.maxQuestionsPerDay ?? 1} disabled={busy}
+          onChange={event => { const maxQuestionsPerDay = Number(event.target.value); void run(token => controller.settings(token, { maxQuestionsPerDay }), "Question frequency saved."); }}>
+          <option value={1}>1</option><option value={2}>2</option><option value={3}>3</option>
+        </select></label>
+        <span className="proactive-daily-limit">New-question limits use the UTC calendar day for consistent cross-device enforcement. Reminder scheduling uses {state.settings.timeZone}; at most {state.settings.maxVisibleQuestions} questions can be open at once.</span>
+        <fieldset className="proactive-category-settings"><legend>Insight categories</legend>
+          {PROACTIVE_CATEGORIES.map(category => <label key={category}><input type="checkbox" checked={(state.settings.notificationCategories ?? [...PROACTIVE_CATEGORIES]).includes(category)} disabled={busy}
+            onChange={event => {
+              const categories = state.settings.notificationCategories ?? [...PROACTIVE_CATEGORIES];
+              const notificationCategories = event.target.checked
+                ? [...categories, category]
+                : categories.filter(value => value !== category);
+              void run(token => controller.settings(token, { notificationCategories }), "Reminder categories saved.");
+            }} /> {categoryLabels[category]}</label>)}
+        </fieldset>
         <details><summary>Time zone: {state.settings.timeZone}</summary><form onSubmit={event => { event.preventDefault(); if (!isTimeZone(timeZoneDraft.trim())) { setNotice("Use a valid IANA time zone, such as Europe/Berlin."); return; } void run(token => controller.settings(token, { timeZone: timeZoneDraft.trim() })); }}>
           <label>Time zone<input required aria-label="Workflow time zone" value={timeZoneDraft} placeholder={state.settings.timeZone} onChange={event => setTimeZoneDraft(event.target.value)} /></label>
           <small>Use an IANA name, such as Europe/Berlin.</small><button disabled={busy || !timeZoneDraft.trim()}>Save time zone</button>
         </form></details>
       </div>
-      {pilotMetrics && pilotMetrics.asked > 0 && <p className="proactive-pilot-metrics" aria-label="Local pilot response summary">Local pilot · {pilotMetrics.asked} questions · {pilotMetrics.answered} answered · {pilotMetrics.dismissed} dismissed</p>}
+      {pilotMetrics && pilotMetrics.asked > 0 && <p className="proactive-pilot-metrics" aria-label="Cloud workflow summary">Your workflow · {pilotMetrics.asked} questions · {pilotMetrics.answered} answered · {pilotMetrics.dismissed} dismissed</p>}
       {!state.settings.enabled && <p className="proactive-note">Questions are paused. Your answers and follow-up times are preserved.</p>}
+      {controller.canImportLocalWorkflow(view.token) && <div className="proactive-source-review" aria-label="Review browser-only workflow data">
+        <h3>Browser-only workflow data</h3>
+        <p>Saved workflow history from this browser is not imported automatically. Review it and confirm before copying it to your signed-in account. The browser copy will remain unchanged.</p>
+        {!legacyReview && <button type="button" disabled={busy} onClick={() => {
+          try { setLegacyReview(controller.reviewLocalWorkflow(view.token)); setLegacyConfirmed(false); }
+          catch { setLegacyReview({ status: "corrupt" }); }
+        }}>Review browser workflow</button>}
+        {legacyReview?.status === "missing" && <p role="status">No older browser workflow was found for this account.</p>}
+        {legacyReview?.status === "corrupt" && <p role="alert">The browser copy could not be read safely. It has not been changed or imported.</p>}
+        {legacyReview?.status === "ready" && <>
+          <p>Review summary: {legacyReview.caseCount} follow-ups and {legacyReview.answerCount} saved answers. Proactive questions are {legacyReview.enabled ? "enabled" : "paused"} in that copy.</p>
+          <label className="proactive-check"><input type="checkbox" checked={legacyConfirmed} disabled={busy} onChange={event => setLegacyConfirmed(event.target.checked)} /> I confirm this browser workflow belongs to me and want to copy it to my signed-in account.</label>
+          <button type="button" disabled={busy || !legacyConfirmed} onClick={async () => {
+            if (await run(token => controller.importLocalWorkflow(token, legacyReview.state, legacyConfirmed), "Browser workflow copied to your account. The browser copy is unchanged.")) {
+              setLegacyReview(null); setLegacyConfirmed(false);
+            }
+          }}>Copy reviewed workflow to cloud</button>
+        </>}
+      </div>}
       {reviewOpen && <div id="proactive-source-review" className="proactive-source-review" aria-label="Review task ownership">
         <div className="proactive-review-heading"><h3>Connect a task you own</h3><button type="button" onClick={() => { setReviewOpen(false); setReviews(null); }}>Close</button></div>
         <p>Browser-stored tasks can be shared across accounts on this device. Nothing is automatically assigned to you. Review a task and confirm that it belongs to you before connecting its snapshot.</p>
@@ -161,26 +242,28 @@ function ScopedInsights({ ownerId, onDiscuss, conversationLink }: Props & { owne
           }}>{state.cases.some(item => item.sourceId === selectedId && (item.workflowStatus === "resolved" || item.workflowStatus === "dismissed")) ? "Confirm and restart check-in" : "Confirm and connect task"}</button>
         </>}
       </div>}
-      {!view.sourceViews.length && !reviewOpen && <div className="proactive-empty"><MessageCircleQuestion size={24} /><h3>Connect a plan or AI Team conversation.</h3>
-        <p>Link a Calendar event, review a To-do you own, or connect a saved AI Team conversation. Your AI Team can clarify next steps and check in at a time you choose.</p></div>}
+      {!view.sourceViews.length && !reviewOpen && <div className="proactive-empty"><MessageCircleQuestion size={24} /><h3>Connect a plan or AI Partner conversation.</h3>
+        <p>Link a Calendar event, review a To-do you own, or connect a saved AI Partner conversation. Your AI Partner can clarify next steps and check in at a time you choose.</p></div>}
       <div className="proactive-case-list">{view.sourceViews.map(source => {
         const sourceType = source.type ?? "task";
         const item = state.cases.find(entry => entry.sourceType === sourceType && entry.sourceId === source.sourceId);
-        if (!item) return <article className="proactive-case" key={`${sourceType}:${source.sourceId}`}><h3>{source.title}</h3><p>{source.status === "completed" ? "This item is complete. No follow-up is needed." : source.status === "current" ? "Connected. Your AI Team will check in when a useful trigger arrives." : "Review this source before starting a check-in."}</p>{sourceType === "task" && source.status !== "completed" && <button type="button" disabled={busy} onClick={() => openReview(source.sourceId)}>Review task for a check-in</button>}</article>;
+        if (!item) return <article className="proactive-case" key={`${sourceType}:${source.sourceId}`}><h3>{source.title}</h3><p>{source.status === "completed" ? "This item is complete. No follow-up is needed." : source.status === "current" ? "Connected. Your AI Partner will check in when a useful trigger arrives." : "Review this source before starting a check-in."}</p>{sourceType === "task" && source.status !== "completed" && <button type="button" disabled={busy} onClick={() => openReview(source.sourceId)}>Review task for a check-in</button>}</article>;
         const current = source.status === "current";
+        const insight = view.insights.find(entry => entry.caseId === item.id);
         return <TaskCaseCard key={item.id} item={item} current={current}
-          showQuestion={view.insights.some(insight => insight.caseId === item.id)} enabled={state.settings.enabled} busy={busy} timeZone={state.settings.timeZone}
+          showQuestion={Boolean(insight)} priorityReasons={insight?.priorityReasons ?? []} enabled={state.settings.enabled} busy={busy} timeZone={state.settings.timeZone}
           sourceStatus={source.status} onReview={() => openReview(source.sourceId)} onDiscuss={() => discuss(item)}
           command={command => run(token => controller.dispatch(token, command))} />;
       })}</div>
-      <p className="proactive-privacy">Workflow memory is saved locally for this account. Changed task details need review. Follow-up is checked when the app opens or is active; no background notifications or external actions are sent.</p>
+      <p className="proactive-privacy">Workflow answers and preferences are saved to your signed-in account. Any older browser workflow stays separate unless you review and explicitly copy it; the browser copy is retained. Changed task details need review. Follow-up is checked when the app opens or is active; no background notifications or external actions are sent.</p>
+      </details>
     </>}
     {notice && <p className="proactive-notice" role="status">{notice}</p>}
   </section>;
 }
 
-export function TaskCaseCard({ item, current, showQuestion, enabled, busy, timeZone, sourceStatus, onReview, onDiscuss, command }: {
-  item: ProactiveCase; current: boolean; showQuestion: boolean; enabled: boolean; busy: boolean; timeZone: string;
+export function TaskCaseCard({ item, current, showQuestion, priorityReasons = [], enabled, busy, timeZone, sourceStatus, onReview, onDiscuss, command }: {
+  item: ProactiveCase; current: boolean; showQuestion: boolean; priorityReasons: string[]; enabled: boolean; busy: boolean; timeZone: string;
   sourceStatus: string; onReview: () => void; onDiscuss: () => void; command: (command: WorkflowCommand) => Promise<boolean>;
 }) {
   const [draft, setDraft] = useState<{ questionId: string; text: string }>({ questionId: "", text: "" });
@@ -189,8 +272,9 @@ export function TaskCaseCard({ item, current, showQuestion, enabled, busy, timeZ
   const [timeError, setTimeError] = useState("");
   const closed = item.workflowStatus === "dismissed" || item.workflowStatus === "resolved";
   return <article className="proactive-case">
-    <div className="proactive-case-meta"><span>{workflowRoleNames[item.assignedRoleId]}</span><small>{statusText[item.workflowStatus]}</small></div>
+    <div className="proactive-case-meta"><span>AI Partner</span><small>{statusText[item.workflowStatus]}</small></div>
     <h3><Link href={item.sourceType === "calendar" ? "/?view=calendar" : item.sourceType === "conversation" ? "/partners" : "/?view=todos"}>{item.sourceSnapshot.title}</Link></h3><p className="proactive-reason">{item.triggerReason}</p>
+    {showQuestion && priorityReasons.length > 0 && <small className="proactive-priority-reasons">Prioritized because: {priorityReasons.join(" · ")}</small>}
     {!current && !closed && <div className="proactive-review-required" role="status"><p>{sourceStatus === "completed" ? "This item is complete. Follow-up has stopped."
       : sourceStatus === "missing" ? "The linked item is no longer available. Follow-up is paused."
       : sourceStatus === "unavailable" ? "The linked item cannot be read safely. Follow-up is paused."
@@ -232,7 +316,7 @@ export function TaskCaseCard({ item, current, showQuestion, enabled, busy, timeZ
     </div>}
     {item.nextFollowUpAt && <p className="proactive-next"><Clock3 size={13} /> {formatWorkflowTime(item.nextFollowUpAt, timeZone)} · {timeZone}</p>}
     {current && !closed && <div className="proactive-actions">
-      <button type="button" disabled={busy} onClick={onDiscuss}>Discuss with Coach <ArrowRight size={12} /></button>
+      <button type="button" disabled={busy} onClick={onDiscuss}>Discuss with AI Partner <ArrowRight size={12} /></button>
       <button type="button" disabled={busy} onClick={() => void command({ type: "snooze", caseId: item.id, until: new Date(Date.now() + 3_600_000).toISOString() })}>Snooze 1 hour</button>
       <button type="button" disabled={busy} onClick={() => void command({ type: "dismiss", caseId: item.id })}>Dismiss this question</button>
     </div>}

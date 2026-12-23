@@ -154,12 +154,15 @@ test("Snooze survives refresh, holds before its time, and asks once on return", 
   assert.equal(advanceWorkflows(due, [observation()], followup), due);
 });
 
-test("Dismiss is persistent and source edits or later deadlines do not revive the Case", () => {
+test("Dismiss is persistent until a material source edit creates a fresh insight", () => {
   const dismissed = change(scheduled(), { type: "dismiss" });
   assert.equal(item(dismissed).workflowStatus, "dismissed");
   assert.equal(item(dismissed).nextFollowUpAt, null);
+  assert.equal(advanceWorkflows(dismissed, [observation()], followup), dismissed);
   const changedSource = observation("quote-1", { title: "Revised quotation", dueDate: "2026-11-19" });
-  assert.equal(advanceWorkflows(dismissed, [changedSource], followup), dismissed);
+  const updated = advanceWorkflows(dismissed, [changedSource], followup);
+  assert.equal(item(updated).sourceSnapshot.title, "Revised quotation");
+  assert.notEqual(item(updated).workflowStatus, "dismissed");
   assert.throws(() => change(dismissed, { type: "resolve" }), /case_closed/);
 });
 
@@ -174,7 +177,9 @@ test("completion stops active, snoozed, and blocked follow-ups even when prompts
     assert.equal(item(result).memory.history.at(-1).event, "source_completed");
     assert.equal(item(result).sourceSnapshot.completed, true);
     assert.ok(isWorkflowState(result, owner));
-    assert.equal(advanceWorkflows(result, [observation()], followup), result);
+    const reopened = advanceWorkflows(result, [observation()], followup);
+    assert.equal(item(reopened).sourceSnapshot.completed, false);
+    assert.notEqual(item(reopened).workflowStatus, "resolved");
   }
   assert.equal(started(observation("closed", { status: "Done" })).cases.length, 0);
 });
@@ -256,16 +261,18 @@ test("disabled prompts generate no new Cases and resume existing questions witho
 
 test("at most one new question is asked per day while other sources stay queued", () => {
   const sources = ["a", "b", "c", "d"].map(id => observation(id));
-  let state = advanceWorkflows(setWorkflowSettings(fresh(), { maxVisibleQuestions: 2 }), sources, start);
+  let state = advanceWorkflows(setWorkflowSettings(fresh(), { maxVisibleQuestions: 2, maxQuestionsPerDay: 1 }), sources, start);
   assert.equal(state.cases.length, 4);
   assert.equal(selectProactiveInsights(state).length, 1);
   assert.equal(state.cases.filter(row => row.workflowStatus === "pending").length, 3);
   const unchanged = advanceWorkflows(state, sources, start);
   assert.equal(unchanged, state);
-  state = answer(state, "The requirements are confirmed.");
+  const active = state.cases.find(row => row.workflowStatus === "waiting_for_answer");
+  state = change(state, { type: "answer", caseId: active.id, questionId: active.currentQuestion.id, text: "The requirements are confirmed." }, start);
   state = advanceWorkflows(state, sources, start);
   assert.equal(selectProactiveInsights(state).length, 0);
-  assert.deepEqual(state.cases.map(row => row.workflowStatus), ["answered", "pending", "pending", "pending"]);
+  assert.equal(state.cases.filter(row => row.workflowStatus === "answered").length, 1);
+  assert.equal(state.cases.filter(row => row.workflowStatus === "pending").length, 3);
   const tomorrow = new Date(start.getTime() + 24 * 60 * 60 * 1000);
   state = advanceWorkflows(state, sources, tomorrow);
   assert.equal(selectProactiveInsights(state).length, 1);
@@ -274,6 +281,22 @@ test("at most one new question is asked per day while other sources stay queued"
   assert.equal(selectProactiveInsights(setWorkflowSettings(state, { maxVisibleQuestions: 1 })).length, 1);
   assert.ok(Object.values(triggerRole).every(role => PARTNER_ROLE_IDS.includes(role)));
   assert.throws(() => setWorkflowSettings(state, { maxVisibleQuestions: 6 }), /invalid_settings/);
+});
+
+test("daily question quota uses a shared UTC day across scheduling timezone changes", () => {
+  const sources = ["utc-a", "utc-b"].map(id => observation(id));
+  const firstInstant = new Date("2026-11-18T01:00:00.000Z");
+  const laterSameUtcDay = new Date("2026-11-18T23:00:00.000Z");
+  let state = advanceWorkflows(
+    setWorkflowSettings(fresh(), { maxVisibleQuestions: 2, maxQuestionsPerDay: 1 }),
+    sources,
+    firstInstant,
+  );
+  assert.equal(selectProactiveInsights(state).length, 1);
+  state = setWorkflowSettings(state, { timeZone: "Asia/Tokyo" });
+  state = advanceWorkflows(state, sources, laterSameUtcDay);
+  assert.equal(selectProactiveInsights(state).length, 1);
+  assert.equal(state.cases.filter(row => row.workflowStatus === "pending").length, 1);
 });
 
 test("deadline rules use the selected IANA time zone rather than host time", () => {
@@ -314,7 +337,7 @@ test("invalid transitions, duplicate confirmations, stale output, and unsupporte
   assert.throws(() => change(replied, { type: "ask", output: generateRuleQuestion({ ...buildQuestionInput({ ...item(replied), workflowStatus: "pending" }) }) }), /question_not_available/);
   const confirmed = blocked();
   assert.throws(() => change(confirmed, { type: "confirm_inference", inferenceId: item(confirmed).memory.inferences[0].id }), /inference_not_confirmable/);
-  const pending = advanceWorkflows(setWorkflowSettings(fresh(), { maxVisibleQuestions: 1 }), [observation("1"), observation("2")], start).cases[1];
+  const pending = advanceWorkflows(setWorkflowSettings(fresh(), { maxVisibleQuestions: 1 }), [observation("1"), observation("2")], start).cases.find(row => row.workflowStatus === "pending");
   const state = { ...fresh(), cases: [pending] };
   const output = generateRuleQuestion(buildQuestionInput(pending));
   for (const changes of [{ sourceRevision: "stale" }, { partnerRole: "seventh_partner" }, { locale: "zh-CN" }, { caseId: "other" }]) {
@@ -351,15 +374,30 @@ test("old To-do records remain unchanged and are not falsely treated as newly cr
   assert.equal(item(actualCreation).sourceId, "old");
 });
 
-test("calendar events trigger preparation while ideas remain untracked", () => {
+test("only meaningful Calendar and in-progress idea signals become insights", () => {
   const sources = [
-    { ownerId: owner, ownership: "verified_owner", source: { type: "calendar", record: { id: "e", title: "Meeting", scheduledDate: "2026-11-19", scheduledTime: "10:00", todoId: null, ideaId: null } } },
-    { ownerId: owner, ownership: "verified_owner", source: { type: "idea", record: { id: "i", text: "Reuse booth materials", createdAt: start.toISOString() } } },
+    { ownerId: owner, ownership: "verified_owner", source: { type: "calendar", record: { id: "e", title: "Meeting", scheduledDate: "2026-11-19", scheduledTime: null, scheduleResolutionStatus: "needs_review", todoId: null, ideaId: null } } },
+    { ownerId: owner, ownership: "verified_owner", source: { type: "idea", record: { id: "i", text: "Reuse booth materials", createdAt: start.toISOString(), status: "In progress" } } },
+    { ownerId: owner, ownership: "verified_owner", source: { type: "idea", record: { id: "n", text: "Ordinary note", createdAt: start.toISOString(), status: "Saved" } } },
+  ];
+  const state = advanceWorkflows(fresh(), sources, start);
+  assert.equal(state.cases.length, 2);
+  assert.ok(state.cases.some(entry => entry.sourceType === "calendar" && entry.triggerType === "calendar_prepare"));
+  assert.ok(state.cases.some(entry => entry.sourceType === "idea" && entry.triggerType === "idea_opportunity"));
+  assert.ok(state.cases.every(entry => entry.workflowStatus === "pending" && entry.currentQuestion === null));
+});
+
+test("matching Calendar start times create one factual conflict insight and completed events are ignored", () => {
+  const sources = [
+    { ownerId: owner, ownership: "verified_owner", source: { type: "calendar", record: { id: "event-a", title: "Berlin briefing", scheduledDate: "2026-11-20", scheduledTime: "10:00", todoId: null, ideaId: null } } },
+    { ownerId: owner, ownership: "verified_owner", source: { type: "calendar", record: { id: "event-b", title: "Client call", scheduledDate: "2026-11-20", scheduledTime: "10:00", todoId: null, ideaId: null } } },
+    { ownerId: owner, ownership: "verified_owner", source: { type: "calendar", record: { id: "event-c", title: "Finished event", scheduledDate: "2026-11-20", scheduledTime: "10:00", completed: true, todoId: null, ideaId: null } } },
   ];
   const state = advanceWorkflows(fresh(), sources, start);
   assert.equal(state.cases.length, 1);
-  assert.equal(item(state).sourceType, "calendar");
-  assert.equal(item(state).triggerType, "calendar_prepare");
+  assert.equal(item(state).triggerType, "calendar_conflict");
+  assert.match(item(state).triggerReason, /Berlin briefing|Client call/);
+  assert.equal(item(state).currentQuestion, null);
 });
 
 test("context, insights, and Coach handoff expose only the linked Case and English locale", () => {
@@ -436,7 +474,10 @@ test("cross-tab transactions re-read latest data under the same account lock", a
   ]);
   assert.equal(first.status, "ready");
   assert.equal(second.status, "ready");
-  assert.deepEqual(a.read().state.settings, { enabled: false, timeZone: "Europe/Berlin", maxVisibleQuestions: 2 });
+  assert.deepEqual(a.read().state.settings, {
+    enabled: false, timeZone: "Europe/Berlin", maxVisibleQuestions: 2, maxQuestionsPerDay: 1,
+    notificationCategories: ["deadlines", "calendar", "followups"],
+  });
 });
 
 test("malformed and future-version data fail safely and are preserved byte-for-byte", async () => {

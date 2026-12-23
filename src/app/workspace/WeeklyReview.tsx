@@ -4,7 +4,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { CalendarDays, Sparkles, TrendingUp } from "lucide-react";
 import { useLocale, useTranslations } from "next-intl";
-import { isAppLocale } from "../../i18n/config";
+import { defaultLocale, isAppLocale } from "../../i18n/config";
+import { formatClockTime } from "../../lib/calendar/clock-time";
 import type { WorkspaceRecords } from "../../lib/workspace/browser-records";
 import { parseWeeklyCoachSummary, type WeeklyCoachFacts, type WeeklyCoachSummary } from "../../lib/workspace/weekly-coach";
 import { buildWeeklyReview, type ReviewItem, type ReviewPeriod } from "../../lib/workspace/weekly-review";
@@ -30,14 +31,13 @@ export default function WeeklyReview({ records }: { records: WorkspaceRecords })
 
 function ReviewAccess({ records, userId }: { records: WorkspaceRecords; userId: string | null }) {
   const t = useTranslations("weeklyReview");
-  const [allowed, setAllowed] = useState<boolean | null>(() => userId ? null : true);
+  // ReviewAccess is keyed by account, so consent never crosses an account switch.
+  const [allowed, setAllowed] = useState(() => {
+    if (!userId) return true;
+    try { return window.localStorage.getItem(consentKey(userId)) === "yes"; }
+    catch { return false; }
+  });
   const [temporary, setTemporary] = useState(false);
-
-  useEffect(() => {
-    if (!userId) return;
-    try { setAllowed(window.localStorage.getItem(consentKey(userId)) === "yes"); }
-    catch { setAllowed(false); }
-  }, [userId]);
 
   function allow() {
     if (!userId) return;
@@ -49,7 +49,7 @@ function ReviewAccess({ records, userId }: { records: WorkspaceRecords; userId: 
   if (allowed) return <ReviewContent records={records} userId={userId} temporary={temporary} />;
   return <section className="workspace-panel weekly-review" aria-labelledby="weekly-review-title">
     <h2 id="weekly-review-title">{t("title")}</h2>
-    <p className="weekly-review-note">{t(allowed === null ? "loading" : "useLocalPrompt")}</p>
+    <p className="weekly-review-note">{t("useLocalPrompt")}</p>
     {allowed === false && <button type="button" className="weekly-review-button" onClick={allow}>{t("useLocal")}</button>}
   </section>;
 }
@@ -111,7 +111,7 @@ function ReviewContent({ records, userId, temporary }: { records: WorkspaceRecor
         undated={review.summaryFacts.counts.undatedCompletions} following={following} />)}
     </div>
     <p className="weekly-review-note">{t("snapshotNote")}</p>
-    <WeeklyCoach userId={userId} facts={review.summaryFacts} />
+    <WeeklyCoach key={JSON.stringify(review.summaryFacts)} userId={userId} facts={review.summaryFacts} />
   </section>;
 }
 
@@ -135,7 +135,7 @@ function WeeklyGroup({ group, items, following, undated }: { group: Group; items
       {items.slice(0, visible).map(item => {
         const date = item.date ? format.format(dateOnly(item.date)) : "";
         const dateLabel = item.kind === "staleTodo" || item.kind === "staleIdea" ? t("lastUpdate", { date }) : date;
-        const time = item.time ? timeFormat.format(new Date("2000-01-01T" + item.time + ":00Z")) : "";
+        const time = item.time ? formatClockTime(item.time, timeFormat) : "";
         const meta = [
           t(`sources.${item.source}`),
           group === "needsFollowUp" || group === "nextFocus" || item.kind === "openUndated" ? t(`kinds.${item.kind}`) : "",
@@ -171,18 +171,19 @@ function cachedSummaries(key: string): [string, WeeklyCoachSummary][] {
 
 function WeeklyCoach({ userId, facts }: { userId: string | null; facts: WeeklyCoachFacts }) {
   const t = useTranslations("weeklyReview.coach");
-  const locale = useLocale();
+  // The aggregate review API currently accepts only the English workflow locale.
+  const locale = defaultLocale;
   const cacheKey = "aiask-weekly-review-coach:v1:" + userId;
   const fingerprint = JSON.stringify([locale, facts]);
   const eligible = Object.values(facts.counts).some(count => count > 0);
-  const [result, setResult] = useState<{ key: string; summary: WeeklyCoachSummary } | null>(null);
+  const [result, setResult] = useState<{ key: string; summary: WeeklyCoachSummary } | null>(() => {
+    const cached = userId && cachedSummaries(cacheKey).find(([key]) => key === fingerprint);
+    return cached ? { key: fingerprint, summary: cached[1] } : null;
+  });
   const [status, setStatus] = useState<{ key: string; value: "pending" | "error" } | null>(null);
   const request = useRef<{ key: string; controller: AbortController } | null>(null);
   useEffect(() => {
     if (!userId) return;
-    const cached = cachedSummaries(cacheKey).find(([key]) => key === fingerprint);
-    setResult(cached ? { key: fingerprint, summary: cached[1] } : null);
-    setStatus(null);
     return () => {
       if (request.current?.key === fingerprint) {
         request.current.controller.abort();
@@ -201,7 +202,7 @@ function WeeklyCoach({ userId, facts }: { userId: string | null; facts: WeeklyCo
     setStatus({ key: fingerprint, value: "pending" });
     try {
       const response = await fetch("/api/ai/run", {
-        method: "POST", signal: controller.signal, headers: { "Content-Type": "application/json" },
+        method: "POST", signal: controller.signal, headers: { "X-AIASK-Zone": Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", "Content-Type": "application/json" },
         body: JSON.stringify({ mode: "weekly_review", expectedUserId: userId, locale, facts }),
       });
       if (!response.ok) throw new Error("Unavailable");

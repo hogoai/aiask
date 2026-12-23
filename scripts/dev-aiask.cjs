@@ -34,22 +34,114 @@ async function portFree(port, host) {
     server.listen({host, port, exclusive:true}, () => server.close(() => resolve(true)));
   });
 }
-function config(content = fs.readFileSync(path.join(root,'.env.aiask-dev.local'),'utf8')) {
+const DEV_CONFIG_NAMES = new Set([
+  "NEXT_PUBLIC_SUPABASE_URL",
+  "NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY",
+  "DEEPSEEK_API_KEY",
+  "DEEPSEEK_BASE_URL",
+  "DEEPSEEK_MODEL",
+]);
+const NEXT_ENV_FILES = [".env.development.local", ".env.local", ".env.development", ".env"];
+const sensitiveEnvironmentName = /(?:SUPABASE|OPENAI|DEEPSEEK|DATABASE|POSTGRES|API_KEY|SECRET|TOKEN|PASSWORD|CREDENTIAL|PROD|PRODUCTION)/i;
+
+function environmentFileKeys(content) {
+  const keys = new Set();
+  for (const raw of content.replace(/^\uFEFF/, "").split(/\r?\n/)) {
+    const match = raw.match(/^\s*(?:export\s+)?([\w.-]+)\s*=/);
+    if (match) keys.add(match[1]);
+  }
+  return keys;
+}
+function nextEnvFileKeys() {
+  const keys = new Set();
+  for (const filename of NEXT_ENV_FILES) {
+    let content;
+    try {
+      content = fs.readFileSync(path.join(root, filename), "utf8");
+    } catch (error) {
+      if (error.code === "ENOENT") continue;
+      throw new Error("Unable to verify Next.js environment isolation; DEV startup aborted.");
+    }
+    for (const name of environmentFileKeys(content)) keys.add(name);
+  }
+  return keys;
+}
+function config(content = fs.readFileSync(path.join(root, ".env.aiask-dev.local"), "utf8")) {
   const settings = {};
-  for (const raw of content.replace(/^\uFEFF/,'').split(/\r?\n/)) {
-    if (!raw.trim() || raw.trimStart().startsWith('#')) continue;
-    const match = raw.match(/^\s*(NEXT_PUBLIC_SUPABASE_URL|NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY)\s*=\s*(.*?)\s*$/);
-    if (!match || settings[match[1]]) throw new Error('DEV config contains an unsupported or duplicate setting.');
-    settings[match[1]] = match[2].replace(/^(['"])(.*)\1$/, '$2');
+  for (const raw of content.replace(/^\uFEFF/, "").split(/\r?\n/)) {
+    if (!raw.trim() || raw.trimStart().startsWith("#")) continue;
+    const match = raw.match(/^\s*([\w.-]+)\s*=\s*(.*?)\s*$/);
+    if (!match || !DEV_CONFIG_NAMES.has(match[1])) {
+      throw new Error("DEV config contains an unsupported setting.");
+    }
+    if (Object.prototype.hasOwnProperty.call(settings, match[1])) {
+      throw new Error("DEV config contains a duplicate setting.");
+    }
+    settings[match[1]] = match[2].replace(/^(['"])(.*)\1$/, "$2");
   }
-  if (settings.NEXT_PUBLIC_SUPABASE_URL !== url) throw new Error(`DEV target must be ${ref}.`);
-  const key = settings.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || '';
-  if (!key.startsWith('sb_publishable_')) {
+  if (settings.NEXT_PUBLIC_SUPABASE_URL !== url) throw new Error("DEV target must be " + ref + ".");
+  const key = settings.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || "";
+  if (!key.startsWith("sb_publishable_")) {
     let claims;
-    try { claims = JSON.parse(Buffer.from(key.split('.')[1], 'base64url').toString()); } catch {}
-    if (key.split('.').length !== 3 || claims?.role !== 'anon' || claims?.ref !== ref) throw new Error('Expected a DEV publishable/anon key; value hidden.');
+    try { claims = JSON.parse(Buffer.from(key.split(".")[1], "base64url").toString()); } catch {}
+    if (key.split(".").length !== 3 || claims?.role !== "anon" || claims?.ref !== ref) {
+      throw new Error("Expected a DEV publishable/anon key; value hidden.");
+    }
   }
-  return settings;
+
+  const configuredDeepSeekKey = (settings.DEEPSEEK_API_KEY || "").trim();
+  const deepSeekKey = configuredDeepSeekKey === "your_deepseek_api_key_here" ? "" : configuredDeepSeekKey;
+  const baseUrl = (settings.DEEPSEEK_BASE_URL || "https://api.deepseek.com").trim();
+  let parsedBaseUrl;
+  try { parsedBaseUrl = new URL(baseUrl); } catch {}
+  if (!parsedBaseUrl
+    || parsedBaseUrl.protocol !== "https:"
+    || parsedBaseUrl.hostname !== "api.deepseek.com"
+    || !["", "/"].includes(parsedBaseUrl.pathname)
+    || parsedBaseUrl.username
+    || parsedBaseUrl.password
+    || parsedBaseUrl.search
+    || parsedBaseUrl.hash) {
+    throw new Error("DEV DeepSeek base URL must be https://api.deepseek.com.");
+  }
+
+  return {
+    NEXT_PUBLIC_SUPABASE_URL: settings.NEXT_PUBLIC_SUPABASE_URL,
+    NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: key,
+    DEEPSEEK_API_KEY: deepSeekKey,
+    DEEPSEEK_BASE_URL: parsedBaseUrl.origin,
+    DEEPSEEK_MODEL: (settings.DEEPSEEK_MODEL || "deepseek-flash").trim() || "deepseek-flash",
+  };
+}
+function buildChildEnvironment(settings, inheritedEnv = process.env, envFileVariables = nextEnvFileKeys(), swcCache = path.join(root, ".swc")) {
+  const childEnv = { ...inheritedEnv };
+  for (const name of Object.keys(childEnv)) {
+    if (name.startsWith("NEXT_")
+      || name === "NODE_OPTIONS"
+      || name === "NODE_PATH"
+      || sensitiveEnvironmentName.test(name)) {
+      delete childEnv[name];
+    }
+  }
+
+  // Next.js loads .env.local automatically. Seed its existing keys as empty so only
+  // the explicit DEV allowlist above can populate the child process environment.
+  for (const name of envFileVariables) childEnv[name] = "";
+  Object.assign(childEnv, settings);
+
+  const deepSeekConfigured = Boolean(settings.DEEPSEEK_API_KEY?.trim());
+  Object.assign(childEnv, {
+    SWC_NATIVE_BINDING_CACHE: swcCache,
+    NEXT_TELEMETRY_DISABLED: "1",
+    OPENAI_API_KEY: "",
+    OPENAI_BASE_URL: "http://127.0.0.1:1",
+    OPENAI_MODEL: "dev-disabled",
+    DEEPSEEK_API_KEY: deepSeekConfigured ? settings.DEEPSEEK_API_KEY : "",
+    DEEPSEEK_BASE_URL: deepSeekConfigured ? settings.DEEPSEEK_BASE_URL : "http://127.0.0.1:1",
+    DEEPSEEK_MODEL: deepSeekConfigured ? settings.DEEPSEEK_MODEL : "dev-disabled",
+    AI_RATE_LIMIT_OVERRIDES: "{}",
+  });
+  return childEnv;
 }
 async function main() {
   fs.mkdirSync(runtime,{recursive:true});
@@ -63,7 +155,7 @@ async function main() {
     if (result.status !== 202) throw new Error('Managed shutdown was not acknowledged; no unrelated process was stopped.');
     console.log('DEV shutdown requested.'); return;
   }
-  config(); // Validate before probing or starting the application.
+  const devSettings = config(); // Validate before probing or starting the application.
   const swcCache = process.env.AIASK_SWC_CACHE || path.join(root,'.swc');
   if (!path.isAbsolute(swcCache)) throw new Error('AIASK_SWC_CACHE must be an absolute directory path.');
   if (state && alive(state.pid)) throw new Error(`Managed DEV already running (PID ${state.pid}). Open http://127.0.0.1:3001 or use stop-aiask-dev.cmd.`);
@@ -107,9 +199,7 @@ async function main() {
   });
   await new Promise((resolve,reject)=>{control.once('error',reject);control.listen(0,'127.0.0.1',resolve);});
   fs.writeFileSync(statePath,JSON.stringify({pid:process.pid,controlPort:control.address().port,token,mode}));
-  const env={...process.env,...config(),SWC_NATIVE_BINDING_CACHE:swcCache,NEXT_TELEMETRY_DISABLED:'1',
-    OPENAI_API_KEY:'your_openai_api_key_here',OPENAI_BASE_URL:'http://127.0.0.1:1',OPENAI_MODEL:'dev-disabled',
-    DEEPSEEK_API_KEY:'your_deepseek_api_key_here',DEEPSEEK_BASE_URL:'http://127.0.0.1:1',DEEPSEEK_MODEL:'dev-disabled',AI_RATE_LIMIT_OVERRIDES:'{}'};
+  const env = buildChildEnvironment(devSettings, process.env, nextEnvFileKeys(), swcCache);
   fs.mkdirSync(env.SWC_NATIVE_BINDING_CACHE,{recursive:true});
   say(`DEV ${ref}; ${mode}; fixed origin http://127.0.0.1:3001; Node ${process.version}`);
   say(`Physical memory: total ${Math.round(os.totalmem()/1048576)} MB; available ${Math.round(os.freemem()/1048576)} MB.`);
@@ -145,5 +235,5 @@ async function main() {
   }
   if(!stopping) say('NOT READY after 5 minutes. Inspect compilation/network errors above. Server retained for diagnosis; no cache was deleted.');
 }
-module.exports = {config, request, portFree};
+module.exports = {config, request, portFree, environmentFileKeys, nextEnvFileKeys, buildChildEnvironment};
 if (require.main === module) main().catch(e=>{console.error(`AIASK DEV: ${e.message}`);process.exitCode=1;});

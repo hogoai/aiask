@@ -1,12 +1,14 @@
 "use client";
 
+import { useTranslations } from "next-intl";
+import { SIMPLE_MODE } from "../lib/ai/simple-mode";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { ArrowDown, LoaderCircle, MessageCircle, Send, Sparkles } from "lucide-react";
 import MarkdownContent from "./partners/MarkdownContent";
 import { AI_ROLE_REGISTRY } from "../lib/ai/roles";
 import { PARTNER_ROLE_IDS, validateNotesChatActions, type NotesChatAction, type PartnerRole } from "../lib/ai/contracts";
-import { defaultLocale } from "../i18n/config";
+
 import { isSupabaseConfigured } from "../lib/supabase/config";
 import type { IdeaRecord } from "../lib/workspace/browser-records";
 import "./notes-ai-chat.css";
@@ -24,6 +26,7 @@ type ContextScope = "selected-note" | "current-view" | "workspace-notes";
 type ActionResult = { ok: boolean; message: string };
 
 type Props = {
+  hasPhoto?: boolean;
   note: IdeaRecord | null;
   currentViewNotes: IdeaRecord[];
   currentViewKey: string;
@@ -58,9 +61,18 @@ function noteRoleKey(userId: string) {
   return `aiask-notes-chat-role:v1:${userId}`;
 }
 
-export default function NotesAIChat({ note, currentViewNotes, currentViewKey, currentViewReady, selectionIntent, userId, accountStatus, panelOpen, onTogglePanel, onConfirmAction }: Props) {
+export default function NotesAIChat({ note, hasPhoto, currentViewNotes, currentViewKey, currentViewReady, selectionIntent, userId, accountStatus, panelOpen, onTogglePanel, onConfirmAction }: Props) {
+  const ui = useTranslations("simple");
   const [scope, setScope] = useState<ContextScope>(note ? "selected-note" : "current-view");
-  const [partnerRole, setPartnerRole] = useState<PartnerRole>(PARTNER_ROLE_IDS[0]);
+  const [sharePhoto, setSharePhoto] = useState(false);
+  const [partnerRole, setPartnerRole] = useState<PartnerRole>(() => {
+    // The parent keys the chat by account and note. Restore legacy history without a selector.
+    try {
+      const saved = userId && window.localStorage.getItem(noteRoleKey(userId));
+      if (roleIsSupported(saved)) return saved;
+    } catch { /* Storage is optional. */ }
+    return PARTNER_ROLE_IDS[0];
+  });
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [draft, setDraft] = useState("");
@@ -95,32 +107,25 @@ export default function NotesAIChat({ note, currentViewNotes, currentViewKey, cu
     : scope === "current-view" ? `current-view-${currentViewKey}`
       : `workspace-${workspaceScope?.id ?? "loading"}`;
 
-  useEffect(() => {
-    if (!userId) return;
-    try {
-      const storedRole = window.localStorage.getItem(noteRoleKey(userId));
-      if (roleIsSupported(storedRole)) setPartnerRole(storedRole);
-    } catch { /* The default AI Team role remains available when local storage is unavailable. */ }
-  }, [userId]);
-
-  useEffect(() => {
+  const [lastSelection, setLastSelection] = useState(selectionIntent);
+  if (selectionIntent !== lastSelection) {
+    setLastSelection(selectionIntent);
     if (selectionIntent > 0) setScope("selected-note");
-  }, [selectionIntent]);
+  }
+
+  const workspaceKey = JSON.stringify([scope, authReady, userId, workspaceRetry]);
+  const [lastWorkspace, setLastWorkspace] = useState(workspaceKey);
+  if (lastWorkspace !== workspaceKey) {
+    setLastWorkspace(workspaceKey);
+    setWorkspaceScope(null);
+    setWorkspaceScopeStatus(scope !== "workspace-notes" ? "idle" : authReady ? "loading" : "error");
+    setWorkspaceScopeError(authReady ? "" : "Sign in to load notes from your authorized Workspace.");
+  }
 
   useEffect(() => {
-    if (scope !== "workspace-notes") return;
-    if (!authReady || !userId) {
-      setWorkspaceScope(null);
-      setWorkspaceScopeStatus("error");
-      setWorkspaceScopeError("Sign in to load notes from your authorized Workspace.");
-      return;
-    }
-
+    if (scope !== "workspace-notes" || !authReady || !userId) return;
     const controller = new AbortController();
     let active = true;
-    setWorkspaceScope(null);
-    setWorkspaceScopeStatus("loading");
-    setWorkspaceScopeError("");
     void (async () => {
       try {
         const response = await fetch("/api/workspace/ideas", { signal: controller.signal, cache: "no-store" });
@@ -148,8 +153,11 @@ export default function NotesAIChat({ note, currentViewNotes, currentViewKey, cu
     return () => { active = false; controller.abort(); };
   }, [scope, userId, authReady, workspaceRetry]);
 
-  useEffect(() => {
-    requestRef.current?.abort();
+  // Clear stale content before a different scope can render or send a request.
+  const chatKey = JSON.stringify([activeContextKey, scope, contextResolved, userId, authReady, partnerRole]);
+  const [lastChat, setLastChat] = useState(chatKey);
+  if (lastChat !== chatKey) {
+    setLastChat(chatKey);
     setConversationId(null);
     setMessages([]);
     setHistoryLoading(false);
@@ -157,6 +165,10 @@ export default function NotesAIChat({ note, currentViewNotes, currentViewKey, cu
     setError("");
     setNotice("");
     setActionResults({});
+  }
+
+  useEffect(() => {
+    requestRef.current?.abort();
     handledActionsRef.current.clear();
 
     if (!contextResolved || !userId || !authReady) return;
@@ -172,14 +184,14 @@ export default function NotesAIChat({ note, currentViewNotes, currentViewKey, cu
       try {
         let savedConversationId: string | null = null;
         const contextMarker = scope === "selected-note" && activeNoteId ? `AIASK context scope: selected-note-${activeNoteId}`
-          : scope === "current-view" ? `AIASK context scope: current-view-${currentViewKey}`
+          : scope === "current-view" ? `AIASK context scope: ${activeContextKey}`
             : "AIASK context scope: authorized personal Workspace Notes.";
         if (!(scope === "selected-note" && (!activeNoteId || !uuidPattern.test(activeNoteId)))) {
           const params = new URLSearchParams({ partnerRole, notesContext: contextMarker });
           if (scope === "selected-note" && activeNoteId) params.set("ideaId", activeNoteId);
           const listResponse = await fetch(`/api/ai/conversations?${params.toString()}`, { signal: controller.signal, cache: "no-store" });
           const listPayload: unknown = await listResponse.json();
-          if (!listResponse.ok) throw new Error(readApiError(listPayload, "Saved AI Team conversations could not be loaded."));
+          if (!listResponse.ok) throw new Error(readApiError(listPayload, "Saved AI Partner conversations could not be loaded."));
           if (isObject(listPayload) && Array.isArray(listPayload.conversations)) {
             const first = listPayload.conversations.find((entry): entry is Record<string, unknown> => isObject(entry)
               && typeof entry.id === "string" && entry.ideaId === activeNoteId && entry.partnerRole === partnerRole);
@@ -199,21 +211,18 @@ export default function NotesAIChat({ note, currentViewNotes, currentViewKey, cu
             try { window.localStorage.removeItem(key); } catch { /* Keep the panel usable if local storage is unavailable. */ }
             return;
           }
-          throw new Error(readApiError(payload, "Saved AI Team conversations could not be opened."));
+          throw new Error(readApiError(payload, "Saved AI Partner conversations could not be opened."));
         }
-        if (!isObject(payload) || !isObject(payload.conversation)) throw new Error("Saved AI Team conversation data was incomplete.");
+        if (!isObject(payload) || !isObject(payload.conversation)) throw new Error("Saved AI Partner conversation data was incomplete.");
         const conversation = payload.conversation;
         const linkedNoteId = scope === "selected-note" && activeNoteId && uuidPattern.test(activeNoteId) ? activeNoteId : null;
         if (conversation.id !== savedConversationId || conversation.partnerRole !== partnerRole
           || (linkedNoteId ? conversation.ideaId !== linkedNoteId : conversation.ideaId != null) || !Array.isArray(conversation.messages)) {
           throw new Error("This conversation is not linked to the current Notes & Ideas context.");
         }
-        const expectedMarker = scope === "selected-note" && activeNoteId ? `AIASK context scope: selected-note-${activeNoteId}`
-          : scope === "current-view" ? `AIASK context scope: current-view-${currentViewKey}`
-            : "AIASK context scope: authorized personal Workspace Notes.";
         const savedMarker = conversation.messages.find((entry): entry is Record<string, unknown> => isObject(entry) && entry.kind === "idea");
         const legacySelected = scope === "selected-note" && Boolean(linkedNoteId && conversation.ideaId === linkedNoteId);
-        if (savedMarker?.content !== expectedMarker && !legacySelected) throw new Error("This conversation belongs to a different Notes & Ideas context.");
+        if (savedMarker?.content !== contextMarker && !legacySelected) throw new Error("This conversation belongs to a different Notes & Ideas context.");
         const restored = conversation.messages.flatMap((entry): ChatMessage[] => {
           if (!isObject(entry) || (entry.role !== "user" && entry.role !== "assistant")
             || typeof entry.content !== "string" || entry.kind === "idea") return [];
@@ -232,7 +241,7 @@ export default function NotesAIChat({ note, currentViewNotes, currentViewKey, cu
         try { window.localStorage.setItem(key, savedConversationId); } catch { /* Server-side conversation history is still persisted. */ }
       } catch (caught) {
         if (!active || (caught instanceof DOMException && caught.name === "AbortError")) return;
-        setError(caught instanceof Error ? caught.message : "Saved AI Team conversations could not be loaded.");
+        setError(caught instanceof Error ? caught.message : "Saved AI Partner conversations could not be loaded.");
       } finally {
         if (active) setHistoryLoading(false);
       }
@@ -290,7 +299,7 @@ export default function NotesAIChat({ note, currentViewNotes, currentViewKey, cu
     setError("");
     setNotice("");
     setSending(true);
-    const localId = retry?.localId ?? `pending-${crypto.randomUUID()}`;
+    const localId = retry?.localId ?? crypto.randomUUID();
     const userMessage: ChatMessage = { id: localId, role: "user", content, status: "pending" };
     const displayedMessages = retry
       ? messages.map(message => message.id === retry.localId ? { ...message, status: "pending" as const } : message)
@@ -308,15 +317,15 @@ export default function NotesAIChat({ note, currentViewNotes, currentViewKey, cu
     try {
       const response = await fetch("/api/ai/run", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "X-AIASK-Zone": Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", "Content-Type": "application/json" },
         signal: controller.signal,
         body: JSON.stringify({
           mode: "follow_up",
           notesChat: true,
+          requestId: retry?.messageId ?? localId,
           partnerRole,
           expectedUserId: activeUserId,
           userMessage: content,
-          locale: defaultLocale,
           originalIdea: scope === "selected-note" && note
             ? `Selected note: ${note.text.split(/\r?\n/).find(line => line.trim())?.trim().slice(0, 300) || "Untitled note"}`
             : scope === "current-view"
@@ -327,7 +336,7 @@ export default function NotesAIChat({ note, currentViewNotes, currentViewKey, cu
           ...(scope === "selected-note" && activeNoteId ? { notesContextKey: `selected-note-${activeNoteId}` } : {}),
           ...(scope === "current-view" ? { notesContextKey: `current-view-${currentViewKey}` } : {}),
           history: requestHistory,
-          ...(scope === "selected-note" && activeNoteId && uuidPattern.test(activeNoteId) ? { context: { ideaId: activeNoteId } } : {}),
+          ...(scope === "selected-note" && activeNoteId && uuidPattern.test(activeNoteId) ? { context: { ideaId: activeNoteId, ...(hasPhoto && sharePhoto ? { includeNotePhoto: true } : {}) } } : {}),
           ...(conversationId ? { conversationId } : {}),
           ...(retry?.messageId ? { retryMessageId: retry.messageId } : {}),
         }),
@@ -346,10 +355,10 @@ export default function NotesAIChat({ note, currentViewNotes, currentViewKey, cu
           status: "failed",
           ...(apiError.historySaved && serverMessageId ? { retryMessageId: serverMessageId } : {}),
         } : message));
-        throw new Error(apiError.message || "The AI Team could not complete this message.");
+        throw new Error(apiError.message || "The AI Partner could not complete this message.");
       }
       if (!isObject(payload) || typeof payload.answer !== "string" || typeof payload.conversationId !== "string") {
-        throw new Error("The AI Team returned an incomplete response.");
+        throw new Error("The AI Partner returned an incomplete response.");
       }
       setConversationId(payload.conversationId);
       try { window.localStorage.setItem(noteConversationKey(activeUserId, activeContextKey, partnerRole), payload.conversationId); } catch { /* The server remains the source of conversation history. */ }
@@ -363,7 +372,7 @@ export default function NotesAIChat({ note, currentViewNotes, currentViewKey, cu
       if (!saved) setNotice("The reply was generated but could not be saved to AI Conversations.");
     } catch (caught) {
       if (caught instanceof DOMException && caught.name === "AbortError") return;
-      setError(caught instanceof Error ? caught.message : "The AI Team could not complete this message.");
+      setError(caught instanceof Error ? caught.message : "The AI Partner could not complete this message.");
       setMessages(current => current.map(message => message.id === localId && message.status === "pending" ? { ...message, status: "failed" } : message));
     } finally {
       if (requestRef.current === controller) requestRef.current = null;
@@ -373,7 +382,10 @@ export default function NotesAIChat({ note, currentViewNotes, currentViewKey, cu
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    void sendMessage(draft);
+    const last = messages.at(-1);
+    const retry = last?.role === "user" && last.status === "failed" && last.content === draft.trim();
+    if (retry) setDraft("");
+    void sendMessage(draft, retry ? { localId: last.id, messageId: last.retryMessageId } : undefined);
   }
 
   async function applySuggestedAction(messageId: string, actionIndex: number, action: NotesChatAction) {
@@ -396,43 +408,43 @@ export default function NotesAIChat({ note, currentViewNotes, currentViewKey, cu
     : accountStatus !== "ready"
       ? "Your account could not be verified. Reopen Notes & Ideas and try again."
       : !userId
-        ? isSupabaseConfigured() ? "Sign in to use saved AI Team conversations." : "AI Team chat needs account sign-in to be configured."
+        ? isSupabaseConfigured() ? "Sign in to use saved AI Partner conversations." : "AI Partner chat needs account sign-in to be configured."
         : "";
 
   return <aside className="notes-ai-chat" aria-labelledby="notes-ai-chat-title">
     <header className="notes-ai-chat-header">
       <span className="notes-ai-chat-icon"><MessageCircle size={18}/></span>
-      <div className="notes-ai-chat-heading"><span className="section-kicker">AI TEAM</span><h2 id="notes-ai-chat-title">Talk through your notes</h2></div>
-      <button type="button" className="notes-ai-chat-toggle" aria-expanded={panelOpen} aria-controls="notes-ai-chat-body" onClick={onTogglePanel}>{panelOpen ? "Close" : "Open AI Team"}<ArrowDown size={14}/></button>
+      <div className="notes-ai-chat-heading"><span className="section-kicker">{ui("partner")}</span><h2 id="notes-ai-chat-title">{ui("talkNotes")}</h2></div>
+      <button type="button" className="notes-ai-chat-toggle" aria-expanded={panelOpen} aria-controls="notes-ai-chat-body" onClick={onTogglePanel}>{panelOpen ? "Close" : ui("openChat")}<ArrowDown size={14}/></button>
     </header>
     <div className="notes-ai-chat-body" id="notes-ai-chat-body" data-open={panelOpen}>
-      <p className="notes-ai-chat-explainer">Choose which authorized notes the AI Team may use for this conversation.</p>
+      <p className="notes-ai-chat-explainer">Choose which authorized notes the AI Partner may use for this conversation.</p>
       <div className="notes-ai-chat-controls">
         <label htmlFor="notes-ai-scope">Context scope</label>
-        <select id="notes-ai-scope" value={scope} onChange={event => { setScope(event.target.value as ContextScope); setError(""); setNotice(""); }} disabled={sending || historyLoading}>
+        <select id="notes-ai-scope" value={scope} onChange={event => { setSharePhoto(false); setScope(event.target.value as ContextScope); setError(""); setNotice(""); }} disabled={sending || historyLoading}>
           <option value="selected-note" disabled={!note}>Selected Note{note ? "" : " (select a note first)"}</option>
           <option value="current-view">Current View ({currentViewNotes.length})</option>
           <option value="workspace-notes" disabled={!authReady}>Authorized Workspace Notes{workspaceScope ? ` (${workspaceScope.totalCount})` : !authReady ? " (sign in required)" : ""}</option>
         </select>
       </div>
-      <div className="notes-ai-chat-controls">
-        <label htmlFor="notes-ai-role">AI Team role</label>
+      {!SIMPLE_MODE && <div className="notes-ai-chat-controls">
+        <label htmlFor="notes-ai-role">AI Partner role</label>
         <select id="notes-ai-role" value={partnerRole} onChange={event => { const nextRole = event.target.value as PartnerRole; setPartnerRole(nextRole); if (userId) { try { window.localStorage.setItem(noteRoleKey(userId), nextRole); } catch { /* The conversation remains available by choosing the same role later. */ } } }} disabled={sending}>
           {roleOptions.map(option => <option key={option.id} value={option.id}>{option.name}</option>)}
         </select>
-      </div>
+      </div>}
       <div className="notes-ai-chat-context"><Sparkles size={14}/><span><b>{scope === "selected-note" ? `Selected Note · ${noteType}` : scope === "current-view" ? `Current View · ${currentViewNotes.length} ${currentViewNotes.length === 1 ? "record" : "records"}` : `Authorized Workspace Notes · ${workspaceScope?.name ?? "Personal Workspace"} · ${workspaceScope?.totalCount ?? "—"}`}</b><small>{scope === "selected-note" ? note?.text.split(/\r?\n/).find(line => line.trim())?.trim().slice(0, 90) || "Select a note from the list." : scope === "current-view" ? "Only notes currently visible after the view filters are included." : "Verified personal Workspace records only; browser-local Notes & Ideas are excluded."}</small></span></div>
       {scope === "workspace-notes" && workspaceScopeStatus === "loading" && <p className="notes-ai-chat-notice" role="status"><LoaderCircle className="notes-ai-chat-spinner" size={13}/> Verifying access and loading Workspace Notes…</p>}
       {scope === "workspace-notes" && workspaceScopeError && <p className="notes-ai-chat-error" role="alert">{workspaceScopeError}{workspaceScopeStatus === "error" && <button type="button" onClick={() => setWorkspaceRetry(value => value + 1)}>Retry</button>}</p>}
 
-      <div className="notes-ai-chat-thread" ref={threadRef} aria-live="polite" aria-label="AI Team conversation">
+      <div className="notes-ai-chat-thread" ref={threadRef} aria-live="polite" aria-label="AI Partner conversation">
         {historyLoading && <div className="notes-ai-chat-empty"><LoaderCircle className="notes-ai-chat-spinner" size={18}/>Loading saved conversation…</div>}
         {!historyLoading && hasContext && messages.length === 0 && <div className="notes-ai-chat-empty"><span className="notes-ai-chat-empty-icon"><MessageCircle size={18}/></span><b>{scope === "selected-note" ? "What would you like to explore?" : "What would you like to understand?"}</b><p>{scope === "selected-note" ? "Ask for a summary, a connection, or help developing this note." : scope === "current-view" ? "Ask for a summary, patterns, or follow-ups across the notes currently shown." : `Ask about the ${workspaceScope?.totalCount ?? 0} notes in your authorized Workspace.`}</p></div>}
         {!historyLoading && scope === "current-view" && !currentViewReady && <div className="notes-ai-chat-empty"><LoaderCircle className="notes-ai-chat-spinner" size={18}/>Loading the current Notes &amp; Ideas view…</div>}
-        {!historyLoading && currentViewReady && !hasContext && scope === "current-view" && <div className="notes-ai-chat-empty"><span className="notes-ai-chat-empty-icon"><MessageCircle size={18}/></span><b>This view has no notes.</b><p>Change the date or filters, or select a note to ask the AI Team.</p></div>}
+        {!historyLoading && currentViewReady && !hasContext && scope === "current-view" && <div className="notes-ai-chat-empty"><span className="notes-ai-chat-empty-icon"><MessageCircle size={18}/></span><b>This view has no notes.</b><p>Change the date or filters, or select a note to ask the AI Partner.</p></div>}
         {!historyLoading && !hasContext && scope === "workspace-notes" && workspaceScopeStatus === "ready" && workspaceScope?.complete && workspaceScope.totalCount === 0 && <div className="notes-ai-chat-empty"><span className="notes-ai-chat-empty-icon"><MessageCircle size={18}/></span><b>No Workspace Notes found.</b><p>Your verified personal Workspace has no notes to include.</p></div>}
         {!historyLoading && messages.map(message => <article className={`notes-ai-message ${message.role}`} key={message.id}>
-          <div className="notes-ai-message-label">{message.role === "user" ? "YOU" : AI_ROLE_REGISTRY[partnerRole].name.toUpperCase()}{message.status === "pending" && <span> · SENDING</span>}</div>
+          <div className="notes-ai-message-label">{message.role === "user" ? "YOU" : ui("partner")}{message.status === "pending" && <span> · SENDING</span>}</div>
           {message.role === "assistant" ? <MarkdownContent content={message.content}/> : <p>{message.content}</p>}
           {message.role === "assistant" && message.notesActions?.length ? <div className="notes-ai-actions" aria-label="Suggested actions">{message.notesActions.map((action, index) => {
             const key = `${message.id}:${index}`;
@@ -458,14 +470,18 @@ export default function NotesAIChat({ note, currentViewNotes, currentViewKey, cu
           {message.role === "user" && (message.status === "failed" || message.status === "save_failed") && <button type="button" className="notes-ai-retry" disabled={sending} onClick={() => void sendMessage(message.content, { localId: message.id, ...(message.retryMessageId ? { messageId: message.retryMessageId } : {}) })}>Retry message</button>}
           {message.status === "save_failed" && message.role === "assistant" && <small className="notes-ai-unsaved">This reply may not be available when you return.</small>}
         </article>)}
-        {sending && <div className="notes-ai-thinking" role="status"><LoaderCircle className="notes-ai-chat-spinner" size={15}/>{AI_ROLE_REGISTRY[partnerRole].name} is thinking…</div>}
+        {sending && <div className="notes-ai-thinking" role="status"><LoaderCircle className="notes-ai-chat-spinner" size={15}/>AI Partner is thinking…</div>}
       </div>
 
       {accountMessage && <p className="notes-ai-chat-account" role="status">{accountMessage}{accountStatus === "ready" && !userId && isSupabaseConfigured() && <> <Link href="/login?next=%2F%3Fview%3Dinbox">Sign in</Link></>}</p>}
       {error && <p className="notes-ai-chat-error" role="alert">{error}</p>}
       {notice && <p className="notes-ai-chat-notice" role="status">{notice}</p>}
+      {scope === "selected-note" && hasPhoto && <label className="note-photo-consent">
+        <input type="checkbox" checked={sharePhoto} disabled={sending} onChange={event => setSharePhoto(event.target.checked)}/>
+        Share this note’s original photo with DeepSeek on each send or retry. Only share content you are authorized to disclose.
+      </label>}
       <form className="notes-ai-chat-form" onSubmit={submit}>
-        <label className="sr-only" htmlFor="notes-ai-chat-input">Message the AI Team about your notes</label>
+        <label className="sr-only" htmlFor="notes-ai-chat-input">Message the AI Partner about your notes</label>
         <textarea id="notes-ai-chat-input" value={draft} onChange={event => { setDraft(event.target.value); setError(""); setNotice(""); }} onKeyDown={event => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} maxLength={1000} rows={3} placeholder={scope === "selected-note" ? "Ask about this note…" : scope === "current-view" ? "Ask about the notes in this view…" : "Ask about your Workspace Notes…"} disabled={!hasContext || !authReady || sending || historyLoading}/>
         <div className="notes-ai-chat-form-footer"><span>{draft.length}/1000 · Enter to send</span><button type="submit" disabled={!hasContext || !draft.trim() || !authReady || sending || historyLoading} aria-label="Send message">{sending ? <LoaderCircle className="notes-ai-chat-spinner" size={17}/> : <Send size={17}/>}<span>{sending ? "Sending" : "Ask"}</span></button></div>
       </form>

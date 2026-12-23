@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const { readFileSync } = require("node:fs");
 const { test } = require("node:test");
+const Module = require("node:module");
 const ts = require("typescript");
 
 process.env.TZ = "Europe/Berlin";
@@ -21,7 +22,13 @@ require.cache[authPath] = {
     from: () => assert.fail("Weekly review must not query or modify the database"),
   }) },
 };
+const originalLoad = Module._load;
+Module._load = function (request, parent, isMain) {
+  if (request === "server-only") return {};
+  return originalLoad.call(this, request, parent, isMain);
+};
 const { POST } = require("../src/app/api/ai/run/route.ts");
+Module._load = originalLoad;
 if (originalLoader) require.extensions[".ts"] = originalLoader;
 else delete require.extensions[".ts"];
 

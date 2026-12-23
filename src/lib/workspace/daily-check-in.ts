@@ -1,18 +1,30 @@
+import type { UnifiedWorkspaceData } from "./unified-data";
 import { isObject, localDateKey, type Priority, type WorkspaceRecords } from "./browser-records";
 import { isDailyQuestionKind, isShortQuestion, type DailyQuestionKind } from "./daily-question";
 import { isAppLocale, type AppLocale } from "../../i18n/config";
 import { calendarFacts, isImportant, smartFollowUps } from "./smart-follow-up";
+import { scoreDailyCandidate } from "../proactive/scoring";
 
 export type BriefingItem = { key: string; title: string; source: "todos" | "calendar" | "inbox"; date?: string; time?: string; priority?: Priority; kind?: DailyQuestionKind; relatedTitles?: string[]; dateMeaning?: "lastUpdate"; sourceDocumentId?: string; sourceDocumentTitle?: string };
 export type Candidate = BriefingItem & { kind: DailyQuestionKind; family: "deadline" | "calendar" | "idea" };
 
 const priorityRank = { urgent: 0, attention: 1, onTrack: 2 } as const;
-const kindRank: Record<DailyQuestionKind, number> = {
-  calendarConflict: 0, overdue: 1, dueToday: 2, importantEvent: 2, dueSoon: 3,
-  calendarFollowUp: 4, staleTodo: 5, ideaPlanNoProgress: 6, staleIdea: 7, missingNextStep: 8,
-};
 const rank = (item: BriefingItem) => priorityRank[item.priority ?? "onTrack"];
 const compareDate = (a: BriefingItem, b: BriefingItem) => (a.date ?? "").localeCompare(b.date ?? "") || (a.time ?? "").localeCompare(b.time ?? "") || a.key.localeCompare(b.key);
+
+/** Failed refreshes can retain stale shell data. Never use these or local
+ * fallback rows for the signed-in agenda. Task projections are display-only. */
+export function buildWorkspaceBriefing(data: UnifiedWorkspaceData, now: Date) {
+  if (data.mode === "local") return buildDailyCheckIn(data.records, now);
+  const { ideas, tasks, calendarEvents } = data.collections;
+  return buildDailyCheckIn({
+    ideas: { data: ideas.status === "ready" ? ideas.records : [], incomplete: ideas.status !== "ready" },
+    planner: { data: {
+      events: calendarEvents.status === "ready" ? calendarEvents.records : [],
+      todos: tasks.status === "ready" ? tasks.records : [],
+    }, incomplete: tasks.status !== "ready" || calendarEvents.status !== "ready" },
+  }, now);
+}
 
 export function buildDailyCheckIn(records: WorkspaceRecords, now: Date) {
   const today = localDateKey(now);
@@ -27,8 +39,9 @@ export function buildDailyCheckIn(records: WorkspaceRecords, now: Date) {
   const candidates: Candidate[] = [];
   for (const item of facts.calendar) {
     const { date, time } = item;
-    if (date === today && isImportant(item.priority)) scheduled.push(item);
-    if (date > today && date <= horizon && isImportant(item.priority)) dueSoon.push(item);
+    // The agenda is factual. Priority affects proactive prompts only.
+    if (date === today) scheduled.push(item);
+    if (date > today && date <= horizon) dueSoon.push(item);
     if (date <= horizon && date >= today && isImportant(item.priority) &&
       (date > today || !time || time >= currentTime)) {
       candidates.push({ ...item, kind: "importantEvent", family: "calendar" });
@@ -50,14 +63,12 @@ export function buildDailyCheckIn(records: WorkspaceRecords, now: Date) {
     }
   }
 
-  const ordered = (items: BriefingItem[]) => items.sort((a, b) => rank(a) - rank(b) || compareDate(a, b));
-  const weight = (item: Candidate) => item.kind === "importantEvent" && item.date !== today ? kindRank.dueSoon : kindRank[item.kind];
-  const compare = (a: Candidate, b: Candidate) => weight(a) - weight(b) || rank(a) - rank(b) ||
-    (a.kind === "calendarFollowUp" && b.kind === "calendarFollowUp" ? compareDate(b, a) : compareDate(a, b));
+  const compare = (a: Candidate, b: Candidate) => scoreDailyCandidate(b, today).score - scoreDailyCandidate(a, today).score ||
+    rank(a) - rank(b) || a.key.localeCompare(b.key);
   candidates.push(...followUps);
   candidates.sort(compare);
   followUps.sort(compare);
-  return { today, dueToday: ordered(dueToday), scheduled: ordered(scheduled), dueSoon: ordered(dueSoon), followUps, candidates };
+  return { today, dueToday: dueToday.sort(compareDate), scheduled: scheduled.sort(compareDate), dueSoon: dueSoon.sort(compareDate), followUps, candidates };
 }
 
 type DailyAnswer = { text: string; at: number; kind: DailyQuestionKind };

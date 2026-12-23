@@ -330,3 +330,75 @@
 @media(max-width:700px){.workspace-coach{gap:12px;padding:14px}.workspace-coach-heading{flex-direction:column}.workspace-coach-actions{align-self:flex-end}.workspace-coach-identity h2{font-size:17px}.workspace-coach-context-controls{align-items:flex-start;flex-direction:column}.workspace-coach-prompts{display:grid;grid-template-columns:1fr}.workspace-coach-prompts button{min-height:40px}.workspace-coach-message.user{width:96%}.workspace-coach-form-footer{align-items:flex-end}.workspace-coach-form-footer>span{max-width:55%;line-height:1.4}.workspace-coach-footer{align-items:flex-start;flex-wrap:wrap}.workspace-coach-footer>span{min-width:70%}}
 .workspace-source-link{color:var(--muted);font-size:var(--text-xs);font-weight:600;text-decoration:none}
 .workspace-source-link:hover{color:var(--brand);text-decoration:underline}
+
+/* Overview cards */
+.workspace-overview-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 22px;
+}
+.workspace-overview-grid > .motion-panel { --tint: #F1EDFF; --accent: #6941B5; }
+.workspace-overview-grid > .next-panel { --tint: #EAF2FF; --accent: #2861AA; }
+.workspace-overview-grid > .workspace-calendar-panel { --tint: #FFF3E3; --accent: #A3661B; }
+.workspace-overview-grid > .outcome-panel { --tint: #E8F5EE; --accent: #24734F; }
+.workspace-overview-grid > .workspace-panel {
+  --inset: clamp(16px, 2vw, 22px);
+  padding: 0 var(--inset) var(--inset);
+  border-radius: 16px;
+  background: var(--surface);
+}
+.workspace-overview-grid .workspace-panel-heading {
+  margin: 0 calc(-1 * var(--inset)) 8px;
+  padding: 16px var(--inset);
+  border-radius: 15px 15px 0 0;
+  background: var(--tint);
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.workspace-overview-grid .workspace-panel-heading h2 {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 0;
+  color: var(--accent);
+  font: 650 19px/1.35 var(--display);
+}
+.workspace-overview-grid .panel-link { color: var(--accent); font-size: 13px; }
+.workspace-overview-grid :is(.motion-item-copy, .task-row-copy, .coming-event, .outcome-row) b {
+  font-size: 15px;
+  line-height: 1.45;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.workspace-overview-grid :is(.motion-item-copy, .task-row-copy, .coming-event, .outcome-row) small {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--muted);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.workspace-overview-grid .coming-event { grid-template-columns: 90px minmax(0, 1fr); }
+.workspace-overview-grid .coming-event time {
+  font-size: 12px;
+  line-height: 1.6;
+  text-transform: uppercase;
+  color: var(--ink);
+}
+.workspace-overview-grid .outcome-check {
+  width: 22px;
+  height: 22px;
+  background: var(--tint);
+  color: var(--accent);
+}
+.workspace-overview-grid .calendar-workflow-status {
+  margin: 14px 0 4px;
+  padding-left: 10px;
+  border-left: 3px solid var(--accent);
+  font-size: 14px;
+  line-height: 1.5;
+}
+@media (max-width: 850px) {
+  .workspace-overview-grid { grid-template-columns: minmax(0, 1fr); gap: 20px; }
+}
+@media (max-width: 480px), (min-width: 851px) and (max-width: 1050px) {
+  .workspace-overview-grid .coming-event { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+}

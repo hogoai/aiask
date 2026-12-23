@@ -4,9 +4,9 @@ import { NextResponse, type NextRequest } from "next/server";
 const privateViews = new Set(["inbox", "calendar", "todos", "documents"]);
 
 function isPrivateRequest(request: NextRequest) {
-  if (request.nextUrl.pathname === "/workspace" || request.nextUrl.pathname.startsWith("/workspace/")) return true;
+  if (request.nextUrl.pathname === "/settings" || request.nextUrl.pathname === "/home" || request.nextUrl.pathname === "/workspace" || request.nextUrl.pathname.startsWith("/workspace/")) return true;
   if (request.nextUrl.pathname !== "/") return false;
-  return privateViews.has(request.nextUrl.searchParams.get("view") ?? "") || request.nextUrl.searchParams.get("capture") === "1";
+  return request.nextUrl.searchParams.get("continue") === "1" || privateViews.has(request.nextUrl.searchParams.get("view") ?? "") || request.nextUrl.searchParams.get("capture") === "1";
 }
 
 export async function proxy(request: NextRequest) {
@@ -31,12 +31,22 @@ export async function proxy(request: NextRequest) {
     },
   });
 
-  const { data, error } = await supabase.auth.getClaims();
-  const claims = data?.claims;
-  if (!claims || error) {
+  let claims: unknown;
+  let verificationFailed = false;
+  try {
+    const result = await supabase.auth.getClaims();
+    claims = result.data?.claims;
+    verificationFailed = Boolean(result.error);
+  } catch {
+    // Fail closed when Auth cannot be reached. A thrown network/configuration
+    // error must not turn a private route into an unhandled page exception.
+    verificationFailed = true;
+  }
+  if (!claims || verificationFailed) {
     const next = `${request.nextUrl.pathname}${request.nextUrl.search}`;
     const loginUrl = new URL("/login", request.url);
     loginUrl.searchParams.set("next", next);
+    if (verificationFailed) loginUrl.searchParams.set("error", "verification");
     const redirect = NextResponse.redirect(loginUrl);
     response.cookies.getAll().forEach(cookie => redirect.cookies.set(cookie));
     return redirect;
@@ -45,4 +55,4 @@ export async function proxy(request: NextRequest) {
   return response;
 }
 
-export const config = { matcher: ["/workspace/:path*", "/"] };
+export const config = { matcher: ["/settings", "/home", "/workspace/:path*", "/"] };

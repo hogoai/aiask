@@ -1,10 +1,11 @@
 import type { AIConversation } from "../ai/conversations";
+import type { UnifiedWorkspaceData } from "../workspace/unified-data";
 import { isObject, PLANNER_KEY, readWorkspaceRecords, type PlannerTodo, type WorkspaceRecords } from "../workspace/browser-records";
 import type { OwnedSourceObservation, ReviewedTaskSource, TeamSource, WorkflowSource, WorkflowState } from "./contracts";
 import { advanceWorkflows, applyWorkflowCommand } from "./engine";
 import { isInstant, taskSnapshot, WorkflowError } from "./rules";
 
-export type TaskReview = { record: PlannerTodo; revision: string };
+export type TaskReview = { record: PlannerTodo; revision: string; sourceOrigin?: "legacy_browser" | "authenticated_cloud" };
 export type TaskSourceView = {
   sourceId: string;
   title: string;
@@ -31,6 +32,7 @@ function normalizedTask(value: unknown): PlannerTodo | null {
 export function isReviewedTaskSource(value: unknown, ownerId: string): value is ReviewedTaskSource {
   if (!isObject(value) || value.ownerId !== ownerId || typeof value.approvalId !== "string" || !value.approvalId || !isInstant(value.approvedAt)) return false;
   if (value.provenance !== undefined && value.provenance !== "user_reviewed" && value.provenance !== "user_created") return false;
+  if (value.sourceOrigin !== undefined && value.sourceOrigin !== "legacy_browser" && value.sourceOrigin !== "authenticated_cloud") return false;
   const record = normalizedTask(value.record);
   return Boolean(record && value.revision === taskSnapshot(record).revision);
 }
@@ -39,7 +41,7 @@ export function isReviewedTaskSource(value: unknown, ownerId: string): value is 
 export function approveTaskSnapshot(ownerId: string, review: TaskReview, now: Date): ReviewedTaskSource {
   const record = normalizedTask(review.record);
   if (!record || taskSnapshot(record).revision !== review.revision) throw new WorkflowError("invalid_task_review");
-  return { ownerId, record, revision: review.revision, approvalId: crypto.randomUUID(), approvedAt: now.toISOString(), provenance: "user_reviewed" };
+  return { ownerId, record, revision: review.revision, approvalId: crypto.randomUUID(), approvedAt: now.toISOString(), provenance: "user_reviewed", sourceOrigin: review.sourceOrigin ?? "legacy_browser" };
 }
 
 export function ownedTaskObservation(source: ReviewedTaskSource): OwnedSourceObservation {
@@ -117,15 +119,36 @@ export function transferTeamCasesToTasks(state: WorkflowState, observations: rea
 }
 
 /** Never returns changed source text. Only approved snapshots and a completion signal can reach the engine. */
-export function inspectTaskSources(state: WorkflowState, storage: Reader): { views: TaskSourceView[]; observations: OwnedSourceObservation[] } {
+export function inspectTaskSources(state: WorkflowState, storage: Reader, workspaceData?: UnifiedWorkspaceData | null): { views: TaskSourceView[]; observations: OwnedSourceObservation[] } {
   const sources = state.taskSources ?? [];
   if (!sources.length) return { views: [], observations: [] };
-  let tasks: PlannerTodo[];
-  try { tasks = readBrowserTasksForReview(storage); }
-  catch { return { views: sources.map(source => ({ sourceId: source.record.id, title: source.record.title, status: "unavailable", type: "task" })), observations: [] }; }
+  let browserTasks: PlannerTodo[] | null = null;
+  const browserTaskList = () => {
+    if (browserTasks) return browserTasks;
+    browserTasks = readBrowserTasksForReview(storage);
+    return browserTasks;
+  };
   const views: TaskSourceView[] = [];
   const observations: OwnedSourceObservation[] = [];
   for (const source of sources) {
+    let tasks: PlannerTodo[];
+    if (source.sourceOrigin === "authenticated_cloud") {
+      const collection = workspaceData?.mode === "cloud" && workspaceData.ownerId === state.ownerId
+        && workspaceData.collections.tasks.ownerId === state.ownerId && workspaceData.collections.tasks.status === "ready"
+        ? workspaceData.collections.tasks.records
+        : null;
+      if (!collection) {
+        views.push({ sourceId: source.record.id, title: source.record.title, status: "unavailable", type: "task" });
+        continue;
+      }
+      tasks = collection;
+    } else {
+      try { tasks = browserTaskList(); }
+      catch {
+        views.push({ sourceId: source.record.id, title: source.record.title, status: "unavailable", type: "task" });
+        continue;
+      }
+    }
     const current = tasks.find(task => task.id === source.record.id);
     let status: TaskSourceView["status"] = "missing";
     if (current?.status === "Done") {

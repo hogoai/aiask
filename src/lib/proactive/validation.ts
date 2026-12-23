@@ -1,6 +1,6 @@
 import { PARTNER_ROLE_IDS } from "../ai/contracts";
 import { isObject } from "../workspace/browser-records";
-import { TRIGGER_TYPES, WORKFLOW_STATUSES, type ProactiveCase, type TeamSource, type WorkflowState, type WorkflowStatus } from "./contracts";
+import { MAX_CLOUD_WORKFLOW_BYTES, PROACTIVE_CATEGORIES, TRIGGER_TYPES, WORKFLOW_STATUSES, type ProactiveCase, type TeamSource, type WorkflowState, type WorkflowStatus } from "./contracts";
 import { ALLOWED_TRANSITIONS } from "./engine";
 import { isReviewedTaskSource } from "./sources";
 import { isDateKey, isInstant, isTimeZone } from "./rules";
@@ -35,7 +35,8 @@ function validCase(value: unknown, ownerId: string): value is ProactiveCase {
     !nullableText(value.conversationId) || !isInstant(value.createdAt) || !isInstant(value.updatedAt)) return false;
   const source = value.sourceSnapshot;
   if (!isObject(source) || typeof source.title !== "string" || !(source.dueDate === null || isDateKey(source.dueDate)) ||
-    typeof source.completed !== "boolean" || !text(source.revision)) return false;
+    typeof source.completed !== "boolean" || !text(source.revision) ||
+    (source.priority !== undefined && !member(["urgent", "attention", "onTrack"], source.priority))) return false;
   const memory = value.memory;
   if (!isObject(memory) ||
     !rows(memory.questions, question) || !uniqueIds(memory.questions) ||
@@ -74,7 +75,12 @@ export function isWorkflowState(value: unknown, ownerId: string): value is Workf
   if (!isObject(value) || value.version !== 1 || value.ownerId !== ownerId || !isObject(value.settings) ||
     typeof value.settings.enabled !== "boolean" || !isTimeZone(value.settings.timeZone) ||
     !Number.isInteger(value.settings.maxVisibleQuestions) || (value.settings.maxVisibleQuestions as number) < 1 ||
-    (value.settings.maxVisibleQuestions as number) > 3 || !Array.isArray(value.cases) || !value.cases.every(item => validCase(item, ownerId))) return false;
+    (value.settings.maxVisibleQuestions as number) > 3 ||
+    (value.settings.maxQuestionsPerDay !== undefined && (!Number.isInteger(value.settings.maxQuestionsPerDay) || (value.settings.maxQuestionsPerDay as number) < 1 || (value.settings.maxQuestionsPerDay as number) > 3)) ||
+    (value.settings.notificationCategories !== undefined && (!Array.isArray(value.settings.notificationCategories) ||
+      !value.settings.notificationCategories.every(category => PROACTIVE_CATEGORIES.includes(category)) ||
+      new Set(value.settings.notificationCategories).size !== value.settings.notificationCategories.length)) ||
+    !Array.isArray(value.cases) || !value.cases.every(item => validCase(item, ownerId))) return false;
   if (value.taskSources !== undefined && (!Array.isArray(value.taskSources) ||
     !value.taskSources.every(source => isReviewedTaskSource(source, ownerId)) ||
     new Set(value.taskSources.map(source => source.record.id)).size !== value.taskSources.length)) return false;
@@ -83,4 +89,12 @@ export function isWorkflowState(value: unknown, ownerId: string): value is Workf
     new Set(value.teamSources.map(source => source.record.id)).size !== value.teamSources.length)) return false;
   return new Set(value.cases.map(item => item.id)).size === value.cases.length &&
     new Set(value.cases.map(item => JSON.stringify([item.sourceType, item.sourceId]))).size === value.cases.length;
+}
+
+/** Additional database bounds for authenticated cloud snapshots; local legacy state is never rewritten by this check. */
+export function isCloudWorkflowState(value: unknown, ownerId: string): value is WorkflowState {
+  if (!isWorkflowState(value, ownerId)) return false;
+  if (value.cases.length > 100 || (value.taskSources?.length ?? 0) > 100 || (value.teamSources?.length ?? 0) > 100) return false;
+  try { return new TextEncoder().encode(JSON.stringify(value)).byteLength <= MAX_CLOUD_WORKFLOW_BYTES; }
+  catch { return false; }
 }

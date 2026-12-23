@@ -1,11 +1,14 @@
 "use client";
+import { Suspense } from "react";
+import { useSearchParams } from "next/navigation";
 
+import { SIMPLE_MODE } from "../../lib/ai/simple-mode";
 import { Fragment, useEffect, useMemo, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useTranslations } from "next-intl";
 import { defaultLocale } from "../../i18n/config";
-import { ArrowRight, ArrowUpRight, BookOpen, CalendarDays, Check, ChevronDown, Circle, Compass, FileText, Lightbulb, ListTodo, MessageSquare, Search, Sparkles, TrendingUp, X } from "lucide-react";
-import SiteNavigation from "../SiteNavigation";
+import { ArrowRight, ArrowUpRight, BookOpen, CalendarDays, Check, ChevronDown, Circle, Compass, FileText, Lightbulb, ListTodo, MessageSquare, Search, TrendingUp, X } from "lucide-react";
+import { useApplication } from "../ApplicationShell";
 import MarkdownContent from "../partners/MarkdownContent";
 import type { AIConversation, ConversationListItem } from "../../lib/ai/conversations";
 import { PARTNER_ROLE_ID, type PartnerRole } from "../../lib/ai/contracts";
@@ -14,20 +17,24 @@ import WorkspaceCoach from "./WorkspaceCoach";
 import DailyBriefing from "./DailyBriefing";
 import WeeklyReview from "./WeeklyReview";
 import ProactiveInsights from "./ProactiveInsights";
-import { WorkflowConnect } from "./WorkflowConnection";
-import { useWorkspaceAccount } from "./useWorkspaceAccount";
+import { CalendarWorkflowStatus, WorkflowConnect } from "./WorkflowConnection";
 import type { WorkflowCoachRequest, WorkflowConversationLink } from "../../lib/proactive/coach";
 import { emptyIdeas, emptyPlanner, IDEA_KEY, localDateKey, PLANNER_KEY, readWorkspaceRecords, toggleStoredTodo, type IdeaRecord, type IdeaStatus, type PlannerTodo, type WorkspaceRecords } from "../../lib/workspace/browser-records";
 import { loadCloudIdeas } from "../../lib/workspace/notes-client";
+import { composeUnifiedWorkspaceData } from "../../lib/workspace/unified-data";
 import { listPrivateDocumentSummaries, type DocumentSummary } from "../../lib/documents/client";
+import { isSpreadsheetExportSnapshot, isSpreadsheetPreview } from "../../lib/documents/spreadsheet-contracts";
 import { isSupabaseConfigured } from "../../lib/supabase/config";
+import { TaskClientError } from "../../lib/tasks/client";
+import { useCloudCalendarEvents } from "../../lib/calendar/client";
 
 type WorkspaceTab = "Overview" | "Ideas" | "Actions" | "Outcomes" | "Conversations";
 type IdeaFilter = "All" | IdeaStatus;
 type DocumentSummaryState =
   | { status: "loading" }
   | { status: "ready"; ownerId: string; documents: DocumentSummary[] }
-  | { status: "sign_in" | "unavailable" | "error"; message: string };
+  | { status: "sign_in" | "unavailable"; message: string }
+  | { status: "error"; ownerId: string; message: string };
 
 const tabs: { label: WorkspaceTab; icon: typeof Compass }[] = [
   { label: "Overview", icon: Compass },
@@ -66,14 +73,44 @@ function formatDateOnly(value: string) {
 function ideaStatus(idea: IdeaRecord): IdeaStatus { return idea.status ?? "Saved"; }
 
 export default function WorkspacePage() {
-  const account = useWorkspaceAccount();
+  return <Suspense fallback={null}><WorkspaceRoute/></Suspense>;
+}
+
+function WorkspaceRoute() {
+  const history = useSearchParams().get("tab") === "conversations";
+  return <WorkspaceContent key={String(history)} historyTab={history}/>;
+}
+
+function WorkspaceContent({ historyTab }: { historyTab: boolean }) {
+  const ui = useTranslations("simple");
+  const { account, tasks: cloudTasks } = useApplication();
   const ownerId = account.status === "ready" ? account.userId : null;
-  const [coachRequest, setCoachRequest] = useState<WorkflowCoachRequest | undefined>();
-  const workflowRequest = coachRequest?.ownerId === ownerId ? coachRequest : undefined;
-  const [conversationLink, setConversationLink] = useState<WorkflowConversationLink | null>(null);
+  const cloudTaskMode = isSupabaseConfigured();
+  const cloudCalendar = useCloudCalendarEvents(ownerId, cloudTaskMode && account.status === "ready" && Boolean(ownerId));
+  const reloadTasks = cloudTasks.reload;
+  const reloadCalendar = cloudCalendar.reload;
   useEffect(() => {
-    if (account.status !== "ready") { setCoachRequest(undefined); setConversationLink(null); }
-  }, [account.status, ownerId]);
+    if (!cloudTaskMode || !ownerId) return;
+    // Tasks live in the persistent shell. Calendar already fetches on mount.
+    void reloadTasks();
+    const refresh = () => {
+      if (document.hidden) return;
+      void reloadTasks();
+      void reloadCalendar();
+    };
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    const timer = window.setInterval(refresh, 60_000);
+    return () => {
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+      window.clearInterval(timer);
+    };
+  }, [cloudTaskMode, ownerId, reloadTasks, reloadCalendar]);
+  const [coachRequest, setCoachRequest] = useState<WorkflowCoachRequest | undefined>();
+  const workflowRequest = account.status === "ready" && coachRequest?.ownerId === ownerId ? coachRequest : undefined;
+  const [conversationLinkState, setConversationLink] = useState<WorkflowConversationLink | null>(null);
+  const conversationLink = account.status === "ready" && conversationLinkState?.ownerId === ownerId ? conversationLinkState : null;
   useEffect(() => {
     if (workflowRequest) document.getElementById("workspace-coach-title")?.scrollIntoView({ behavior: "smooth", block: "start" });
   }, [workflowRequest]);
@@ -82,21 +119,32 @@ export default function WorkspacePage() {
   const [recordsOwnerId, setRecordsOwnerId] = useState<string | null | undefined>();
   const [notesLoadError, setNotesLoadError] = useState("");
   const [notesRetryKey, setNotesRetryKey] = useState(0);
-  const [documentSummary, setDocumentSummary] = useState<DocumentSummaryState>({ status: "loading" });
-  const visibleDocumentSummary: DocumentSummaryState = documentSummary.status === "ready" && documentSummary.ownerId !== ownerId
+  const [documentSummaryResult, setDocumentSummaryResult] = useState<Exclude<DocumentSummaryState, { status: "loading" }>>();
+  const visibleDocumentSummary: DocumentSummaryState = account.status === "loading"
     ? { status: "loading" }
-    : documentSummary;
+    : account.status === "unavailable"
+      ? { status: "sign_in", message: "Sign in to view your private document library." }
+      : !ownerId
+        ? { status: "unavailable", message: isSupabaseConfigured() ? "Sign in to view your private document library." : "Connect Supabase to enable private document storage." }
+        : documentSummaryResult?.status === "ready" && documentSummaryResult.ownerId === ownerId
+          ? documentSummaryResult
+          : documentSummaryResult?.status === "error" && documentSummaryResult.ownerId === ownerId
+            ? documentSummaryResult
+            : { status: "loading" };
+  const visibleDocumentSummaryError = visibleDocumentSummary.status === "error" ? visibleDocumentSummary.message : undefined;
   const ready = records !== null && account.status !== "loading" && recordsOwnerId === ownerId;
-  const ideas = ready ? records?.ideas.data ?? emptyIdeas : emptyIdeas;
-  const planner = records?.planner.data ?? emptyPlanner;
-  const [tab, setTab] = useState<WorkspaceTab>("Overview");
+  const [tab, setTab] = useState<WorkspaceTab>(historyTab ? "Conversations" : "Overview");
   const [ideaFilter, setIdeaFilter] = useState<IdeaFilter>("All");
   const [search, setSearch] = useState("");
   const [error, setError] = useState("");
   const [conversationSearch, setConversationSearch] = useState("");
   const [conversationRoleFilter, setConversationRoleFilter] = useState<"all" | PartnerRole>("all");
   const [conversations, setConversations] = useState<ConversationListItem[]>([]);
-  const [conversationStatus, setConversationStatus] = useState<"idle" | "loading" | "ready" | "sign_in" | "unavailable" | "error">("idle");
+  const [conversationsOwnerId, setConversationsOwnerId] = useState<string | null>(null);
+  const [storedConversationStatus, setConversationStatus] = useState<"idle" | "loading" | "ready" | "sign_in" | "unavailable" | "error">("idle");
+  const conversationStatus = account.status === "loading" ? "loading"
+    : !ownerId ? "sign_in"
+      : conversationsOwnerId === ownerId ? storedConversationStatus : "loading";
   const [conversationError, setConversationError] = useState("");
   const [selectedConversation, setSelectedConversation] = useState<AIConversation | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -105,6 +153,36 @@ export default function WorkspacePage() {
   const [followUpLoading, setFollowUpLoading] = useState(false);
   const [followUpError, setFollowUpError] = useState("");
   const [followUpNotice, setFollowUpNotice] = useState("");
+
+  const localRecords = useMemo(() => records ?? { ideas: { data: emptyIdeas, incomplete: true }, planner: { data: emptyPlanner, incomplete: true } }, [records]);
+  const unifiedData = useMemo(() => composeUnifiedWorkspaceData({
+    ownerId,
+    cloudEnabled: cloudTaskMode,
+    localRecords,
+    tasks: { ownerId: cloudTasks.ownerId, records: cloudTasks.tasks, loading: cloudTasks.loading, error: cloudTasks.error || undefined },
+    calendarEvents: { ownerId: cloudCalendar.ownerId, records: cloudCalendar.events, loading: cloudCalendar.loading, error: cloudCalendar.error || undefined },
+    ideas: {
+      ownerId: recordsOwnerId === ownerId ? recordsOwnerId ?? null : null,
+      records: ready ? records?.ideas.data ?? emptyIdeas : emptyIdeas,
+      loading: Boolean(ownerId && (!ready || recordsOwnerId !== ownerId) && !notesLoadError),
+      error: notesLoadError || undefined,
+    },
+    documents: {
+      ownerId: documentSummaryResult?.status === "ready" || documentSummaryResult?.status === "error" ? documentSummaryResult.ownerId : null,
+      records: documentSummaryResult?.status === "ready" ? documentSummaryResult.documents : [],
+      loading: visibleDocumentSummary.status === "loading",
+      error: visibleDocumentSummaryError,
+    },
+    conversations: {
+      ownerId: conversationsOwnerId === ownerId ? conversationsOwnerId : null,
+      records: conversationsOwnerId === ownerId ? conversations : [],
+      loading: conversationStatus === "idle" || conversationStatus === "loading",
+      error: conversationStatus === "error" ? conversationError : undefined,
+    },
+  }), [cloudCalendar.error, cloudCalendar.events, cloudCalendar.loading, cloudCalendar.ownerId, cloudTaskMode, cloudTasks.error, cloudTasks.loading, cloudTasks.ownerId, cloudTasks.tasks, conversationError, conversationStatus, conversations, conversationsOwnerId, documentSummaryResult, localRecords, notesLoadError, ownerId, ready, records, recordsOwnerId, visibleDocumentSummaryError, visibleDocumentSummary.status]);
+  const ideas = ready ? unifiedData.records.ideas.data : emptyIdeas;
+  const planner = unifiedData.records.planner.data;
+  const activeRecords = records ? { ...unifiedData.records, ideas: { ...unifiedData.records.ideas, incomplete: records.ideas.incomplete || unifiedData.records.ideas.incomplete } } : null;
 
   useEffect(() => {
     let active = true;
@@ -157,27 +235,16 @@ export default function WorkspacePage() {
   }, [account.status, ownerId, notesRetryKey]);
 
   useEffect(() => {
+    if (account.status !== "ready" || !ownerId) return;
     let active = true;
-    if (account.status === "loading") {
-      setDocumentSummary({ status: "loading" });
-      return () => { active = false; };
-    }
-    if (account.status === "unavailable") {
-      setDocumentSummary({ status: "sign_in", message: "Sign in to view your private document library." });
-      return () => { active = false; };
-    }
-    if (!ownerId) {
-      setDocumentSummary({ status: "unavailable", message: isSupabaseConfigured() ? "Sign in to view your private document library." : "Connect Supabase to enable private document storage." });
-      return () => { active = false; };
-    }
-    setDocumentSummary({ status: "loading" });
     void listPrivateDocumentSummaries(ownerId).then(documents => {
-      if (active) setDocumentSummary({ status: "ready", ownerId, documents });
+      if (active) setDocumentSummaryResult({ status: "ready", ownerId, documents });
     }).catch(loadError => {
       if (!active) return;
       const message = loadError instanceof Error ? loadError.message : "Your document summary could not be loaded.";
-      setDocumentSummary({
+      setDocumentSummaryResult({
         status: "error",
+        ownerId,
         message: /public\.documents|schema cache/i.test(message)
           ? "Private document storage is not ready. Apply the existing 0005 migration in Supabase, then reload."
           : message,
@@ -187,7 +254,7 @@ export default function WorkspacePage() {
   }, [account.status, ownerId]);
 
   useEffect(() => {
-    if (tab !== "Conversations") return;
+    if (tab !== "Conversations" || !ownerId) return;
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       setConversationStatus("loading");
@@ -198,8 +265,11 @@ export default function WorkspacePage() {
       try {
         const response = await fetch("/api/ai/conversations?" + params.toString(), { signal: controller.signal });
         const payload: unknown = await response.json();
+        if (controller.signal.aborted) return;
         if (!response.ok) {
           const errorPayload = payload && typeof payload === "object" && "error" in payload ? (payload as { error?: { code?: string; message?: string } }).error : undefined;
+          setConversations([]);
+          setConversationsOwnerId(ownerId);
           setConversationStatus(errorPayload?.code === "sign_in_required" ? "sign_in" : errorPayload?.code === "conversation_storage_unavailable" ? "unavailable" : "error");
           setConversationError(errorPayload?.message || "AI conversation history could not be loaded.");
           return;
@@ -208,10 +278,14 @@ export default function WorkspacePage() {
           ? (payload as { conversations?: ConversationListItem[] }).conversations
           : null;
         if (!Array.isArray(results)) throw new Error("The conversation list response was invalid.");
+        if (controller.signal.aborted) return;
         setConversations(results);
+        setConversationsOwnerId(ownerId);
         setConversationStatus("ready");
       } catch (loadError) {
         if (controller.signal.aborted) return;
+        setConversations([]);
+        setConversationsOwnerId(ownerId);
         setConversationStatus("error");
         setConversationError(loadError instanceof Error ? loadError.message : "AI conversation history could not be loaded.");
       }
@@ -220,7 +294,7 @@ export default function WorkspacePage() {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [tab, conversationRoleFilter, conversationSearch]);
+  }, [tab, conversationRoleFilter, conversationSearch, ownerId]);
 
   const openTasks = useMemo(() => planner.todos.filter(todo => todo.status !== "Done").sort((a, b) => (a.dueDate || "9999").localeCompare(b.dueDate || "9999")), [planner.todos]);
   const completedTasks = useMemo(() => planner.todos.filter(todo => todo.status === "Done"), [planner.todos]);
@@ -289,10 +363,9 @@ export default function WorkspacePage() {
     try {
       const response = await fetch("/api/ai/run", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "X-AIASK-Zone": Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", "Content-Type": "application/json" },
         body: JSON.stringify({
           mode: "follow_up",
-          locale: defaultLocale,
           partnerRole: conversation.partnerRole,
           conversationId: conversation.id,
           userMessage: question,
@@ -309,12 +382,14 @@ export default function WorkspacePage() {
         userMessageId?: string;
         model?: string;
         usage?: { inputTokens?: number | null; outputTokens?: number | null; totalTokens?: number | null };
+        spreadsheetExport?: unknown;
+        spreadsheetPreview?: unknown;
       } : {};
       if (!response.ok) {
         setFollowUpError(result.error?.message || "Your follow-up could not be sent.");
         if (payload && typeof payload === "object" && "historySaved" in payload && payload.historySaved === true) {
           setFollowUpDraft("");
-          setFollowUpNotice("Your question was saved. Continue in AI Team if you want to retry the response.");
+          setFollowUpNotice("Your question was saved. Continue in AI Partner if you want to retry the response.");
           await refreshConversationDetail(conversation.id);
         }
         return;
@@ -328,7 +403,10 @@ export default function WorkspacePage() {
           body: JSON.stringify({
             action: "retry_save",
             userMessageId: result.userMessageId,
-            reply: { kind: "follow_up", answer: result.answer, model: result.model, usage: result.usage },
+            reply: { kind: "follow_up", answer: result.answer, model: result.model, usage: result.usage,
+              ...(isSpreadsheetExportSnapshot(result.spreadsheetExport) ? { spreadsheetExport: result.spreadsheetExport,
+                sourceDocumentId: result.spreadsheetExport.sourceDocumentIds.at(-1), sourceDocumentIds: result.spreadsheetExport.sourceDocumentIds,
+                ...(isSpreadsheetPreview(result.spreadsheetPreview) ? { spreadsheetPreview: result.spreadsheetPreview } : {}) } : {}) },
           }),
         });
         const savePayload: unknown = await saveResponse.json();
@@ -336,7 +414,7 @@ export default function WorkspacePage() {
           const saveError = savePayload && typeof savePayload === "object" && "error" in savePayload
             ? (savePayload as { error?: { message?: string } }).error?.message
             : undefined;
-          throw new Error(saveError || "The AI replied, but the exchange could not be saved. Continue in AI Team to retry.");
+          throw new Error(saveError || "The AI replied, but the exchange could not be saved. Continue in AI Partner to retry.");
         }
       } else if (result.saved !== true) {
         throw new Error("The AI reply could not be confirmed as saved. Please reopen the conversation before continuing.");
@@ -374,7 +452,19 @@ export default function WorkspacePage() {
     }
   }
 
-  function toggleTodo(todoId: string) {
+  async function toggleTodo(todoId: string) {
+    if (cloudTaskMode) {
+      const task = cloudTasks.tasks.find(item => item.id === todoId);
+      if (!task) return;
+      try {
+        await cloudTasks.update(task.id, task.version, { status: task.status === "done" ? "open" : "done", ...(task.status === "done" ? {} : { reminderPending: false }) });
+        setError("");
+      } catch (toggleError) {
+        if (toggleError instanceof TaskClientError && toggleError.status === 409) void cloudTasks.reload();
+        setError(toggleError instanceof Error ? toggleError.message : "That task change could not be confirmed.");
+      }
+      return;
+    }
     try {
       const storage = window.localStorage;
       if (!toggleStoredTodo(storage, todoId)) {
@@ -394,8 +484,6 @@ export default function WorkspacePage() {
 
   return <main className="workspace-page">
     <aside className="workspace-rail">
-      <Link className="workspace-brand" href="/" aria-label="AIASK home"><span className="workspace-brand-mark"><Sparkles size={16} /></span><span>aiask<span>.</span></span></Link>
-      <div className="workspace-rail-label">YOUR SPACE</div>
       <nav aria-label="Workspace sections" className="workspace-rail-nav">
         {tabs.map(({ label, icon: Icon }) => <Fragment key={label}><button type="button" className={tab === label ? "workspace-rail-link active" : "workspace-rail-link"} onClick={() => setTab(label)} aria-current={tab === label ? "page" : undefined}>
           <Icon size={16} /><span>{label === "Ideas" ? "Notes & Ideas" : label}</span>
@@ -411,48 +499,45 @@ export default function WorkspacePage() {
           {visibleDocumentSummary.status === "ready" && <span className="workspace-rail-counts"><small className="workspace-rail-count" aria-label={`Saved documents: ${visibleDocumentSummary.documents.length}`} title={`Saved documents: ${visibleDocumentSummary.documents.length}`}>{visibleDocumentSummary.documents.length}</small></span>}
         </Link>}</Fragment>)}
       </nav>
-      <div className="workspace-rail-bottom"><div className="workspace-rail-note"><span><Sparkles size={14} /></span><p>A flexible space for thoughts at every stage.</p></div><Link href="/" className="workspace-back-link">Back to AIASK <ArrowUpRight size={14} /></Link></div>
     </aside>
 
     <div className="workspace-main">
-      <div className="workspace-local-data-note" role="note"><b>Data &amp; privacy</b><span>{account.status === "unavailable" ? "Sign in to access cloud notes, documents, and conversations. To-do and Calendar remain in this browser." : ownerId ? "Notes & Ideas and AI conversations use your signed-in account. To-do and Calendar remain in this browser. Browser notes stay separate until you review and confirm an import. Letters & Documents use your private Supabase library." : "This is demo mode. Notes & Ideas, To-do, and Calendar remain in this browser and are not synced to an account. Letters & Documents and AI conversations require sign-in."}</span></div>
-      <SiteNavigation active="workspace" />
-
+      {cloudTaskMode && account.status === "ready" && cloudCalendar.loading && <p className="planner-sync-hint" role="status">Loading cloud Calendar events…</p>}
+      {cloudTaskMode && account.status === "ready" && cloudCalendar.error && <p className="reminder-error" role="alert">{cloudCalendar.error} <button type="button" onClick={() => void cloudCalendar.reload()} disabled={cloudCalendar.loading}>Retry Calendar</button></p>}
+      {account.status === "ready" && !ownerId && <p className="workspace-local-data-note">Demo records stay in this browser.</p>}
       <div className="workspace-content">
         <div className="workspace-heading-row"><div><p className="workspace-eyebrow">A SPACE FOR WHAT’S TAKING SHAPE</p><h1>My Workspace<span>.</span></h1><p className="workspace-subtitle">Your ideas, documents, conversations and knowledge — organized in one workspace.</p></div><Link className="workspace-capture-link workspace-header-capture" href="/?capture=1"><Lightbulb size={14} /><span>Quick Capture</span><ArrowUpRight size={13} /></Link></div>
 
 
 
-        {error && <p className="workspace-error" role="alert">{error}</p>}
+         {cloudTaskMode && cloudTasks.loading && <p role="status">Loading cloud tasks…</p>}
+         {(error || (cloudTaskMode ? cloudTasks.error : "")) && <p className="workspace-error" role="alert">{error || cloudTasks.error}</p>}
         {notesLoadError && <p className="workspace-error" role="alert">{notesLoadError} {account.status === "unavailable"
           ? <Link href="/login?next=%2Fworkspace">Sign in</Link>
           : <button type="button" onClick={() => setNotesRetryKey(value => value + 1)}>Retry Notes &amp; Ideas</button>}</p>}
         {!ready ? <div className="workspace-loading"><span className="workspace-loading-dot" /> Gathering your thoughts and plans…</div> : notesLoadError && tab === "Ideas" ? null : <>
           {tab === "Overview" && <>
-      {records && <DailyBriefing records={records} />}
+       {activeRecords && <DailyBriefing data={unifiedData} />}
       <section className="workspace-panel document-summary-card" aria-labelledby="workspace-documents-title">
-        <div className="workspace-panel-heading"><div><span className="panel-kicker">PRIVATE LIBRARY</span><h2 id="workspace-documents-title">Letters &amp; Documents{documentSummary.status === "ready" && <small className="document-summary-count">{documentSummary.documents.length}</small>}</h2></div><Link className="panel-link" href="/?view=documents">Open document library <ArrowRight size={13} /></Link></div>
+        <div className="workspace-panel-heading"><div><span className="panel-kicker">PRIVATE LIBRARY</span><h2 id="workspace-documents-title">Letters &amp; Documents{visibleDocumentSummary.status === "ready" && <small className="document-summary-count">{visibleDocumentSummary.documents.length}</small>}</h2></div><Link className="panel-link" href="/?view=documents">Open document library <ArrowRight size={13} /></Link></div>
         {visibleDocumentSummary.status === "loading" ? <p className="workspace-panel-empty" role="status">Loading your saved documents…</p>
           : visibleDocumentSummary.status === "ready" ? visibleDocumentSummary.documents.length === 0
             ? <div className="document-summary-empty"><p>Your private document library is ready.</p><Link href="/?view=documents&captureDocument=1">Start a Quick Capture <ArrowRight size={13} /></Link></div>
             : <div className="document-summary-list">{visibleDocumentSummary.documents.slice(0, 3).map(item => <Link className="document-summary-item" key={item.id} href={`/?view=documents&documentId=${encodeURIComponent(item.id)}`}><span className="document-summary-icon"><FileText size={15} /></span><span><strong>{item.title}</strong><small>{item.classification} · {formatDate(item.created_at, { dateStyle: "medium" })}</small></span><ArrowRight size={14} /></Link>)}</div>
           : <p className="workspace-panel-empty" role={visibleDocumentSummary.status === "error" ? "alert" : "status"}>{visibleDocumentSummary.message}</p>}
       </section>
-      <ProactiveInsights account={account} onDiscuss={setCoachRequest} conversationLink={conversationLink} />
+      <ProactiveInsights account={account} workspaceData={unifiedData} onDiscuss={setCoachRequest} conversationLink={conversationLink} />
             <div className="workspace-overview-grid">
               <section className="workspace-panel motion-panel">
                 <div className="workspace-panel-heading">
-                  <div>
-                    <span className="panel-kicker">{inProgressIdeas.length ? "CURRENT FOCUS" : "READY WHEN YOU ARE"}</span>
-                    <h2>{inProgressIdeas.length ? "In motion" : "Ideas to revisit"}</h2>
-                  </div>
+                  <h2><Lightbulb size={21} aria-hidden="true" />My Ideas</h2>
                   <button type="button" className="panel-link" onClick={() => setTab("Ideas")}>Notes &amp; Ideas <ArrowRight size={13} /></button>
                 </div>
                 {!focusIdeas.length ? (
                   <div className="workspace-empty-state">
                     <span><Lightbulb size={19} /></span>
                     <h3>{ideas.length === 0 ? "Start wherever you are." : "Nothing in motion right now."}</h3>
-                    <p>{ideas.length === 0 ? "Save a question, a small task, or a big ambition. It does not need a plan yet." : "Your completed ideas are in Progress & outcomes. Leave space open until you are ready to pick something up."}</p>
+                    <p>{ideas.length === 0 ? "Save a question, a small task, or a big ambition. It does not need a plan yet." : "Your completed ideas are in My Progress. Leave space open until you are ready to pick something up."}</p>
                     {ideas.length === 0 ? (
                       <Link href="/?capture=1">Quick Capture <ArrowRight size={13} /></Link>
                     ) : (
@@ -483,23 +568,23 @@ export default function WorkspacePage() {
                 )}
               </section>
 
-              <section className="workspace-panel next-panel"><div className="workspace-panel-heading"><div><span className="panel-kicker">YOUR NEXT STEPS</span><h2>Small, doable actions</h2></div><button type="button" className="panel-link" onClick={() => setTab("Actions")}>All actions <ArrowRight size={13} /></button></div>
+              <section className="workspace-panel next-panel"><div className="workspace-panel-heading"><h2><ListTodo size={21} aria-hidden="true" />My To-do</h2><button type="button" className="panel-link" onClick={() => setTab("Actions")}>All actions <ArrowRight size={13} /></button></div>
                 {openTasks.length === 0 ? <div className="workspace-empty-state compact"><span><Check size={18} /></span><h3>Nothing pressing.</h3><p>Leave room for thinking, or add a task when you’re ready.</p><button type="button" onClick={() => setTab("Actions")}>View actions <ArrowRight size={13} /></button></div> : <div className="workspace-task-list">{openTasks.slice(0, 5).map(todo => <TaskRow key={todo.id} todo={todo} ideas={ideas} onToggle={toggleTodo} />)}</div>}
               </section>
 
-              <section className="workspace-panel workspace-calendar-panel"><div className="workspace-panel-heading"><div><span className="panel-kicker">MAKING ROOM</span><h2>Coming up</h2></div><CalendarDays size={16} /></div>
-                {upcomingEvents.length === 0 ? <p className="workspace-panel-empty">No calendar plans ahead. Keep your schedule open until something needs a time.</p> : <div className="coming-list">{upcomingEvents.slice(0, 4).map(event => <div className="coming-event" key={event.id}><time>{formatEventDate(event.scheduledDate)}</time><div><b>{event.title}</b><small>{event.scheduledTime ?? "Any time"}{event.ideaId && ideas.find(idea => idea.id === event.ideaId) ? ` · ${ideas.find(idea => idea.id === event.ideaId)?.text}` : ""}</small>{event.sourceDocumentId && <Link className="workspace-source-link" href={`/?view=documents&documentId=${encodeURIComponent(event.sourceDocumentId)}`}>Open source document</Link>}<WorkflowConnect type="calendar" id={event.id} /></div></div>)}</div>}
+              <section className="workspace-panel workspace-calendar-panel"><div className="workspace-panel-heading"><h2><CalendarDays size={21} aria-hidden="true" />My Calendar</h2></div>
+                {upcomingEvents.length === 0 ? <p className="workspace-panel-empty">No calendar plans ahead. Keep your schedule open until something needs a time.</p> : <CalendarWorkflowStatus><div className="coming-list">{upcomingEvents.slice(0, 4).map(event => <div className="coming-event" key={event.id}><time>{formatEventDate(event.scheduledDate)}</time><div><b>{event.title}</b><small>{event.scheduledTime ?? "Any time"}{event.ideaId && ideas.find(idea => idea.id === event.ideaId) ? ` · ${ideas.find(idea => idea.id === event.ideaId)?.text}` : ""}</small>{event.sourceDocumentId && <Link className="workspace-source-link" href={`/?view=documents&documentId=${encodeURIComponent(event.sourceDocumentId)}`}>Open source document</Link>}<WorkflowConnect type="calendar" id={event.id} workspaceData={unifiedData} /></div></div>)}</div></CalendarWorkflowStatus>}
               </section>
 
-              <section className="workspace-panel outcome-panel"><div className="workspace-panel-heading"><div><span className="panel-kicker">LOOKING BACK</span><h2>Progress &amp; outcomes</h2></div><button type="button" className="panel-link" onClick={() => setTab("Outcomes")}>{tReview("title")} <ArrowRight size={13} /></button></div>
-                {outcomes.length === 0 && completedTasks.length === 0 ? <p className="workspace-panel-empty">Completed work and check-ins will gather here over time. There’s no pressure to turn every thought into a finished project.</p> : <div className="outcome-list">{outcomes.slice(0, 3).map(idea => <div className="outcome-row" key={idea.id}><span className="outcome-check"><Check size={12} /></span><div><b>{idea.text}</b><small>{ideaStatus(idea) === "Done" ? "Marked complete" : "Progress check-in"}{idea.progressUpdatedAt ? ` · ${formatDate(idea.progressUpdatedAt)}` : ""}{idea.nextStep ? ` · ${idea.nextStep}` : ""}</small></div></div>)}{completedTasks.slice(0, 2).map(todo => <div className="outcome-row" key={todo.id}><span className="outcome-check"><Check size={12} /></span><div><b>{todo.title}</b><small>Action completed{todo.dueDate ? ` · Due ${formatDate(todo.dueDate)}` : ""}</small></div></div>)}</div>}
+              <section className="workspace-panel outcome-panel"><div className="workspace-panel-heading"><h2><TrendingUp size={21} aria-hidden="true" />My Progress</h2><button type="button" className="panel-link" onClick={() => setTab("Outcomes")}>{tReview("title")} <ArrowRight size={13} /></button></div>
+                {outcomes.length === 0 && completedTasks.length === 0 ? <p className="workspace-panel-empty">Completed work and check-ins will gather here over time. There’s no pressure to turn every thought into a finished project.</p> : <div className="outcome-list">{outcomes.slice(0, 3).map(idea => <div className="outcome-row" key={idea.id}><span className="outcome-check"><Check size={12} /></span><div><b>{idea.text}</b><small>{ideaStatus(idea) === "Done" ? "Marked complete" : "Progress check-in"}{idea.progressUpdatedAt ? ` · ${formatDate(idea.progressUpdatedAt)}` : ""}{idea.nextStep ? ` · ${idea.nextStep}` : ""}</small></div></div>)}{completedTasks.slice(0, 2).map(todo => <div className="outcome-row" key={todo.id}><span className="outcome-check"><Check size={12} /></span><div><b>{todo.title}</b><small>Completed{todo.completedAt ? ` · ${formatDate(todo.completedAt)}` : todo.dueDate ? ` · Due ${formatDateOnly(todo.dueDate)}` : ""}</small></div></div>)}</div>}
               </section>
             </div>
         <WorkspaceCoach key={`${account.status}:${ownerId ?? "demo"}:${workflowRequest?.requestId ?? "workspace"}`}
           ideas={ideas} planner={planner} workflowRequest={workflowRequest} expectedUserId={ownerId ?? undefined}
           onClearWorkflow={() => setCoachRequest(undefined)}
           onConversationLinked={(caseId, conversationId) => { if (ownerId && workflowRequest) setConversationLink({ ownerId, caseId, conversationId, requestId: crypto.randomUUID() }); }}
-          onShowHistory={() => { setConversationRoleFilter(workflowRequest?.handoff.partnerRole ?? PARTNER_ROLE_ID.actionPartner); setTab("Conversations"); }} />
+          onShowHistory={() => { setConversationRoleFilter(SIMPLE_MODE ? "all" : workflowRequest?.handoff.partnerRole ?? PARTNER_ROLE_ID.actionPartner); setTab("Conversations"); }} />
           </>}
 
           {tab === "Ideas" && <section className="workspace-list-view"><div className="list-view-heading"><div><span className="panel-kicker">YOUR NOTES &amp; IDEAS, WITH CONTEXT</span><h2>Notes and intentions</h2><p>Notes stay connected to the plans and progress you choose to make.</p></div><Link className="workspace-add-button" href="/?view=inbox"><Lightbulb size={14} /> Open Notes &amp; Ideas</Link></div><div className="idea-filter-bar"><div className="idea-filters" role="group" aria-label="Filter ideas">{(["All", "Saved", "In progress", "Done"] as IdeaFilter[]).map(filter => <button key={filter} type="button" className={ideaFilter === filter ? "selected" : ""} onClick={() => setIdeaFilter(filter)}>{filter}<span>{filter === "All" ? ideas.length : ideas.filter(item => ideaStatus(item) === filter).length}</span></button>)}</div><label className="workspace-search"><Search size={14} /><span className="sr-only">Search notes</span><input value={search} onChange={event => setSearch(event.target.value)} placeholder="Find a note" /></label></div>
@@ -507,17 +592,17 @@ export default function WorkspacePage() {
 
           {tab === "Actions" && <section className="workspace-list-view"><div className="list-view-heading"><div><span className="panel-kicker">PLANS YOU CHOSE TO MAKE</span><h2>Actions and calendar</h2><p>Tasks stay connected to the ideas they serve. Nothing here needs to become a rigid project plan.</p></div><Link className="workspace-add-button" href="/"><ArrowUpRight size={14} /> Back to AIASK</Link></div><div className="actions-columns"><section className="workspace-panel"><div className="workspace-panel-heading"><div><span className="panel-kicker">TO-DO</span><h3>Open actions <small>{openTasks.length}</small></h3></div></div>{openTasks.length ? <div className="workspace-task-list">{openTasks.map(todo => <TaskRow key={todo.id} todo={todo} ideas={ideas} onToggle={toggleTodo} />)}</div> : <p className="workspace-panel-empty">No open actions right now.</p>}</section><section className="workspace-panel"><div className="workspace-panel-heading"><div><span className="panel-kicker">ON YOUR CALENDAR</span><h3>Plans with a time <small>{upcomingEvents.length}</small></h3></div></div>{upcomingEvents.length ? <div className="coming-list">{upcomingEvents.map(event => <div className="coming-event" key={event.id}><time>{formatEventDate(event.scheduledDate)}</time><div><b>{event.title}</b><small>{event.scheduledTime ?? "Any time"}{event.ideaId && ideas.find(idea => idea.id === event.ideaId) ? ` · ${ideas.find(idea => idea.id === event.ideaId)?.text}` : ""}</small></div></div>)}</div> : <p className="workspace-panel-empty">No upcoming calendar plans. Your time is yours to shape.</p>}</section></div><section className="workspace-panel completed-actions"><div className="workspace-panel-heading"><div><span className="panel-kicker">ALREADY DONE</span><h3>Completed actions <small>{completedTasks.length}</small></h3></div></div>{completedTasks.length ? <div className="workspace-task-list">{completedTasks.map(todo => <TaskRow key={todo.id} todo={todo} ideas={ideas} onToggle={toggleTodo} />)}</div> : <p className="workspace-panel-empty">Small steps count. Completed tasks will appear here.</p>}</section></section>}
 
-          {tab === "Outcomes" && records && <WeeklyReview records={records} />}
+           {tab === "Outcomes" && activeRecords && <WeeklyReview records={activeRecords} />}
 
           {tab === "Outcomes" && <section className="workspace-list-view"><div className="list-view-heading"><div><span className="panel-kicker">NOTICE WHAT CHANGED</span><h2>Progress &amp; outcomes</h2><p>Keep a gentle record of what you finished, what you learned, and what might come next.</p></div><div className="outcomes-count"><Check size={15} />{outcomes.length + completedTasks.length} recorded</div></div>{outcomes.length === 0 && completedTasks.length === 0 ? <div className="workspace-empty-state list-empty"><span><TrendingUp size={19} /></span><h3>Progress begins with a first step.</h3><p>When you check in or complete an action, you’ll find that progress here. It’s fine if an idea remains open-ended.</p><button type="button" onClick={() => setTab("Ideas")}>Explore your ideas <ArrowRight size={13} /></button></div> : <div className="outcomes-timeline">{outcomes.map((idea, index) => <article className="outcome-timeline-item" key={idea.id}><span className="timeline-marker"><Check size={12} /></span><div className="timeline-content"><div className="timeline-meta"><span>{ideaStatus(idea) === "Done" ? "IDEA COMPLETED" : "PROGRESS REVIEW"}</span><time>{formatDate(idea.progressUpdatedAt ?? idea.updatedAt ?? idea.createdAt, { dateStyle: "medium", timeStyle: "short" })}</time></div><h3>{idea.text}</h3>{idea.nextStep && <p>{ideaStatus(idea) === "Done" ? "Reflection / note" : "Next step / note"}: {idea.nextStep}</p>}{linkedTodos(idea.id).length > 0 && <small>{linkedTodos(idea.id).filter(todo => todo.status === "Done").length} of {linkedTodos(idea.id).length} linked actions completed</small>}</div>{index < outcomes.length - 1 && <span className="timeline-connector" />}</article>)}{completedTasks.map(todo => <article className="outcome-timeline-item" key={todo.id}><span className="timeline-marker"><Check size={12} /></span><div className="timeline-content"><div className="timeline-meta"><span>ACTION COMPLETED</span><time>{todo.completedAt ? formatDate(todo.completedAt, { dateStyle: "medium", timeStyle: "short" }) : "Completion date not recorded"}</time></div><h3>{todo.title}</h3>{todo.ideaId && ideas.find(idea => idea.id === todo.ideaId) && <p>Connected to: {ideas.find(idea => idea.id === todo.ideaId)?.text}</p>}</div></article>)}</div>}</section>}
-          {tab === "Conversations" && <section className="workspace-list-view conversation-history-view"><div className="list-view-heading"><div><span className="panel-kicker">AI PILOT HISTORY</span><h2>All Conversations</h2><p>Return to a question, compare perspectives from the AI Team, and continue thinking at your own pace.</p></div><Link className="workspace-add-button" href="/partners"><MessageSquare size={14} /> Start a conversation</Link></div>
-            <div className="conversation-controls"><div className="conversation-role-filters" role="group" aria-label="Filter conversations by AI Team role"><button type="button" className={conversationRoleFilter === "all" ? "selected" : ""} onClick={() => setConversationRoleFilter("all")}>All Conversations</button>{conversationRoles.map(role => <button type="button" key={role.id} className={conversationRoleFilter === role.id ? "selected" : ""} onClick={() => setConversationRoleFilter(role.id)}>{role.label}</button>)}</div><label className="workspace-search"><Search size={14} /><span className="sr-only">Search conversation titles and messages</span><input value={conversationSearch} onChange={event => setConversationSearch(event.target.value)} placeholder="Search conversations" /></label></div>
+          {tab === "Conversations" && <section className="workspace-list-view conversation-history-view"><div className="list-view-heading"><div><span className="panel-kicker">AI PARTNER HISTORY</span><h2>All Conversations</h2><p>Return to a question, review the answer, and continue thinking at your own pace.</p></div><Link className="workspace-add-button" href="/partners"><MessageSquare size={14} /> Start a conversation</Link></div>
+            <div className="conversation-controls">{!SIMPLE_MODE && <div className="conversation-role-filters" role="group" aria-label="Filter conversations by AI Partner role"><button type="button" className={conversationRoleFilter === "all" ? "selected" : ""} onClick={() => setConversationRoleFilter("all")}>All Conversations</button>{conversationRoles.map(role => <button type="button" key={role.id} className={conversationRoleFilter === role.id ? "selected" : ""} onClick={() => setConversationRoleFilter(role.id)}>{role.label}</button>)}</div>}<label className="workspace-search"><Search size={14} /><span className="sr-only">Search conversation titles and messages</span><input value={conversationSearch} onChange={event => setConversationSearch(event.target.value)} placeholder="Search conversations" /></label></div>
             {conversationStatus === "loading" && <div className="workspace-loading"><span className="workspace-loading-dot" /> Loading conversations…</div>}
-            {conversationStatus === "sign_in" && <div className="workspace-empty-state list-empty"><span><MessageSquare size={19} /></span><h3>Sign in to view your conversations.</h3><p>{conversationError}</p><Link href="/login?next=%2Fworkspace">Sign in <ArrowRight size={13} /></Link></div>}
+            {conversationStatus === "sign_in" && <div className="workspace-empty-state list-empty"><span><MessageSquare size={19} /></span><h3>Sign in to view your conversations.</h3><p>Sign in to view your account conversations.</p><Link href="/login?next=%2Fworkspace">Sign in <ArrowRight size={13} /></Link></div>}
             {conversationStatus === "unavailable" && <div className="workspace-empty-state list-empty"><span><BookOpen size={19} /></span><h3>Conversation storage needs setup.</h3><p>{conversationError} Run <code>supabase/migrations/0002_ai_pilot_conversations.sql</code> after migration 0001.</p></div>}
             {conversationStatus === "error" && <p className="workspace-error" role="alert">{conversationError}</p>}
-            {conversationStatus === "ready" && conversations.length === 0 && <div className="workspace-empty-state list-empty"><span><MessageSquare size={19} /></span><h3>{conversationSearch.trim() || conversationRoleFilter !== "all" ? "No matching conversations." : "Your conversations will appear here."}</h3><p>{conversationSearch.trim() || conversationRoleFilter !== "all" ? "Try another search or AI Team role filter." : "Start with an idea, explore it with the AI Team, and return whenever you want to think further."}</p>{!conversationSearch.trim() && conversationRoleFilter === "all" && <Link href="/partners">Explore the AI Team <ArrowRight size={13} /></Link>}</div>}
-            {conversationStatus === "ready" && conversations.length > 0 && <div className="conversation-history-layout"><div className="conversation-record-list">{conversations.map(conversation => { const role = conversationRoles.find(item => item.id === conversation.partnerRole); return <button type="button" className={selectedConversation?.id === conversation.id ? "conversation-record selected" : "conversation-record"} key={conversation.id} onClick={() => void openConversation(conversation.id)}><span className="conversation-record-main"><b>{conversation.title}</b><small>{role?.label ?? conversation.partnerRole}{conversation.isFavorite ? " · Favorite" : ""}</small><small>{conversation.ideaId ? "Linked idea" : "AI Pilot conversation"}{conversation.projectId ? " · Linked project" : ""}</small></span><time>{formatDate(conversation.updatedAt, { dateStyle: "medium", timeStyle: "short" })}</time><ArrowRight size={14} /></button>; })}</div><section className="workspace-panel conversation-detail-panel" aria-label="Conversation details">{detailLoading ? <div className="workspace-loading"><span className="workspace-loading-dot" /> Opening conversation…</div> : detailError ? <p className="workspace-error" role="alert">{detailError}</p> : selectedConversation ? <><div className="conversation-detail-heading"><div><span className="panel-kicker">{conversationRoles.find(role => role.id === selectedConversation.partnerRole)?.label ?? selectedConversation.partnerRole}</span><h3>{selectedConversation.title}</h3><time>Updated {formatDate(selectedConversation.updatedAt, { dateStyle: "medium", timeStyle: "short" })}</time></div><div className="conversation-detail-actions"><Link className="workspace-add-button" href={`/partners?conversationId=${encodeURIComponent(selectedConversation.id)}&partner=${encodeURIComponent(selectedConversation.partnerRole)}`}>Continue in AI Team <ArrowUpRight size={13} /></Link><button type="button" className="conversation-close" aria-label="Close conversation details" onClick={() => setSelectedConversation(null)}><X size={15} /></button></div></div><div className="conversation-transcript">{selectedConversation.messages.map(message => <article className={message.role === "user" ? "conversation-transcript-message user" : "conversation-transcript-message assistant"} key={message.id}><div className="conversation-message-meta"><b>{message.role === "user" ? "You" : conversationRoles.find(role => role.id === selectedConversation.partnerRole)?.label ?? "AI Team"}</b><time>{formatDate(message.createdAt, { dateStyle: "medium", timeStyle: "short" })}</time></div>{message.kind === "idea" && <span className="conversation-kind">Starting idea</span>}{message.role === "assistant" ? <MarkdownContent content={message.content} /> : <p className="conversation-user-content">{message.content}</p>}{message.role === "user" && message.status === "failed" && <p className="conversation-message-status failed">AI response failed. Your question is saved; open AI Team to try again.</p>}{message.role === "user" && message.status === "save_failed" && <p className="conversation-message-status failed">The AI reply could not be saved. Retry saving from the open AI Pilot page.</p>}{message.role === "user" && message.status === "pending" && <p className="conversation-message-status">Waiting for the AI response. Reopen AI Team if the request was interrupted.</p>}</article>)}</div><form className="conversation-follow-up" onSubmit={submitConversationFollowUp}><label className="sr-only" htmlFor="workspace-conversation-follow-up">Continue this conversation</label><textarea id="workspace-conversation-follow-up" value={followUpDraft} onChange={event => { setFollowUpDraft(event.target.value); setFollowUpError(""); setFollowUpNotice(""); }} onKeyDown={event => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} maxLength={1000} rows={2} placeholder="Ask a follow-up question…" disabled={followUpLoading} /><div className="conversation-follow-up-footer"><span>{followUpDraft.length}/1000 · Enter to send, Shift+Enter for a new line</span><button type="submit" disabled={!followUpDraft.trim() || followUpLoading}>{followUpLoading ? "Thinking…" : "Send follow-up"}<ArrowRight size={13} /></button></div>{followUpError && <p className="conversation-follow-up-error" role="alert">{followUpError}</p>}{followUpNotice && <p className="conversation-follow-up-notice" role="status">{followUpNotice}</p>}</form></> : <div className="workspace-empty-state conversation-detail-empty"><span><BookOpen size={19} /></span><h3>Choose a conversation.</h3><p>Open a record to read its full exchange.</p></div>}</section></div>}
+            {conversationStatus === "ready" && conversations.length === 0 && <div className="workspace-empty-state list-empty"><span><MessageSquare size={19} /></span><h3>{conversationSearch.trim() || conversationRoleFilter !== "all" ? "No matching conversations." : "Your conversations will appear here."}</h3><p>{conversationSearch.trim() || conversationRoleFilter !== "all" ? "Try another search." : "Start with an idea, explore it with the AI Partner, and return whenever you want to think further."}</p>{!conversationSearch.trim() && conversationRoleFilter === "all" && <Link href="/partners">Explore the AI Partner <ArrowRight size={13} /></Link>}</div>}
+            {conversationStatus === "ready" && conversations.length > 0 && <div className="conversation-history-layout"><div className="conversation-record-list">{conversations.map(conversation => <button type="button" className={selectedConversation?.id === conversation.id ? "conversation-record selected" : "conversation-record"} key={conversation.id} onClick={() => void openConversation(conversation.id)}><span className="conversation-record-main"><b>{conversation.title}</b><small>{ui("partner")}{conversation.isFavorite ? " · Favorite" : ""}</small><small>{conversation.ideaId ? "Linked idea" : "AI Partner conversation"}{conversation.projectId ? " · Linked project" : ""}</small></span><time>{formatDate(conversation.updatedAt, { dateStyle: "medium", timeStyle: "short" })}</time><ArrowRight size={14} /></button>)}</div><section className="workspace-panel conversation-detail-panel" aria-label="Conversation details">{detailLoading ? <div className="workspace-loading"><span className="workspace-loading-dot" /> Opening conversation…</div> : detailError ? <p className="workspace-error" role="alert">{detailError}</p> : selectedConversation ? <><div className="conversation-detail-heading"><div><span className="panel-kicker">{ui("partner")}</span><h3>{selectedConversation.title}</h3><time>Updated {formatDate(selectedConversation.updatedAt, { dateStyle: "medium", timeStyle: "short" })}</time></div><div className="conversation-detail-actions"><Link className="workspace-add-button" href={`/partners?conversationId=${encodeURIComponent(selectedConversation.id)}&partner=${encodeURIComponent(selectedConversation.partnerRole)}`}>Continue in AI Partner <ArrowUpRight size={13} /></Link><button type="button" className="conversation-close" aria-label="Close conversation details" onClick={() => setSelectedConversation(null)}><X size={15} /></button></div></div><div className="conversation-transcript">{selectedConversation.messages.map(message => <article className={message.role === "user" ? "conversation-transcript-message user" : "conversation-transcript-message assistant"} key={message.id}><div className="conversation-message-meta"><b>{message.role === "user" ? ui("you") : ui("partner")}</b><time>{formatDate(message.createdAt, { dateStyle: "medium", timeStyle: "short" })}</time></div>{message.kind === "idea" && <span className="conversation-kind">Starting idea</span>}{message.role === "assistant" ? <MarkdownContent content={message.content} /> : <p className="conversation-user-content">{message.content}</p>}{message.role === "user" && message.status === "failed" && <p className="conversation-message-status failed">AI response failed. Your question is saved; open AI Partner to try again.</p>}{message.role === "user" && message.status === "save_failed" && <p className="conversation-message-status failed">The AI reply could not be saved. Retry saving from the open AI Partner page.</p>}{message.role === "user" && message.status === "pending" && <p className="conversation-message-status">Waiting for the AI response. Reopen AI Partner if the request was interrupted.</p>}</article>)}</div><form className="conversation-follow-up" onSubmit={submitConversationFollowUp}><label className="sr-only" htmlFor="workspace-conversation-follow-up">Continue this conversation</label><textarea id="workspace-conversation-follow-up" value={followUpDraft} onChange={event => { setFollowUpDraft(event.target.value); setFollowUpError(""); setFollowUpNotice(""); }} onKeyDown={event => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} maxLength={1000} rows={2} placeholder="Ask a follow-up question…" disabled={followUpLoading} /><div className="conversation-follow-up-footer"><span>{followUpDraft.length}/1000 · Enter to send, Shift+Enter for a new line</span><button type="submit" disabled={!followUpDraft.trim() || followUpLoading}>{followUpLoading ? "Thinking…" : "Send follow-up"}<ArrowRight size={13} /></button></div>{followUpError && <p className="conversation-follow-up-error" role="alert">{followUpError}</p>}{followUpNotice && <p className="conversation-follow-up-notice" role="status">{followUpNotice}</p>}</form></> : <div className="workspace-empty-state conversation-detail-empty"><span><BookOpen size={19} /></span><h3>Choose a conversation.</h3><p>Open a record to read its full exchange.</p></div>}</section></div>}
           </section>}
         </>}
       </div>

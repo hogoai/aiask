@@ -1,7 +1,7 @@
 import { PARTNER_ROLE_IDS, PARTNER_ROLE_ID, type PartnerRole } from "../ai/contracts";
 import { dailyQuestionRole } from "../workspace/daily-question";
 import type { PlannerTodo } from "../workspace/browser-records";
-import type { OwnedSourceObservation, ProactiveCase, SourceSnapshot, TriggerDetection, TriggerType, WorkflowState } from "./contracts";
+import { type OwnedSourceObservation, type ProactiveCase, type ProactiveCategory, type SourceSnapshot, type TriggerDetection, type TriggerType, type WorkflowSettings, type WorkflowState } from "./contracts";
 
 export const DEADLINE_HORIZON_DAYS = 3;
 export const QUESTION_COOLDOWN_MS = 24 * 60 * 60 * 1000;
@@ -14,7 +14,25 @@ export const triggerRole = {
   source_linked: PARTNER_ROLE_ID.guide,
   calendar_prepare: PARTNER_ROLE_ID.planner,
   calendar_review: PARTNER_ROLE_ID.actionPartner,
+  calendar_conflict: PARTNER_ROLE_ID.planner,
+  idea_opportunity: PARTNER_ROLE_ID.guide,
 } as const satisfies Record<TriggerType, PartnerRole>;
+
+export function triggerCategory(type: TriggerType, sourceType: OwnedSourceObservation["source"]["type"]): ProactiveCategory {
+  if (type === "blocker_followup" || type === "followup_due") return "followups";
+  if (type === "calendar_prepare" || type === "calendar_review" || sourceType === "calendar") return "calendar";
+  if (type === "calendar_conflict") return "calendar";
+  if (sourceType === "task") return "deadlines";
+  return "followups";
+}
+
+export function isWorkflowCategoryEnabled(settings: WorkflowSettings, category: ProactiveCategory) {
+  return settings.notificationCategories === undefined || settings.notificationCategories.includes(category);
+}
+
+export function dailyQuestionLimit(settings: WorkflowSettings) {
+  return settings.maxQuestionsPerDay ?? 1;
+}
 
 export class WorkflowError extends Error {
   constructor(readonly code: string) { super(code); this.name = "WorkflowError"; }
@@ -77,19 +95,22 @@ export function sourceSnapshot({ source }: OwnedSourceObservation): SourceSnapsh
     return taskSnapshot(source.record);
   }
   if (source.type === "idea") {
-    const { text, nextStep, status } = source.record;
-    return { title: text, dueDate: null, completed: status === "Done", revision: JSON.stringify([text, nextStep ?? null, status ?? "Saved"]) };
+  const { text, nextStep, status, updatedAt, progressUpdatedAt } = source.record;
+    return { title: text, dueDate: null, completed: status === "Done", revision: JSON.stringify([text, nextStep ?? null, status ?? "Saved", updatedAt ?? null, progressUpdatedAt ?? null]) };
   }
   if (source.type === "conversation") {
     const { title, partnerRole, nextStep, perspective } = source.record;
     return { title, dueDate: null, completed: false, revision: JSON.stringify([title, partnerRole, nextStep, perspective]) };
   }
-  const { title, scheduledDate, scheduledTime } = source.record;
-  return { title, dueDate: scheduledDate, completed: source.record.completed ?? false, revision: JSON.stringify([title, scheduledDate, scheduledTime, source.record.completed ?? false]) };
+  const { title, scheduledDate, scheduledTime, scheduleResolutionStatus, timezoneName, todoId, sourceDocumentId, priority, updatedAt, version } = source.record;
+  return { title, dueDate: scheduledDate, completed: source.record.completed ?? false,
+    revision: JSON.stringify([title, scheduledDate, scheduledTime, source.record.completed ?? false, scheduleResolutionStatus ?? null, timezoneName ?? null, todoId ?? null, sourceDocumentId ?? null, priority ?? null, updatedAt ?? null, version ?? null]),
+    priority: source.record.priority };
 }
 /** A projection, not an ownership assertion. Safe to use when comparing an unapproved browser record. */
-export function taskSnapshot({ title, dueDate, status, priority }: PlannerTodo): SourceSnapshot {
-  return { title, dueDate: dueDate || null, completed: status === "Done", revision: JSON.stringify([title, dueDate, status, priority ?? null]) };
+export function taskSnapshot({ title, dueDate, status, priority, updatedAt, remindAt, reminderPending, version }: PlannerTodo): SourceSnapshot {
+  return { title, dueDate: dueDate || null, completed: status === "Done",
+    revision: JSON.stringify([title, dueDate, status, priority ?? null, updatedAt ?? null, remindAt ?? null, reminderPending ?? null, version ?? null]), priority };
 }
 export function isQuotation(title: string) { return /\b(?:quote|quotation)\b/i.test(title); }
 export function isTerminal(item: ProactiveCase) { return item.workflowStatus === "resolved" || item.workflowStatus === "dismissed"; }
@@ -100,7 +121,8 @@ export function detectTriggers(state: WorkflowState, observations: readonly Owne
   assertObservations(state.ownerId, observations);
   const triggers: TriggerDetection["triggers"] = [];
   const completedCaseIds: string[] = [];
-  const today = Date.parse(zonedDateKey(now, state.settings.timeZone));
+  const todayKey = zonedDateKey(now, state.settings.timeZone);
+  const today = Date.parse(todayKey);
   for (const observation of observations) {
     const { source } = observation;
     const snapshot = sourceSnapshot(observation);
@@ -109,16 +131,20 @@ export function detectTriggers(state: WorkflowState, observations: readonly Owne
       if (existing && !isTerminal(existing)) completedCaseIds.push(existing.id);
       continue;
     }
-    if (existing && isTerminal(existing)) continue;
     const add = (type: TriggerType, identity: unknown, reason: string) => {
+      // Source updates still invalidate stale questions even when that category is muted.
+      if (type !== "source_updated" && !isWorkflowCategoryEnabled(state.settings, triggerCategory(type, source.type))) return;
       const key = JSON.stringify([source.type, source.record.id, type, identity]);
       if (!existing?.handledTriggers.includes(key)) triggers.push({ sourceType: source.type, sourceId: source.record.id, type, key, reason, snapshot });
     };
     // Reconcile source changes even when proactive prompts are disabled. Do not wake a future snooze.
     if (existing && snapshot.revision !== existing.sourceSnapshot.revision) {
+      // Manually connected follow-ups retain the existing explicit restart boundary.
+      if (isTerminal(existing) && existing.memory.history.some(entry => entry.event === "source_linked")) continue;
       add("source_updated", existing.sourceVersion + 1, "The linked source changed; the previous question may no longer apply.");
       continue;
     }
+    if (existing && isTerminal(existing)) continue;
     if (!state.settings.enabled) continue;
     if (existing) {
       if (existing.workflowStatus === "snoozed" || existing.workflowStatus === "waiting_for_followup") {
@@ -135,12 +161,40 @@ export function detectTriggers(state: WorkflowState, observations: readonly Owne
       continue;
     }
     if (source.type === "calendar") {
+      const conflicting = observations
+        .filter(entry => entry.source.type === "calendar" && entry.source.record.id !== source.record.id)
+        .map(entry => entry.source.type === "calendar" ? entry.source.record : null)
+        .find(other => other && other.scheduledDate === source.record.scheduledDate && other.scheduledTime !== null &&
+          other.scheduledTime === source.record.scheduledTime && source.record.id < other.id && other.completed !== true);
+      if (conflicting && source.record.completed !== true && source.record.scheduledDate >= todayKey) {
+        add("calendar_conflict", [conflicting.id, conflicting.title, conflicting.scheduledDate, conflicting.scheduledTime],
+          `This event shares a start time with “${conflicting.title}”. Review whether both events can fit.`);
+      }
       const days = (Date.parse(source.record.scheduledDate) - today) / 86_400_000;
-      if (days < 0 && days >= -7) add("calendar_review", source.record.scheduledDate, "This event has passed; review outcomes and next steps.");
-      else if (days >= 0 && days <= 3) add("calendar_prepare", source.record.scheduledDate, "This event is within three days; check preparation.");
+      const travelPlan = /\b(trip|travel|journey|flight|reise|flug|urlaub)\b|出行|旅行|旅程/i.test(source.record.title);
+      if (days >= 0 && days <= 3 && source.record.completed !== true &&
+        (source.record.scheduleResolutionStatus === "needs_review" || travelPlan)) {
+        const reason = source.record.scheduleResolutionStatus === "needs_review"
+          ? "The event is approaching, and its time or time zone still needs review."
+          : "This trip is coming up. Consider checking travel details and any preparation already in your To-do.";
+        add("calendar_prepare", [source.record.scheduledDate, source.record.scheduledTime, source.record.scheduleResolutionStatus], reason);
+      }
       continue;
     }
-    if (source.type !== "task") continue; // Calendar/Idea contracts are reserved; Phase 1 initial triggers are task-only.
+    if (source.type === "idea") {
+      if (source.record.status !== "In progress") continue;
+      const nextStep = source.record.nextStep?.trim() ?? "";
+      const lastActivity = source.record.progressUpdatedAt ?? source.record.updatedAt ?? source.record.createdAt;
+      const activityDate = lastActivity.slice(0, 10);
+      const quietDays = isDateKey(activityDate) ? (Date.parse(todayKey) - Date.parse(activityDate)) / 86_400_000 : 0;
+      if (!nextStep || quietDays >= 14) {
+        add("idea_opportunity", !nextStep ? "next-step-missing" : activityDate,
+          !nextStep ? "This idea is marked In progress but has no next step saved."
+            : "There has been no recorded progress for at least two weeks. Consider revisiting the next step.");
+      }
+      continue;
+    }
+    if (source.type !== "task") continue;
     if (!existing && observation.taskCreated && (!source.record.dueDate || isQuotation(source.record.title))) {
       add("task_needs_clarification", "created", isQuotation(source.record.title)
         ? "A newly created quotation task may need its drawings and technical requirements clarified."

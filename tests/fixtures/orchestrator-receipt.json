@@ -1,0 +1,20 @@
+{
+  "clock": "2026-12-20T12:00:00.000Z",
+  "timezone": "Europe/Berlin",
+  "document": {
+    "title": "Synthetic Werkzeugmarkt receipt",
+    "fields": { "document type": "receipt", "merchant": "Werkzeugmarkt Beispiel", "net amount": "20.00 EUR", "vat rate": "19%", "vat": "3.80 EUR", "gross amount": "23.80 EUR", "currency": "EUR" },
+    "lineItems": [
+      { "description": "Schrauben M6", "quantity": "2", "unitPrice": "4.50", "amount": "9.00" },
+      { "description": "Winkel 40 mm", "quantity": "1", "unitPrice": "14.80", "amount": "14.80" }
+    ]
+  },
+  "conflictingObservation": { "description": "Schrauben M6", "quantity": "2", "unitPrice": "4.40", "amount": "9.00" },
+  "history": ["把收据明细列成表格", "请生成可以下载的EXCEL文件", "当然要把数值写进去呀"],
+  "requests": {
+    "zh": "把这张收据做成 Excel，然后按商品行总金额降序排列",
+    "en": "Convert this receipt to Excel and sort items by line amount descending",
+    "de": "Erstelle eine Excel-Datei aus diesem Beleg und sortiere nach Positionsbetrag absteigend"
+  },
+  "scenarios": ["direct_conversion", "table_then_download", "populate_blank", "translate_and_sort", "repeat_operation", "clarify_and_continue", "cross_conversation_retrieval", "conflicting_amount", "revoked_authorization", "semantic_xlsx_verification"]
+}

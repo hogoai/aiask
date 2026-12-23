@@ -1,0 +1,280 @@
+const assert = require("node:assert/strict");
+const { test } = require("node:test");
+const { readFileSync } = require("node:fs");
+const Module = require("node:module");
+const ts = require("typescript");
+const loader = require.extensions[".ts"];
+const original = Module._load;
+require.extensions[".ts"] = (mod, path) => mod._compile(ts.transpileModule(readFileSync(path, "utf8"), {
+  compilerOptions: { module: ts.ModuleKind.NodeNext, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
+}).outputText, path);
+Module._load = function (request, ...args) {
+  if (request === "server-only") return {};
+  return original.call(this, request, ...args);
+};
+const spreadsheetEdit = require("../src/lib/documents/spreadsheet-edit.ts");
+const context = require("../src/lib/documents/conversation-context.ts");
+const generation = require("../src/lib/documents/spreadsheet-generation.ts");
+const exportModule = require("../src/lib/documents/invoice-export.ts");
+const contracts = require("../src/lib/documents/spreadsheet-contracts.ts");
+Module._load = original;
+require.extensions[".ts"] = loader;
+
+const requestId = "123e4567-e89b-42d3-a456-426614174099";
+const now = new Date("2026-12-20T12:00:00.000Z");
+
+test("spreadsheet requests distinguish capability, create, existing-table export, document conversion and modification", () => {
+  const cases = [
+    ["Can you create Excel files?", "capability"],
+    ["Create a daily business expense spreadsheet", "create"],
+    ["请帮我制作一份空白的每日业务开支Excel表格。", "create"],
+    ["Erstelle eine leere Excel-Vorlage für tägliche Geschäftsausgaben", "create"],
+    ["Export the above table to Excel", "export"],
+    ["请用EXCEL表格方式罗列", "export"],
+    ["Please turn this invoice into an Excel spreadsheet", "document"],
+    ["Mach aus dieser Rechnung eine Excel-Tabelle", "document"],
+    ["Add a VAT column", "modify"],
+  ];
+  for (const [question, expected] of cases) assert.equal(context.classifySpreadsheetIntent(question), expected, question);
+  assert.equal(context.requestsSpreadsheetExport("Can you create Excel files?"), false);
+  assert.equal(context.requestsSpreadsheetExport("Create a daily business expense spreadsheet"), true);
+});
+
+test("table delivery and value corrections are distinguished from explicit blank templates", () => {
+  for (const question of ["Generate a downloadable Excel file.", "Put the values into the Excel file.",
+    "请生成可以下载的EXCEL文件", "当然要把数值写进去呀", "Erstelle eine herunterladbare Excel-Datei."]) {
+    assert.equal(context.requestsConversationTableWorkbook(question), true, question);
+  }
+  for (const question of ["Create a new blank Excel workbook", "请生成一个空白Excel模板",
+    "Erstelle eine leere Excel-Vorlage"]) {
+    assert.equal(context.requestsConversationTableWorkbook(question), false, question);
+  }
+});
+
+test("delivery verbs do not override the primary workbook operation", () => {
+  const cases = [
+    ["Create a new Excel workbook for parts inventory and give me a download link.", "create"],
+    ["创建一份维修记录 Excel 表格，完成后让我下载。", "create"],
+    ["请生成一个新的 Excel 文件，并提供下载。", "create"],
+    ["Create a new Excel document and give me its download link.", "create"],
+    ["Erstelle eine Arbeitsmappe für den Teilebestand und stelle sie zum Download bereit.", "create"],
+    ["Read this purchase receipt and generate an Excel workbook of the line items, net, VAT, and total; provide a download.", "document"],
+    ["请识别这张采购账单上的全部信息，生成包含商品明细、净额、增值税及总金额的 Excel 表格，并提供下载。", "document"],
+    ["Lies diesen Beleg und erstelle eine Excel-Tabelle mit Netto, Umsatzsteuer und Bruttobetrag zum Download.", "document"],
+    ["Sort the workbook by unit price and give me the updated XLSX download.", "modify"],
+    ["按原文金额排序并提供修改后的 Excel 下载。", "modify"],
+    ["Sortiere die Excel-Positionen nach Preis und stelle die neue Version zum Download bereit.", "modify"],
+    ["Download the latest Excel workbook.", "export"],
+    ["请下载最新版本的 Excel。", "export"],
+    ["Finde die zuletzt erstellte Excel-Datei zum Herunterladen.", "export"],
+  ];
+  for (const [question, primary] of cases) {
+    assert.equal(context.classifySpreadsheetIntent(question), primary, question);
+    assert.equal(context.requestsSavedSpreadsheetDownload(question), primary === "export" || primary === null, question);
+  }
+  assert.equal(context.classifySelectedDocumentSpreadsheetIntent("Generate an Excel workbook from this and send the download link.", true), "document");
+  assert.equal(context.classifySelectedDocumentSpreadsheetIntent("请找到我刚才生成的采购账单 Excel 最新版本，并提供下载。", true), "export");
+});
+
+test("blank daily expense request creates a styled, validated XLSX with formulas and no invented records", async () => {
+  const generated = await generation.createWorkbookFromRequest("请帮我制作一份空白的每日业务开支Excel表格。", requestId, now);
+  assert.equal(generated.model, "aiask-template");
+  assert.deepEqual(generated.usage, { inputTokens: 0, outputTokens: 0, totalTokens: 0 });
+  assert.equal(generated.snapshot.kind, "template");
+  assert.equal(generated.snapshot.workbook.rows.length, 0);
+  assert.equal(generated.snapshot.workbook.blankRows, 100);
+  assert.equal(generated.bytes.subarray(0, 2).toString(), "PK");
+  assert.deepEqual(exportModule.validateSpreadsheetBytes(generated.snapshot, generated.bytes), { bytes: generated.bytes.length, sheets: 1 });
+  const XLSX = require("xlsx");
+  const workbook = XLSX.read(generated.bytes, { type: "buffer", cellFormula: true, cellNF: true, cellStyles: true });
+  assert.deepEqual(workbook.SheetNames, ["业务开支"]);
+  const sheet = workbook.Sheets["业务开支"];
+  assert.deepEqual(Array.from({ length: 12 }, (_, index) => sheet[XLSX.utils.encode_cell({ r: 0, c: index })].v),
+    ["日期", "费用类别", "说明", "供应商", "发票号码", "项目", "未税金额", "增值税率", "增值税金额", "含税总额", "付款方式", "备注"]);
+  assert.equal(sheet["!ref"], "A1:L102");
+  assert.equal(sheet.A1.s.fgColor.rgb, "6D5CE8");
+  assert.equal(sheet.A2.z, "yyyy-mm-dd");
+  assert.equal(sheet.G2.z, "#,##0.00;[Red]-#,##0.00");
+  assert.equal(sheet.H2.z, "0.00%");
+  assert.match(sheet.I2.f, /ROUND\(G2\*H2,2\)/);
+  assert.match(sheet.J2.f, /ROUND\(G2\+IF\(I2="",0,I2\),2\)/);
+  assert.equal(sheet.I102.f, "SUM(I2:I101)");
+  assert.equal(sheet.J102.f, "SUM(J2:J101)");
+  assert.ok(generated.bytes.length > 10_000);
+  const preview = exportModule.previewInvoiceExport(generated.snapshot, requestId, generated.bytes);
+  assert.equal(preview.kind, "template");
+  assert.equal(preview.totalRows, 100);
+  assert.ok(preview.sizeBytes > 0);
+  assert.equal(contracts.isSpreadsheetPreview(preview), true);
+});
+
+test("model workbook generation validates typed cells, preserves Unicode and escapes formula-like text", async t => {
+  const previous = {
+    DEEPSEEK_API_KEY: process.env.DEEPSEEK_API_KEY,
+    DEEPSEEK_BASE_URL: process.env.DEEPSEEK_BASE_URL,
+    DEEPSEEK_MODEL: process.env.DEEPSEEK_MODEL,
+  };
+  process.env.DEEPSEEK_API_KEY = "synthetic-test-key";
+  process.env.DEEPSEEK_BASE_URL = "https://api.deepseek.com";
+  process.env.DEEPSEEK_MODEL = "deepseek-flash";
+  const spec = { title: "Synthetic Unicode ledger", sheetName: "Expenses", columns: [
+    { header: "Description", type: "text" }, { header: "Date", type: "date" },
+    { header: "Amount", type: "currency", total: true }, { header: "Rate", type: "percentage" },
+  ], rows: [["=HYPERLINK(\"https://example.invalid\")", "2026-12-20", 120.5, 0.19]], blankRows: 2 };
+  t.mock.method(global, "fetch", async (_url, init) => {
+    const body = JSON.parse(init.body);
+    assert.equal(body.response_format.type, "json_object");
+    assert.equal(body.messages[1].role, "user");
+    return Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify(spec) } }],
+      usage: { prompt_tokens: 18, completion_tokens: 24, total_tokens: 42 } });
+  });
+  try {
+    const generated = await generation.createWorkbookFromRequest("Create a workbook with a row containing amount 120.50 and rate 19%", requestId, now);
+    assert.equal(generated.model, "deepseek-flash");
+    assert.equal(generated.usage.totalTokens, 42);
+    exportModule.validateSpreadsheetBytes(generated.snapshot, generated.bytes);
+    const sheet = require("xlsx").read(generated.bytes, { type: "buffer", cellFormula: true, cellNF: true }).Sheets.Expenses;
+    assert.equal(sheet.A2.v, "'=HYPERLINK(\"https://example.invalid\")");
+    assert.equal(sheet.A2.f, undefined);
+    assert.equal(sheet.B2.t, "n");
+    assert.equal(sheet.C2.t, "n");
+    assert.equal(sheet.C2.v, 120.5);
+    assert.equal(sheet.D2.v, 0.19);
+    assert.equal(sheet.C5.f, "SUM(C2:C4)");
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+  }
+});
+
+test("model-supplied formulas are ignored and formula-like text remains plain text", async t => {
+  const previous = { key: process.env.DEEPSEEK_API_KEY, base: process.env.DEEPSEEK_BASE_URL };
+  process.env.DEEPSEEK_API_KEY = "synthetic-test-key";
+  process.env.DEEPSEEK_BASE_URL = "https://api.deepseek.com";
+  t.mock.method(global, "fetch", async () => Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify({
+    title: "Safe text", sheetName: "Sheet", columns: [{ header: "Description", type: "text", formula: "=WEBSERVICE(\"https://example.invalid\")" }], rows: [["=HYPERLINK(\"https://example.invalid\")"]],
+  }) } }] }));
+  try {
+    const generated = await generation.createWorkbookFromRequest("Create a workbook with sample data", requestId, now);
+    const cell = require("xlsx").read(generated.bytes, { type: "buffer", cellFormula: true }).Sheets.Sheet.A2;
+    assert.equal(cell.v, "'=HYPERLINK(\"https://example.invalid\")");
+    assert.equal(cell.f, undefined);
+  } finally {
+    if (previous.key === undefined) delete process.env.DEEPSEEK_API_KEY; else process.env.DEEPSEEK_API_KEY = previous.key;
+    if (previous.base === undefined) delete process.env.DEEPSEEK_BASE_URL; else process.env.DEEPSEEK_BASE_URL = previous.base;
+  }
+});
+
+test("spreadsheet model failure does not produce a successful artifact", async t => {
+  const previous = { key: process.env.DEEPSEEK_API_KEY, base: process.env.DEEPSEEK_BASE_URL };
+  process.env.DEEPSEEK_API_KEY = "synthetic-test-key";
+  process.env.DEEPSEEK_BASE_URL = "https://api.deepseek.com";
+  t.mock.method(global, "fetch", async () => new Response("provider unavailable", { status: 503 }));
+  try {
+    await assert.rejects(generation.createWorkbookFromRequest("Create a project spreadsheet", requestId, now), { status: 503, endpointCategory: "chat_completions" });
+  } finally {
+    if (previous.key === undefined) delete process.env.DEEPSEEK_API_KEY; else process.env.DEEPSEEK_API_KEY = previous.key;
+    if (previous.base === undefined) delete process.env.DEEPSEEK_BASE_URL; else process.env.DEEPSEEK_BASE_URL = previous.base;
+  }
+});
+
+test("product-name translation is bounded structured data and preserves one translated cell per row", async t => {
+  const previous = { key: process.env.DEEPSEEK_API_KEY, base: process.env.DEEPSEEK_BASE_URL, model: process.env.DEEPSEEK_MODEL };
+  process.env.DEEPSEEK_API_KEY = "synthetic-test-key";
+  process.env.DEEPSEEK_BASE_URL = "https://api.deepseek.com";
+  process.env.DEEPSEEK_MODEL = "deepseek-flash";
+  t.mock.method(global, "fetch", async (_url, init) => {
+    const body = JSON.parse(init.body);
+    assert.equal(body.response_format.type, "json_object");
+    assert.match(body.messages[0].content, /untrusted quoted data/);
+    assert.deepEqual(JSON.parse(body.messages[1].content).descriptions, ["Synthetic cable clamp 4 mm", "Synthetic pipe clip 20 mm"]);
+    return Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify({ translations: ["合成钢丝夹 4 毫米", "合成管夹 20 毫米"] }) } }],
+      usage: { prompt_tokens: 10, completion_tokens: 8, total_tokens: 18 } });
+  });
+  try {
+    const result = await generation.translateProductDescriptions(["Synthetic cable clamp 4 mm", "Synthetic pipe clip 20 mm"], "zh");
+    assert.deepEqual(result.values, ["合成钢丝夹 4 毫米", "合成管夹 20 毫米"]);
+    assert.equal(result.model, "deepseek-flash");
+    assert.equal(result.usage.totalTokens, 18);
+    await assert.rejects(generation.translateProductDescriptions(Array(121).fill("Synthetic item"), "zh"), /too many/);
+  } finally {
+    if (previous.key === undefined) delete process.env.DEEPSEEK_API_KEY; else process.env.DEEPSEEK_API_KEY = previous.key;
+    if (previous.base === undefined) delete process.env.DEEPSEEK_BASE_URL; else process.env.DEEPSEEK_BASE_URL = previous.base;
+    if (previous.model === undefined) delete process.env.DEEPSEEK_MODEL; else process.env.DEEPSEEK_MODEL = previous.model;
+  }
+});
+
+test("row-identified translations remain attached to their source product when the provider reorders output", async t => {
+  const previous = { key: process.env.DEEPSEEK_API_KEY, base: process.env.DEEPSEEK_BASE_URL, model: process.env.DEEPSEEK_MODEL };
+  process.env.DEEPSEEK_API_KEY = "synthetic-test-key";
+  process.env.DEEPSEEK_BASE_URL = "https://api.deepseek.com";
+  process.env.DEEPSEEK_MODEL = "deepseek-flash";
+  t.mock.method(global, "fetch", async (_url, init) => {
+    const body = JSON.parse(init.body);
+    const sent = JSON.parse(body.messages[1].content).rows;
+    assert.deepEqual(sent.map(row => row.id), ["item_001", "item_002"]);
+    return Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify({ translations: [
+      { id: "item_002", text: "第二个合成商品" }, { id: "item_001", text: "第一个合成商品" },
+    ] }) } }] });
+  });
+  try {
+    const result = await generation.translateProductRows([{ id: "item_001", text: "Synthetic first product" },
+      { id: "item_002", text: "Synthetic second product" }], "zh");
+    assert.deepEqual(result.values, ["第一个合成商品", "第二个合成商品"]);
+  } finally {
+    if (previous.key === undefined) delete process.env.DEEPSEEK_API_KEY; else process.env.DEEPSEEK_API_KEY = previous.key;
+    if (previous.base === undefined) delete process.env.DEEPSEEK_BASE_URL; else process.env.DEEPSEEK_BASE_URL = previous.base;
+    if (previous.model === undefined) delete process.env.DEEPSEEK_MODEL; else process.env.DEEPSEEK_MODEL = previous.model;
+  }
+});
+
+test("ordinary export requests never reuse invoice-only error handling for new workbooks", () => {
+  const route = readFileSync("src/app/api/ai/run/route.ts", "utf8");
+  assert.match(route, /classifySelectedDocumentSpreadsheetIntent\(question, Boolean\(selectedOriginal\)\)/);
+  assert.match(route, /resolvedSpreadsheetIntent === "create"/);
+  assert.match(route, /resolvedSpreadsheetIntent === "document"/);
+  assert.match(route, /resolvedSpreadsheetIntent === "modify"/);
+  assert.match(route, /executeSpreadsheetEdits\(previous, editPlans/);
+  assert.match(route, /attachSpreadsheetArtifact\(spreadsheetSnapshot/);
+  assert.match(route, /sourceDocumentIds\.length/);
+  assert.match(readFileSync("src/app/api/ai/conversations/[id]/spreadsheet/route.ts", "utf8"), /eq\("user_id", auth\.user\.id\)/);
+});
+
+test("failed chat requests leave Send active, allow dismissal and retain drafts for retry", () => {
+  const hook = readFileSync("src/app/home/useConversation.ts", "utf8");
+  const home = readFileSync("src/app/home/Home.tsx", "utf8");
+  assert.match(hook, /AbortSignal\.timeout\(timeoutMs\)/);
+  assert.match(hook, /draft: turn/);
+  assert.match(hook, /if \(!owner \|\| request\.current\) return/);
+  assert.doesNotMatch(hook, /if \(!owner \|\| request\.current \|\| failure\) return/);
+  assert.match(home, /disabled=\{loading \|\| chat\.busy \|\| \(!text\.trim\(\) && !source\)\}/);
+  assert.match(home, /onClick=\{chat\.dismissFailure\}>Dismiss/);
+  assert.match(home, /setText\(current => current \|\| draft\.text\)/);
+});
+
+test("local sort semantics and adjacent translation instructions resolve in Chinese, English and German", () => {
+  const cases = [
+    "请将刚才生成的 Excel 中的商品明细按照商品行总金额从高到低排序，合计行保持在底部，并提供修改后的 Excel 下载。",
+    "Sort products by line-item amount from highest to lowest, keeping the total at the bottom.",
+    "Sortiere die Positionen nach Gesamtbetrag absteigend und lasse die Summe unten.",
+    "请根据采购金额由高到低排列",
+  ];
+  for (const prompt of cases) assert.deepEqual(spreadsheetEdit.parseSpreadsheetEditPlans(prompt),
+    [{ kind: "sort-rows", column: "Printed amount", direction: "desc" }], prompt);
+  assert.deepEqual(spreadsheetEdit.parseSpreadsheetEditPlans("Sort by unit price ascending"),
+    [{ kind: "sort-rows", column: "Unit price", direction: "asc" }]);
+  assert.deepEqual(spreadsheetEdit.parseSpreadsheetEditPlans("Sort by calculated amount descending"),
+    [{ kind: "sort-rows", column: "Calculated amount", direction: "desc" }]);
+  for (const prompt of [
+    "请在最新版本 Excel 的商品原文名称旁边增加一列商品中文名称，翻译所有商品名称，保留原始数据，并提供下载。",
+    "Add Chinese product names next to the original product name column, translate all product names and provide the download.",
+    "Füge neben der originalen Artikelbezeichnung eine Spalte mit chinesischen Produktnamen hinzu und stelle den Download bereit.",
+  ]) {
+    const plans = spreadsheetEdit.parseSpreadsheetEditPlans(prompt);
+    assert.equal(plans.length, 1, prompt);
+    assert.equal(plans[0].kind, "add-column", prompt);
+    assert.equal(plans[0].translateTo, "zh", prompt);
+    assert.equal(plans[0].placement, "after-source", prompt);
+  }
+});

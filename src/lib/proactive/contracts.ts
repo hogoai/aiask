@@ -2,13 +2,17 @@ import type { AppLocale } from "../../i18n/config";
 import type { PartnerRole } from "../ai/contracts";
 import type { IdeaRecord, PlannerEvent, PlannerTodo } from "../workspace/browser-records";
 
+export const PROACTIVE_CATEGORIES = ["deadlines", "calendar", "followups"] as const;
+export type ProactiveCategory = typeof PROACTIVE_CATEGORIES[number];
+export const MAX_CLOUD_WORKFLOW_BYTES = 240 * 1024;
+
 export const WORKFLOW_STATUSES = [
   "pending", "waiting_for_answer", "answered", "waiting_for_followup", "snoozed", "dismissed", "resolved",
 ] as const;
 export type WorkflowStatus = typeof WORKFLOW_STATUSES[number];
 export const TRIGGER_TYPES = [
   "task_needs_clarification", "task_deadline_near", "blocker_followup", "followup_due", "source_updated",
-  "source_linked", "calendar_prepare", "calendar_review",
+  "source_linked", "calendar_prepare", "calendar_review", "calendar_conflict", "idea_opportunity",
 ] as const;
 export type TriggerType = typeof TRIGGER_TYPES[number];
 
@@ -36,11 +40,16 @@ export type SourceSnapshot = {
   dueDate: string | null;
   completed: boolean;
   revision: string;
+  priority?: "urgent" | "attention" | "onTrack";
 };
 export type WorkflowSettings = {
   enabled: boolean;
   timeZone: string;
   maxVisibleQuestions: number;
+  /** Optional for backward compatibility with existing v1 local envelopes. */
+  maxQuestionsPerDay?: number;
+  /** Missing means all supported categories are enabled for existing v1 envelopes. */
+  notificationCategories?: ProactiveCategory[];
 };
 export type WorkflowAnswer = { id: string; questionId: string; text: string; answeredAt: string };
 export type WorkflowInference = {
@@ -116,6 +125,8 @@ export type ReviewedTaskSource = {
   approvalId: string;
   approvedAt: string;
   provenance?: "user_reviewed" | "user_created";
+  /** Distinguishes an explicitly reviewed browser copy from an authenticated cloud task. */
+  sourceOrigin?: "legacy_browser" | "authenticated_cloud";
 };
 
 export type WorkflowTrigger = {
@@ -191,4 +202,5 @@ export type ProactiveInsight = {
   question: WorkflowQuestion;
   lastAnswer: WorkflowAnswer | null;
   nextFollowUpAt: string | null;
+  priorityReasons: string[];
 };

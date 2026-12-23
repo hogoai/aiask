@@ -3,7 +3,7 @@ import type { ProactiveController } from "./controller";
 import type { WorkflowStorageResult } from "./storage";
 
 export const TASK_CREATED_EVENT = "aiask:task-created";
-export type TaskCreatedEvent = { record: PlannerTodo; createdAt: string };
+export type TaskCreatedEvent = { record: PlannerTodo; createdAt: string; sourceOrigin?: "legacy_browser" | "authenticated_cloud" };
 
 /** The caller supplies fresh verified auth, never a user ID inferred from a shared browser task. */
 export async function captureCreatedTaskAfterVerification(controller: ProactiveController, event: TaskCreatedEvent, verifyOwner: () => Promise<string | null>): Promise<WorkflowStorageResult> {

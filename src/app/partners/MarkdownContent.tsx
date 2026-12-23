@@ -129,15 +129,16 @@ function parseBlocks(markdown: string): MarkdownBlock[] {
       paragraphLines.push(lines[index].trim());
       index += 1;
     }
-    blocks.push({ type: "paragraph", text: paragraphLines.join(" ") });
+    blocks.push({ type: "paragraph", text: paragraphLines.join("\n") });
   }
 
   return blocks;
 }
 
 function renderInline(text: string): ReactNode[] {
-  const pattern = /(\*\*[^*]+\*\*|__[^_]+__|~~[^~]+~~|`[^`]+`|\[[^\]]+\]\(https?:\/\/[^\s)]+\)|\*[^*\n]+\*|_[^_\n]+_)/g;
+  const pattern = /(\n|\*\*[^*]+\*\*|__[^_]+__|~~[^~]+~~|`[^`]+`|\[[^\]]+\]\(https?:\/\/[^\s)]+\)|\*[^*\n]+\*|_[^_\n]+_)/g;
   return text.split(pattern).filter(Boolean).map((part, index) => {
+    if (part === "\n") return <br key={index}/>;
     if (part.startsWith("**") && part.endsWith("**")) return <strong key={index}>{renderInline(part.slice(2, -2))}</strong>;
     if (part.startsWith("__") && part.endsWith("__")) return <strong key={index}>{renderInline(part.slice(2, -2))}</strong>;
     if (part.startsWith("~~") && part.endsWith("~~")) return <del key={index}>{renderInline(part.slice(2, -2))}</del>;

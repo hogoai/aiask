@@ -1,5 +1,5 @@
 import { createClient } from "../supabase/client";
-import type { DocumentRecord } from "./types";
+import { DOCUMENT_BUCKET, MAX_DOCUMENT_BYTES, isOfficeDocumentMimeType, type DocumentRecord } from "./types";
 
 export type DocumentSummary = Pick<DocumentRecord, "id" | "title" | "classification" | "created_at">;
 
@@ -36,4 +36,21 @@ export async function listPrivateDocumentSummaries(expectedUserId: string): Prom
     .order("created_at", { ascending: false });
   if (error) throw error;
   return (data ?? []) as DocumentSummary[];
+}
+
+/** Re-open only the selected Office source. Never persist its text in the handoff. */
+export async function selectedOfficeText(expectedUserId: string, id: string) {
+  const client = createClient();
+  await assertOwner(client, expectedUserId);
+  const { data: row, error } = await client.from("documents")
+    .select("mime_type,storage_path,file_name").eq("user_id", expectedUserId).eq("id", id).maybeSingle();
+  if (error || !row || !isOfficeDocumentMimeType(row.mime_type) || !row.storage_path?.startsWith(expectedUserId + "/" + id + "."))
+    throw new Error("The selected Office file is unavailable.");
+  const { data, error: downloadError } = await client.storage.from(DOCUMENT_BUCKET).download(row.storage_path);
+  if (downloadError || !data || !data.size || data.size > MAX_DOCUMENT_BYTES) throw new Error("Unable to read the Office file.");
+  const file = new File([data], row.file_name ?? "document", { type: row.mime_type });
+  const { hasValidSignature } = await import("./signature");
+  if (!(await hasValidSignature(file, row.mime_type))) throw new Error("The file type could not be verified.");
+  const { extractDocumentText } = await import("./extract");
+  return (await extractDocumentText(file)).text;
 }

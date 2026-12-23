@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const { readFileSync } = require("node:fs");
+const Module = require("node:module");
 const ts = require("typescript");
 const previousLoader = require.extensions[".ts"];
 require.extensions[".ts"] = (module, path) => module._compile(ts.transpileModule(readFileSync(path, "utf8"), {
@@ -15,7 +16,13 @@ require.cache[authPath] = { id: authPath, loaded: true, exports: { createClient:
 }) } };
 const adapterPath = require.resolve("../src/lib/ai/openai.ts");
 require.cache[adapterPath] = { id: adapterPath, loaded: true, exports: { runPartnerWithOpenAI: () => assert.fail("No model call for a stale account") } };
+const originalLoad = Module._load;
+Module._load = function (request, parent, isMain) {
+  if (request === "server-only") return {};
+  return originalLoad.call(this, request, parent, isMain);
+};
 const { POST } = require("../src/app/api/ai/run/route.ts");
+Module._load = originalLoad;
 if (previousLoader) require.extensions[".ts"] = previousLoader;
 else delete require.extensions[".ts"];
 
