@@ -1,6 +1,7 @@
 import type { AIWorkspaceContextSnapshot } from "./context-engine";
 import type { SpreadsheetArtifactReference, SpreadsheetPreview } from "../documents/spreadsheet-contracts";
 import type { WordSnapshot } from "../documents/word-contracts";
+import type { EmailSnapshot } from "../email/email-contracts";
 
 export const PARTNER_ROLE_ID = {
   guide: "guide",
@@ -146,6 +147,7 @@ export type AIASKOutput = {
   saved?: boolean;
   spreadsheetPreview?: SpreadsheetPreview;
   wordDocument?: WordSnapshot;
+  emailDraft?: EmailSnapshot;
   spreadsheetConversationId?: string;
   spreadsheetArtifactReference?: SpreadsheetArtifactReference;
   model?: string;
