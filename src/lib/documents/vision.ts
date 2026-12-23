@@ -194,8 +194,8 @@ export function financialDocumentSummary(fields: Record<string, string>, lineIte
   return details ? `${intro}\n${details}` : intro;
 }
 
-export async function analyzeDocument(client: Awaited<ReturnType<typeof createClient>>, owner: string,
-  id: string, question: string, context?: AIASKContext, history: PartnerFollowUpMessage[] = [], conversation = false, highDetail = false) {
+/** Read the owner's verified private original as text or page images. */
+export async function readPrivateSource(client: Awaited<ReturnType<typeof createClient>>, owner: string, id: string, question: string, highDetail = false) {
   const { data: row, error } = await client.from("documents").select("id,user_id,mime_type,byte_size,storage_path,file_name")
     .eq("user_id", owner).eq("id", id).maybeSingle();
   if (error || !row || row.user_id !== owner || row.id !== id || !row.storage_path)
@@ -233,6 +233,12 @@ export async function analyzeDocument(client: Awaited<ReturnType<typeof createCl
       throw new DocumentError(422, "Could not render the original. Try a clear photo or an unlocked PDF. No visual analysis was performed.");
     }
   }
+  return { parts, sourceBytes };
+}
+
+export async function analyzeDocument(client: Awaited<ReturnType<typeof createClient>>, owner: string,
+  id: string, question: string, context?: AIASKContext, history: PartnerFollowUpMessage[] = [], conversation = false, highDetail = false) {
+  const { parts, sourceBytes } = await readPrivateSource(client, owner, id, question, highDetail);
   const analysis = await analyzeParts(parts, question, context, history, conversation);
   return { ...analysis, sourceVersion: `sha256:${createHash("sha256").update(sourceBytes).digest("hex").slice(0, 32)}` };
 }
