@@ -338,6 +338,21 @@ test("Chinese add-column requests keep exactly the requested header", () => {
   }
 });
 
+test("document conversions translate item names only when asked", () => {
+  for (const [question, language] of [
+    ["请在baumarkt购物小票生成的明细EXCEL里加上明细物品的中文名称，再重新生成一份EXCEL表格", "zh"],
+    ["把这张小票转成Excel，附上中文品名", "zh"], ["把这张中文发票的商品翻译成英文，做成Excel", "en"],
+    ["Turn this German receipt into Excel with Chinese item names", "zh"],
+    ["Convert this receipt to Excel and translate the items into English", "en"],
+    ["Mach aus diesem Beleg eine Excel-Tabelle und übersetze die Artikel ins Deutsche", "de"],
+  ]) assert.equal(spreadsheetEdit.documentTranslationPlan(question)?.translateTo, language, question);
+  for (const question of ["把这张中文小票转成Excel", "Convert this Chinese receipt to Excel and list each item",
+    "请把这张发票的明细整理成 Excel 表格", "把小票转成Excel，不要翻译成中文"])
+    assert.equal(spreadsheetEdit.documentTranslationPlan(question), null, question);
+  assert.equal(spreadsheetEdit.parseSpreadsheetEditPlan("请在这个Excel里加上中文名称")?.translateTo, "zh");
+  assert.equal(spreadsheetEdit.parseSpreadsheetEditPlan("我想给产品加上中文名称，有什么建议"), null);
+});
+
 test("a rejected workbook specification is retried once with the reason", async t => {
   const short = { ...fruitReply, rows: [["苹果", 3]] };
   await withModelReplies(t, [short, fruitReply], async systems => {

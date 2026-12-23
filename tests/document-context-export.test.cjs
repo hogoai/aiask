@@ -163,7 +163,7 @@ test("targeted numerical self-check rereads the original and uses one validated 
   const workbook = require("xlsx").read(bytes, { type: "buffer", cellNF: true, cellStyles: true });
   const lineItems = workbook.Sheets["Line items"];
   assert.deepEqual([lineItems.D2.v, lineItems.E2.v, lineItems.F2.v, lineItems.G2.v, lineItems.H2.v], [4, 2.4, 9.6, 9.6, 0]);
-  assert.equal(lineItems.D2.z, "0.########;[Red]-0.########");
+  assert.equal(lineItems.D2.z, "General");
   assert.equal(lineItems.I2.v, "Matches");
 });
 
@@ -196,7 +196,7 @@ test("invoice XLSX preserves printed values, exposes signed differences, and hig
   const workbook = XLSX.read(bytes, { type: "buffer", cellNF: true, cellStyles: true });
   const sheet = workbook.Sheets["Line items"];
   assert.deepEqual([sheet.D2.v, sheet.E2.v, sheet.F2.v, sheet.G2.v, sheet.H2.v], [4, 2.3, 9.6, 9.2, -0.4]);
-  assert.equal(sheet.D2.z, "0.########;[Red]-0.########");
+  assert.equal(sheet.D2.z, "General");
   assert.equal(sheet.E2.z, "#,##0.00;[Red]-#,##0.00");
   assert.equal(sheet.I2.v, "Review");
   assert.equal(sheet.J2.v.includes("differs"), true);
