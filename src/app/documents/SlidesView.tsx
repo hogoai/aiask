@@ -3,7 +3,7 @@
 import { useState, type CSSProperties, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { SLIDE_COLORS, type Slide, type SlideDeck } from "../../lib/documents/slides-contracts";
-import { BOX, BULLET_INDENT, CELL_PADDING, CONTENT_CIRCLE, COVER_CIRCLES, ITEM_GAP, SLIDE_WIDTH, fitSlide, lineHeight, type Box } from "../../lib/documents/slides-layout";
+import { BOX, BULLET_INDENT, CARD_PADDING, CELL_PADDING, CONTENT_CIRCLE, COVER_CIRCLES, SLIDE_WIDTH, STEP_CIRCLE, STEP_SPACE, fitSlide, lineHeight, type Box } from "../../lib/documents/slides-layout";
 import { rightAlignedColumns } from "../../lib/documents/table-layout";
 import { wordRuns } from "../../lib/documents/word-contracts";
 import styles from "./slides-view.module.css";
@@ -19,8 +19,8 @@ function Text({ box, size, color, bold, align = "start", children }: { box: Box;
   return <div className={styles.text} style={{ ...place(box), fontSize: at(size), color, fontWeight: bold ? 700 : 400, justifyContent: align, lineHeight: lineHeight(children) }}>
     <div>{bold ? children.replace(/\*\*/g, "") : <Runs text={children}/>}</div></div>;
 }
-function List({ box, size, color, items, ordered, start = 1 }: { box: Box; size: number; color: string; items: string[]; ordered?: boolean; start?: number }) {
-  return <div role="list" className={styles.list} style={{ ...place(box), fontSize: at(size), gap: `${ITEM_GAP}em` }}>{items.map((item, index) =>
+function List({ box, size, gap, color, items, ordered, start = 1 }: { box: Box; size: number; gap: number; color: string; items: string[]; ordered?: boolean; start?: number }) {
+  return <div role="list" className={styles.list} style={{ ...place(box), fontSize: at(size), gap: `${gap}em` }}>{items.map((item, index) =>
     <div role="listitem" key={index} style={{ paddingLeft: at(BULLET_INDENT), lineHeight: lineHeight(item) }}><i style={{ color }} aria-hidden={!ordered}>{ordered ? `${start + index}.` : "•"}</i><Runs text={item}/></div>)}</div>;
 }
 const circle = ([x, y, w]: readonly [number, number, number], background: string, key: number) =>
@@ -38,11 +38,21 @@ function SlidePage({ slide, color, number }: { slide: Slide; color: SlideDeck["c
   return <div className={styles.slide}>
     {circle(CONTENT_CIRCLE, tint, 0)}
     <Text box={BOX.title} size={fit.title} color={dark} bold align="center">{slide.title}</Text>
-    {slide.layout === "bullets" && <List box={BOX.body} size={fit.text} color={main} items={slide.items} ordered={slide.ordered} start={slide.start}/>}
+    {slide.layout === "bullets" && fit.cards.length > 0 && <div role="list">{slide.items.map((item, index) =>
+      <div role="listitem" key={index} className={styles.item} style={{ ...place(fit.cards[index]), background: tint, padding: `0 ${at(CARD_PADDING)} 0 ${at(CARD_PADDING + (slide.ordered ? STEP_SPACE : 0))}`, fontSize: at(fit.text), lineHeight: lineHeight(item) }}>
+        {slide.ordered && <b className={styles.step} style={{ left: at(CARD_PADDING - 4), width: at(STEP_CIRCLE), height: at(STEP_CIRCLE), background: main }}>{(slide.start ?? 1) + index}</b>}
+        <div><Runs text={item}/></div></div>)}</div>}
+    {slide.layout === "stats" && <>
+      {slide.stats.map((stat, index) => <div key={index} className={styles.item} style={{ ...place(fit.cards[index]), background: tint, padding: `0 ${at(CARD_PADDING)}` }}>
+        <strong style={{ color: main, fontSize: at(fit.heading), lineHeight: lineHeight(stat.value) }}>{stat.value.replace(/\*\*/g, "")}</strong>
+        <div style={{ fontSize: at(fit.label ?? 16), lineHeight: lineHeight(stat.label) }}><Runs text={stat.label}/></div></div>)}
+      {slide.text.trim() && <Text box={BOX.statsText} size={fit.text} color="#22302c">{slide.text}</Text>}
+    </>}
+    {slide.layout === "bullets" && !fit.cards.length && <List box={BOX.body} gap={fit.gap} size={fit.text} color={main} items={slide.items} ordered={slide.ordered} start={slide.start}/>}
     {slide.layout === "columns" && (["left", "right"] as const).map(side => <div key={side}>
       <span className={styles.card} style={{ ...place(BOX[`${side}Card`]), background: tint }} aria-hidden="true"/>
       {slide[side].heading.trim() && <Text box={BOX[`${side}Heading`]} size={fit.heading} color={main} bold align="center">{slide[side].heading}</Text>}
-      <List box={BOX[`${side}Body`]} size={fit.text} color={main} items={slide[side].items}/>
+      <List box={BOX[`${side}Body`]} gap={fit.gap} size={fit.text} color={main} items={slide[side].items}/>
     </div>)}
     {slide.layout === "table" && <table className={styles.table} style={{ left: at(BOX.body.x), top: at(BOX.body.y), width: at(BOX.body.w), fontSize: at(fit.text) }}>
       <colgroup>{fit.widths.map((width, index) => <col key={index} style={{ width: at(width) }}/>)}</colgroup>

@@ -2,7 +2,7 @@
 .view:focus-visible { outline: 2px solid var(--brand); outline-offset: 3px; }
 .frame { container-type: inline-size; width: 100%; aspect-ratio: 16 / 9; overflow: hidden; border: 1px solid var(--edge, #d7e0dc); border-radius: 9px; }
 .slide { position: relative; width: 100%; height: 100%; overflow: hidden; background: #fff; color: #22302c; font-family: Calibri, Carlito, "Microsoft YaHei", "PingFang SC", "Noto Sans SC", Arial, sans-serif; }
-.slide :is(div, span, strong, i, th, td) { font-family: inherit; font-size: inherit; letter-spacing: normal; }
+.slide :is(div, span, strong, b, i, th, td) { font-family: inherit; font-size: inherit; letter-spacing: normal; }
 .text { position: absolute; display: flex; flex-direction: column; }
 .text > div { white-space: pre-line; overflow-wrap: anywhere; }
 .list { position: absolute; display: flex; flex-direction: column; color: inherit; }
@@ -10,6 +10,8 @@
 .list i { position: absolute; left: 0; font-style: normal; }
 .circle, .card { position: absolute; border-radius: 50%; }
 .card { border-radius: 1.7cqw; }
+.item { position: absolute; box-sizing: border-box; display: flex; flex-direction: column; justify-content: center; border-radius: 1.7cqw; overflow-wrap: anywhere; white-space: pre-line; }
+.slide .step { position: absolute; top: 50%; display: grid; place-items: center; border-radius: 50%; color: #fff; font-size: 1.875cqw; line-height: 1; transform: translateY(-50%); }
 .number { position: absolute; text-align: right; }
 .slide .number { font-size: 1.15cqw; }
 .slide .table { position: absolute; min-width: 0; max-width: none; margin: 0; border-collapse: collapse; table-layout: fixed; }
