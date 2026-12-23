@@ -29,7 +29,7 @@ Module._load = function (request, ...args) {
   if (request === "server-only") return {};
   if (request.endsWith("/supabase/server")) return { createClient: async () => supabase };
   if (request.endsWith("/supabase/config")) return { isSupabaseConfigured: () => true };
-  if (request.endsWith("/documents/generated-files")) return { keepConversationWorkbooks: async (_client, userId, id) => {
+  if (request.endsWith("/documents/generated-files")) return { keepConversationFiles: async (_client, userId, id) => {
     steps.push(["keep", { userId, id }]);
     if (keepFails) throw Object.assign(new Error("storage"), { code: "synthetic" });
   } };

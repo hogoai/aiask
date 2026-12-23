@@ -52,7 +52,7 @@ function fakeSupabase() {
         if (change?.update) { rows.forEach(row => Object.assign(row, change.update)); return { data: rows.map(row => ({ id: row.id })), error: null }; }
         if (order) rows = [...rows].sort((a, b) => a[order.key].localeCompare(b[order.key]) * (order.ascending ? 1 : -1));
         rows = structuredClone(rows.slice(0, count));
-        if (selected.includes("artifact_id:")) rows = rows.map(row => ({ id: row.id, artifact_id: row.metadata.spreadsheetExport.artifact?.id ?? null }));
+        if (selected.includes("artifact_id:")) rows = rows.map(row => ({ id: row.id, created_at: row.created_at, artifact_id: row.metadata[/metadata->(\w+)->/.exec(selected)[1]].artifact?.id ?? null }));
         return { data: rows, error: null };
       };
       return {
@@ -62,7 +62,7 @@ function fakeSupabase() {
         eq(key, value) { filters.push(row => row[key] === value); return this; },
         is(key, value) { filters.push(row => (row[key] ?? null) === value); return this; },
         in(key, values) { filters.push(row => values.includes(row[key])); return this; },
-        not() { filters.push(row => row.metadata?.spreadsheetExport); return this; },
+        not(key) { filters.push(row => row.metadata?.[key.split("->")[1]]); return this; },
         order(key, { ascending }) { order = { key, ascending }; return this; },
         limit(value) { count = value; return this; },
         async maybeSingle() { const result = run(); return { ...result, data: result.data?.[0] ?? null }; },
@@ -147,8 +147,8 @@ test("a conversation keeps its unsaved workbooks before it is deleted", async ()
   const elsewhere = { ...message(4), conversation_id: "00000000-0000-4000-8000-000000000009" };
   tables.ai_conversation_messages.push(message(1), message(2), broken, elsewhere);
   state.failInsert = true;
-  await assert.rejects(files.keepConversationWorkbooks(client, owner, conversationId), error => error.code === "synthetic");
-  await files.keepConversationWorkbooks(client, owner, conversationId);
+  await assert.rejects(files.keepConversationFiles(client, owner, conversationId), error => error.code === "synthetic");
+  await files.keepConversationFiles(client, owner, conversationId);
   assert.deepEqual(tables.generated_files.map(row => row.id), [id(1), id(2)]);
   assert.equal(stored.size, 2);
 });
