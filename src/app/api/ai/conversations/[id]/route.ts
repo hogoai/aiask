@@ -5,7 +5,7 @@ import { formatPartnerResponse, isPartnerResponse, type ConversationMessageKind 
 import { partnerRoleFromStoredId, validatePlannerChange } from "../../../../../lib/ai/contracts";
 import { isProposal } from "../../../../../lib/ai/plan";
 import { accessPreference } from "../../../../../lib/ai/access";
-import { keepConversationWorkbooks } from "../../../../../lib/documents/generated-files";
+import { keepConversationFiles } from "../../../../../lib/documents/generated-files";
 import { isSpreadsheetArtifactReference, isSpreadsheetExportSnapshot, isSpreadsheetPreview } from "../../../../../lib/documents/spreadsheet-contracts";
 
 export const runtime = "nodejs";
@@ -102,10 +102,10 @@ export async function DELETE(_request: NextRequest, context: RouteContext) {
   const { id } = await context.params;
   if (!UUID.test(id)) return jsonError(400, "invalid_conversation", "Choose a valid conversation.");
   try {
-    await keepConversationWorkbooks(auth.supabase, auth.userId, id);
+    await keepConversationFiles(auth.supabase, auth.userId, id);
   } catch (error) {
     console.error("ai.conversation.delete.keep_files_failed", { userId: auth.userId, conversationId: id, code: (error as { code?: string })?.code ?? null });
-    return jsonError(503, "conversation_files_not_kept", "The Excel files in this conversation could not be kept in Files, so nothing was deleted. Try again.");
+    return jsonError(503, "conversation_files_not_kept", "The files created in this conversation could not be kept in Files, so nothing was deleted. Try again.");
   }
   const { data, error } = await auth.supabase.from("ai_conversations").delete()
     .eq("id", id).eq("user_id", auth.userId).select("id");
