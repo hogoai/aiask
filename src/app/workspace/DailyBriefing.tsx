@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { CalendarDays } from "lucide-react";
 import { useLocale, useTranslations } from "next-intl";
+import { formatClockTime } from "../../lib/calendar/clock-time";
 import type { UnifiedWorkspaceData } from "../../lib/workspace/unified-data";
 import { buildWorkspaceBriefing, recordedDailyAnswers, type BriefingItem } from "../../lib/workspace/daily-check-in";
 import { useDailyCheckInStore } from "./useDailyCheckInStore";
@@ -48,7 +49,7 @@ function ScopedBriefing({ data }: { data: UnifiedWorkspaceData }) {
     return <ul>{items.map(item => {
       const title = item.relatedTitles?.length ? new Intl.ListFormat(locale).format([item.title, ...item.relatedTitles]) : item.title;
       const date = item.date && formatDate(item.date);
-      const time = item.time && new Intl.DateTimeFormat(locale, { timeStyle: "short", timeZone: "UTC" }).format(new Date("2000-01-01T" + item.time + ":00Z"));
+      const time = item.time && formatClockTime(item.time, new Intl.DateTimeFormat(locale, { timeStyle: "short", timeZone: "UTC" }));
       return <li key={item.key}><Link href={`/?view=${item.source}`}><strong>{title}</strong></Link>
         <small>{[item.kind && t(`types.${item.kind}`), t(`sources.${item.source}`), date && (item.dateMeaning === "lastUpdate" ? t("lastUpdate", { date }) : date), time].filter(Boolean).join(" · ")}</small>
         {item.sourceDocumentId && <small><Link href={`/?view=documents&documentId=${encodeURIComponent(item.sourceDocumentId)}`}>Open source document</Link></small>}</li>;

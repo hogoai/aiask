@@ -5,6 +5,7 @@ import Link from "next/link";
 import { CalendarDays, Sparkles, TrendingUp } from "lucide-react";
 import { useLocale, useTranslations } from "next-intl";
 import { defaultLocale, isAppLocale } from "../../i18n/config";
+import { formatClockTime } from "../../lib/calendar/clock-time";
 import type { WorkspaceRecords } from "../../lib/workspace/browser-records";
 import { parseWeeklyCoachSummary, type WeeklyCoachFacts, type WeeklyCoachSummary } from "../../lib/workspace/weekly-coach";
 import { buildWeeklyReview, type ReviewItem, type ReviewPeriod } from "../../lib/workspace/weekly-review";
@@ -134,7 +135,7 @@ function WeeklyGroup({ group, items, following, undated }: { group: Group; items
       {items.slice(0, visible).map(item => {
         const date = item.date ? format.format(dateOnly(item.date)) : "";
         const dateLabel = item.kind === "staleTodo" || item.kind === "staleIdea" ? t("lastUpdate", { date }) : date;
-        const time = item.time ? timeFormat.format(new Date("2000-01-01T" + item.time + ":00Z")) : "";
+        const time = item.time ? formatClockTime(item.time, timeFormat) : "";
         const meta = [
           t(`sources.${item.source}`),
           group === "needsFollowUp" || group === "nextFocus" || item.kind === "openUndated" ? t(`kinds.${item.kind}`) : "",
