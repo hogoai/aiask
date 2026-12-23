@@ -22,7 +22,7 @@ The supervisor runs independently of Codex when launched from Explorer or a sepa
 ## Isolation and duplicate protection
 
 - `.env.aiask-dev.local` must contain only the DEV URL and publishable/anon key. Keys are not printed.
-- Required target: `qvnmhmpebxltwegqmtpw`; binding: `127.0.0.1:3001`.
+- Required target: the `test` project in `supabase/projects.json` (AIASK-TEST); binding: `127.0.0.1:3001`.
 - The existing `.env.local` is not overwritten. Child environment overrides the two Supabase settings and disables the inherited AI provider configurations, preserving the previous DEV behavior.
 - Ports 3000 and 3001 are checked using sockets (IPv4 and IPv6), without slow CIM port enumeration. Occupied ports block startup; no unknown process is killed.
 - An exclusive startup lock prevents concurrent managed launches. A live supervisor is reported with its PID. Stale metadata is removed only when its recorded supervisor no longer exists.

@@ -1,4 +1,7 @@
+import { readFileSync } from "node:fs";
 import createNextIntlPlugin from "next-intl/plugin";
+
+const supabaseProjects = JSON.parse(readFileSync(new URL("./supabase/projects.json", import.meta.url), "utf8"));
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
@@ -17,13 +20,16 @@ if (process.env.NEXT_PUBLIC_AIASK_EXPERIMENTAL_SPREADSHEETS === "true" &&
     process.env.AIASK_EXPERIMENTAL_SPREADSHEETS !== "true") {
   throw new Error("Spreadsheet UI requires its server-side feature switch.");
 }
-// The older Preview URL override is scoped to feature/simple-mode.
-if (process.env.VERCEL_ENV === "preview" && ["feature/conversational-home", "integration/v0.1.2"].includes(process.env.VERCEL_GIT_COMMIT_REF)) {
-  const devUrl = "https://qvnmhmpebxltwegqmtpw.supabase.co";
-  const configured = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim().replace(/\/$/, "");
-  if (configured && configured !== devUrl) throw new Error("Conversational Preview requires AIASK-DEV.");
+// Real user data lives in the production project. Every Preview uses the test project instead.
+const configuredSupabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim().replace(/\/$/, "");
+const testSupabaseUrl = `https://${supabaseProjects.test}.supabase.co`;
+if (process.env.VERCEL_ENV === "preview") {
+  if (configuredSupabaseUrl && configuredSupabaseUrl !== testSupabaseUrl) throw new Error("Preview must use the AIASK-TEST Supabase project.");
   if (!process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY?.trim()) throw new Error("Missing Supabase Preview publishable key.");
-  nextConfig.env = { NEXT_PUBLIC_SUPABASE_URL: devUrl };
+  nextConfig.env = { NEXT_PUBLIC_SUPABASE_URL: testSupabaseUrl };
+}
+if (process.env.VERCEL_ENV === "production" && configuredSupabaseUrl === testSupabaseUrl) {
+  throw new Error("Production must not use the AIASK-TEST Supabase project.");
 }
 
 const withNextIntl = createNextIntlPlugin("./src/i18n/request.ts");
