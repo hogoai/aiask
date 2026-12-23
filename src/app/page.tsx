@@ -2079,7 +2079,7 @@ function HomeContent() {
     {(view === "calendar" || view === "todos") && <TaskCreationBridge workspaceData={unifiedData} />}
     {(view === "calendar" || view === "todos") && visibleStorageError && <div className="storage-error" role="alert">{visibleStorageError}</div>}
 
-    {view === "documents" ? <DocumentLibrary key={`${workflowOwnerId ?? workflowAccount.status}:${searchParams.get("captureDocument") === "1" ? "capture" : "library"}`} openCapture={searchParams.get("captureDocument") === "1"} openDocumentId={searchParams.get("documentId") ?? undefined} ownerId={workflowOwnerId} authState={workflowAccount.status} onContinueCalendarDraft={draft => {
+    {view === "documents" ? <DocumentLibrary key={`${workflowOwnerId ?? workflowAccount.status}:${searchParams.get("captureDocument") === "1" ? "capture" : "library"}`} openCapture={searchParams.get("captureDocument") === "1"} openDocumentId={searchParams.get("documentId") ?? undefined} initialFilter={searchParams.get("files") === "created" ? "created" : "all"} ownerId={workflowOwnerId} authState={workflowAccount.status} onContinueCalendarDraft={draft => {
       clearCalendarDraftHandoff();
       setEventTitleState(draft.title);
       setEventDescriptionState(draft.description);
