@@ -15,10 +15,16 @@ $isLocalTest = $BaseUrl -match '^http://127\.0\.0\.1:\d+$'
 if ($BaseUrl -and -not $isLocalTest) { throw 'BaseUrl is only for local tests.' }
 if (-not $BaseUrl) { $BaseUrl = "https://$($projects[$Project]).supabase.co" }
 
+# Get-FileHash can be missing when this is started from PowerShell 7 tools.
+function Get-Sha256([string]$Path) {
+  $sha = [Security.Cryptography.SHA256]::Create()
+  try { [BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($Path))).Replace('-', '') } finally { $sha.Dispose() }
+}
+
 $Backup = (Resolve-Path -LiteralPath $Backup).Path
 $manifest = ConvertFrom-Json ([IO.File]::ReadAllText((Join-Path $Backup 'manifest.json'), $utf8))
 foreach ($file in $manifest.files) {
-  if ((Get-FileHash -LiteralPath (Join-Path $Backup "files\$($file.file)") -Algorithm SHA256).Hash -ne $file.sha256) { throw "Backup file $($file.file) is damaged." }
+  if ((Get-Sha256 (Join-Path $Backup "files\$($file.file)")) -ne $file.sha256) { throw "Backup file $($file.file) is damaged." }
 }
 
 if ($UploadFiles) {

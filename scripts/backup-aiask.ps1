@@ -25,6 +25,12 @@ function ConvertTo-PlainText([Security.SecureString]$Value) {
   (New-Object Net.NetworkCredential('', $Value)).Password
 }
 
+# Get-FileHash can be missing when this is started from PowerShell 7 tools.
+function Get-Sha256([string]$Path) {
+  $sha = [Security.Cryptography.SHA256]::Create()
+  try { [BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($Path))).Replace('-', '') } finally { $sha.Dispose() }
+}
+
 function New-Client([string]$Key) {
   $client = New-Object Net.Http.HttpClient
   $client.Timeout = [TimeSpan]::FromMinutes(5)
@@ -109,7 +115,7 @@ function Start-Backup([string]$Key) {
       $savedPath = Join-Path $target "files\$saveAs"
       [IO.File]::WriteAllBytes($savedPath, $bytes)
       $files += [pscustomobject]@{ bucket = $bucket.id; path = $file.path; type = $file.type; size = $file.size; file = $saveAs
-        sha256 = (Get-FileHash -LiteralPath $savedPath -Algorithm SHA256).Hash }
+        sha256 = Get-Sha256 $savedPath }
     }
   }
 
