@@ -22,6 +22,8 @@ import type { WorkflowCoachRequest, WorkflowConversationLink } from "../../lib/p
 import { emptyIdeas, emptyPlanner, IDEA_KEY, localDateKey, PLANNER_KEY, readWorkspaceRecords, toggleStoredTodo, type IdeaRecord, type IdeaStatus, type PlannerTodo, type WorkspaceRecords } from "../../lib/workspace/browser-records";
 import { loadCloudIdeas } from "../../lib/workspace/notes-client";
 import { composeUnifiedWorkspaceData } from "../../lib/workspace/unified-data";
+import { useGeneratedFiles } from "../documents/useGeneratedFiles";
+import { GENERATED_FILE_LABELS } from "../../lib/documents/generated-file-types";
 import { listPrivateDocumentSummaries, type DocumentSummary } from "../../lib/documents/client";
 import { isSpreadsheetExportSnapshot, isSpreadsheetPreview } from "../../lib/documents/spreadsheet-contracts";
 import { isSupabaseConfigured } from "../../lib/supabase/config";
@@ -119,6 +121,7 @@ function WorkspaceContent({ historyTab }: { historyTab: boolean }) {
   const [recordsOwnerId, setRecordsOwnerId] = useState<string | null | undefined>();
   const [notesLoadError, setNotesLoadError] = useState("");
   const [notesRetryKey, setNotesRetryKey] = useState(0);
+  const generatedFiles = useGeneratedFiles(account.status === "ready" ? ownerId : null);
   const [documentSummaryResult, setDocumentSummaryResult] = useState<Exclude<DocumentSummaryState, { status: "loading" }>>();
   const visibleDocumentSummary: DocumentSummaryState = account.status === "loading"
     ? { status: "loading" }
@@ -526,6 +529,10 @@ function WorkspaceContent({ historyTab }: { historyTab: boolean }) {
             : <div className="document-summary-list">{visibleDocumentSummary.documents.slice(0, 3).map(item => <Link className="document-summary-item" key={item.id} href={`/?view=documents&documentId=${encodeURIComponent(item.id)}`}><span className="document-summary-icon"><FileText size={15} /></span><span><strong>{item.title}</strong><small>{item.classification} · {formatDate(item.created_at, { dateStyle: "medium" })}</small></span><ArrowRight size={14} /></Link>)}</div>
           : <p className="workspace-panel-empty" role={visibleDocumentSummary.status === "error" ? "alert" : "status"}>{visibleDocumentSummary.message}</p>}
       </section>
+      {generatedFiles.groups.length > 0 && <section className="workspace-panel document-summary-card" aria-labelledby="workspace-generated-title">
+        <div className="workspace-panel-heading"><div><span className="panel-kicker">CREATED BY AIASK</span><h2 id="workspace-generated-title">Recent files<small className="document-summary-count">{generatedFiles.groups.length}</small></h2></div><Link className="panel-link" href="/?view=documents&files=created">Open created files <ArrowRight size={13} /></Link></div>
+        <div className="document-summary-list">{generatedFiles.groups.slice(0, 3).map(({ latest, versions }) => <Link className="document-summary-item" key={latest.familyId} href="/?view=documents&files=created"><span className="document-summary-icon"><FileText size={15} /></span><span><strong>{latest.title}</strong><small>{GENERATED_FILE_LABELS[latest.kind]}{versions.length > 1 ? ` · Version ${latest.version}` : ""} · {formatDate(latest.createdAt, { dateStyle: "medium" })}</small></span><ArrowRight size={14} /></Link>)}</div>
+      </section>}
       <ProactiveInsights account={account} workspaceData={unifiedData} onDiscuss={setCoachRequest} conversationLink={conversationLink} />
             <div className="workspace-overview-grid">
               <section className="workspace-panel motion-panel">
