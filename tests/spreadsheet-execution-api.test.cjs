@@ -23,9 +23,12 @@ const db = {
   documents: [{ id: documentId, user_id: owner, title: "Synthetic receipt" }],
   ai_conversations: [{ id: originalConversation, user_id: owner, partner_role: "guide" }],
   ai_conversation_messages: [],
+  generated_files: [],
 };
+const storedFiles = new Map();
 const client = {
   auth: { getUser: async () => ({ data: { user: { id: account, user_metadata: { aiask_workspace_access_v1: access } } } }) },
+  storage: { from: () => ({ upload: async (path, bytes) => { storedFiles.set(path, Buffer.from(bytes)); return { error: null }; } }) },
   from(table) {
     const filters = [];
     let change, ordering, count;
@@ -463,6 +466,11 @@ test("a receipt conversion adds the requested Chinese names or reports the failu
   assert.deepEqual(rows.slice(1, 3).map(row => [row[source], row[source + 1], row[source + 2]]),
     [["Seilklemme 5 mm", "钢丝绳夹 5 mm", 10], ["Rohrschelle 40x61 mm", "管夹 40x61 mm", 1]]);
   assert.equal(sheet[XLSX.utils.encode_cell({ r: 1, c: source + 2 })].w, "10");
+  const savedFile = db.generated_files.find(row => row.id === payload.spreadsheetPreview.artifactId);
+  assert.deepEqual([savedFile.user_id, savedFile.version, savedFile.file_name, savedFile.conversation_id],
+    [owner, 1, payload.spreadsheetPreview.fileName, originalConversation]);
+  const independent = XLSX.read(storedFiles.get(savedFile.storage_path), { type: "buffer" }).Sheets["Line items"];
+  assert.deepEqual(XLSX.utils.sheet_to_json(independent, { header: 1 }), rows);
 
   seed();
   fail = true;

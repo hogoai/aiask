@@ -12,6 +12,8 @@ import { localPhotoTitle, suggestedDocumentTitle } from "../../lib/documents/tit
 import { listPrivateDocuments } from "../../lib/documents/client";
 import { extractDocumentText } from "../../lib/documents/extract";
 import OfficeDocumentPreview from "./OfficeDocumentPreview";
+import GeneratedFileItem from "./GeneratedFileItem";
+import { useGeneratedFiles } from "./useGeneratedFiles";
 import {
   DOCUMENT_BUCKET,
   DOCUMENT_CLASSIFICATIONS,
@@ -24,6 +26,9 @@ import {
 } from "../../lib/documents/types";
 import type { PartnerResponse } from "../../lib/ai/contracts";
 import "./documents.css";
+
+const LIBRARY_FILTERS = { all: "All", uploaded: "Uploaded", created: "Created by AIASK" } as const;
+type LibraryFilter = keyof typeof LIBRARY_FILTERS;
 
 const subscribeToClientMount = () => () => {};
 const getClientMountSnapshot = () => true;
@@ -67,12 +72,14 @@ function PrivateDocumentImage({ src, alt }: { src: string; alt: string }) {
 export default function DocumentLibrary({
   openCapture = false,
   openDocumentId,
+  initialFilter = "all",
   ownerId,
   authState,
   onContinueCalendarDraft,
 }: {
   openCapture?: boolean;
   openDocumentId?: string;
+  initialFilter?: LibraryFilter;
   ownerId: string | null;
   authState: "loading" | "ready" | "unavailable";
   onContinueCalendarDraft?: (draft: { title: string; description: string; sourceDocument: { id: string; title: string } }) => void;
@@ -103,6 +110,8 @@ export default function DocumentLibrary({
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<LibraryFilter>(initialFilter);
+  const generated = useGeneratedFiles(supabaseConfigured ? ownerId : null);
   const [preview, setPreview] = useState<{
     document: DocumentRecord;
     url?: string;
@@ -460,12 +469,25 @@ export default function DocumentLibrary({
       ? { ...current, file: undefined, loading: false, renderFailed: true, failureMessage: message }
       : current);
   }, []);
-  const visibleDocuments = currentDocuments.filter(document => `${document.title} ${document.classification} ${document.file_name ?? ""}`.toLowerCase().includes(query.trim().toLowerCase()));
+  const search = query.trim().toLowerCase();
+  const visibleDocuments = filter === "created" ? [] : currentDocuments.filter(document => `${document.title} ${document.classification} ${document.file_name ?? ""}`.toLowerCase().includes(search));
+  const visibleGenerated = filter === "uploaded" ? [] : generated.groups.filter(({ latest }) => `${latest.title} ${latest.fileName} ${latest.sourceLabel ?? ""}`.toLowerCase().includes(search));
+  const counts: Record<LibraryFilter, number> = { all: currentDocuments.length + generated.groups.length, uploaded: currentDocuments.length, created: generated.groups.length };
+  const entries = [
+    ...visibleDocuments.map(document => ({ date: Date.parse(document.created_at), document, group: undefined })),
+    ...visibleGenerated.map(group => ({ date: Date.parse(group.latest.createdAt), document: undefined, group })),
+  ].sort((a, b) => b.date - a.date);
+  const libraryLoading = filter === "created" ? generated.loading : loading;
+
+  async function removeGenerated(ids: string[]) {
+    await generated.remove(ids);
+    setNotice("File deleted.");
+  }
 
   return <main className="documents-page wrap" translate="no">
     <button className="planner-back" type="button" onClick={() => router.push(userId ? "/home" : "/")}><ArrowLeft size={14}/> Home</button>
     <header className="documents-heading">
-      <div><div className="section-kicker">PRIVATE FILES, READY WHEN YOU NEED THEM</div><h1>Letters &amp; <em>Documents.</em></h1><p>Save a letter, document, or note. Scan and explain it only when you choose.</p></div>
+      <div><div className="section-kicker">PRIVATE FILES, READY WHEN YOU NEED THEM</div><h1>Letters &amp; <em>Documents.</em></h1><p>Save a letter, document, or note. Scan and explain it only when you choose. Files that AIASK creates for you are kept here too.</p></div>
       <button type="button" className="button button-dark" onClick={() => { setError(""); setCaptureOpen(true); }} disabled={!userId || userId !== ownerId}><ImagePlus size={15}/> Quick Capture</button>
     </header>
 
@@ -475,12 +497,19 @@ export default function DocumentLibrary({
     {error && <div className="documents-message error" role="alert">{error}<button type="button" onClick={() => setError("")} aria-label="Dismiss"><X size={14}/></button></div>}
 
     <section className="documents-panel" aria-labelledby="documents-list-title">
-      <div className="documents-toolbar"><div><div className="section-kicker">YOUR PRIVATE LIBRARY</div><h2 id="documents-list-title">Saved captures <span>{currentDocuments.length}</span></h2></div>
+      <div className="documents-toolbar"><div><div className="section-kicker">YOUR PRIVATE LIBRARY</div><h2 id="documents-list-title">Saved files <span>{counts[filter]}</span></h2></div>
         <label className="documents-search"><Search size={15}/><span className="sr-only">Search documents</span><input value={query} onChange={event => setQuery(event.target.value)} placeholder="Search your library" /></label>
       </div>
-      {loading ? <p className="documents-empty" role="status">Loading your private library…</p>
-        : visibleDocuments.length === 0 ? <div className="documents-empty"><span className="documents-empty-icon"><FileText size={21}/></span><h3>{currentDocuments.length ? "No documents match this search." : "Your private library is ready."}</h3><p>{currentDocuments.length ? "Try another search." : "Capture a letter, photo, Excel or Word file, or Note & Idea to get started."}</p>{userId === ownerId && userId && <button type="button" className="button button-outline-light" onClick={() => setCaptureOpen(true)}>Start a Quick Capture <ArrowRight size={14}/></button>}</div>
-        : <div className="documents-list">{visibleDocuments.map(document => {
+      {userId && userId === ownerId && <div className="documents-filters" role="group" aria-label="Filter files">
+        {(Object.keys(LIBRARY_FILTERS) as LibraryFilter[]).map(key => <button type="button" key={key} aria-pressed={filter === key} onClick={() => setFilter(key)}>{LIBRARY_FILTERS[key]} <span>{counts[key]}</span></button>)}
+      </div>}
+      {filter !== "uploaded" && generated.syncing && <p className="documents-sync" role="status">Adding files from earlier conversations…</p>}
+      {filter !== "uploaded" && generated.error && <p className="documents-sync" role="alert">{generated.error}</p>}
+      {libraryLoading ? <p className="documents-empty" role="status">Loading your private library…</p>
+        : filter === "created" && !counts.created ? generated.error || generated.syncing ? null : <div className="documents-empty"><span className="documents-empty-icon"><Sparkles size={21}/></span><h3>No files created yet.</h3><p>Ask AIASK to turn a receipt or a list into Excel. The file will be saved here.</p></div>
+        : entries.length === 0 ? <div className="documents-empty"><span className="documents-empty-icon"><FileText size={21}/></span><h3>{counts[filter] ? "No documents match this search." : "Your private library is ready."}</h3><p>{counts[filter] ? "Try another search." : "Capture a letter, photo, Excel or Word file, or Note & Idea to get started."}</p>{userId === ownerId && userId && <button type="button" className="button button-outline-light" onClick={() => setCaptureOpen(true)}>Start a Quick Capture <ArrowRight size={14}/></button>}</div>
+        : <div className="documents-list">{entries.map(({ document, group }) => {
+          if (group) return <GeneratedFileItem key={group.latest.familyId} group={group} onDelete={removeGenerated} />;
           const explanation = explanations[document.id];
           const titleSuggestion = explanation ? suggestedDocumentTitle(explanation.fields) : "";
           const extraction = extracted[document.id];

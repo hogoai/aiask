@@ -14,6 +14,7 @@ import { buildConversationTableExport, buildInvoiceExport, generateSpreadsheetFi
 import { createWorkbookFromRequest, planSpreadsheetOperations, spreadsheetCapabilityText, translateProductRows, validateExistingWorkbook } from "../../../../lib/documents/spreadsheet-generation";
 import { documentTranslationPlan, executeSpreadsheetEdits, parseSpreadsheetEditPlans, spreadsheetEditWorksheet, spreadsheetSortDiagnostic, SpreadsheetEditError } from "../../../../lib/documents/spreadsheet-edit";
 import { attachSpreadsheetArtifact } from "../../../../lib/documents/spreadsheet-artifact";
+import { saveGeneratedSpreadsheet } from "../../../../lib/documents/generated-files";
 import type { SpreadsheetArtifactReference, SpreadsheetExportSnapshot, SpreadsheetPreview } from "../../../../lib/documents/spreadsheet-contracts";
 import { calculateArithmeticQuestion } from "../../../../lib/tools/calculator";
 import { createRequestTrace } from "../../../../lib/ai/orchestrator/trace";
@@ -1193,6 +1194,15 @@ export async function POST(request: NextRequest) {
       if (!saved && spreadsheetSnapshot) {
         return jsonError(503, "spreadsheet_save_failed", "The workbook version could not be saved. Retry to finish saving and make the download available.",
           undefined, { conversationId, userMessageId, historySaved: true });
+      }
+      if (spreadsheetSnapshot?.artifact && spreadsheetBytes && !spreadsheetArtifactRef) {
+        try {
+          await saveGeneratedSpreadsheet(supabase, userId, { id: spreadsheetSnapshot.artifact.id, snapshot: spreadsheetSnapshot,
+            bytes: spreadsheetBytes, conversationId, createdAt: spreadsheetSnapshot.artifact.createdAt });
+        } catch (error) {
+          // The conversation already holds this workbook. Files saves it the next time it opens.
+          console.warn("generated_files.save_deferred", { requestId: requestId ?? userMessageId, code: (error as { code?: string })?.code ?? null });
+        }
       }
       const sourceReferences = [...persistentDocuments.map(document => ({ id: document.id, title: document.title })), ...(persistentArtifact?.sourceDocuments ?? [])];
       orchestrationTrace.mark("response_generation", "passed", { category: spreadsheetRequest ? "spreadsheet" : "conversation" });

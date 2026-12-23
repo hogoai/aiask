@@ -41,6 +41,7 @@ export default function Home() {
   const upload = useRef<HTMLInputElement>(null);
   const feed = useRef<HTMLDivElement>(null);
   const documentHandoff = useRef("");
+  const conversationHandoff = useRef("");
   const failedDraft = useRef<{ text: string; source?: File | DocumentRecord; messageCount: number } | undefined>(undefined);
   const talking = chat.messages.length > 0;
   const blocked = chat.busy || Boolean(chat.failure) || loading;
@@ -84,6 +85,14 @@ export default function Home() {
     });
     return () => { active = false; };
   }, [owner, router, source, setSource, setText]);
+  useEffect(() => {
+    if (!owner || chat.busy) return;
+    const conversationId = new URLSearchParams(window.location.search).get("conversationId");
+    if (!conversationId || conversationHandoff.current === conversationId) return;
+    conversationHandoff.current = conversationId;
+    void chat.resume(conversationId);
+    router.replace("/home");
+  }, [owner, router, chat]);
   useEffect(() => {
     if (feed.current) feed.current.scrollTop = feed.current.scrollHeight;
   }, [chat.messages.length, chat.failure, chat.busy]);
