@@ -1,13 +1,13 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type FormEvent } from "react";
 import Link from "next/link";
-import { ArrowRight, Download, FileSpreadsheet, FileText, LoaderCircle, MessageCircle, Trash2, X } from "lucide-react";
+import { ArrowRight, Download, FileSpreadsheet, FileText, LoaderCircle, MessageCircle, Pencil, Trash2, X } from "lucide-react";
 import { openGeneratedFile } from "../../lib/documents/generated-files-client";
-import { GENERATED_FILE_LABELS, GENERATED_FILE_MIME_TYPES, type GeneratedFile, type GeneratedFileGroup } from "../../lib/documents/generated-file-types";
+import { GENERATED_FILE_LABELS, GENERATED_FILE_MIME_TYPES, MAX_GENERATED_FILE_TITLE, type GeneratedFile, type GeneratedFileGroup } from "../../lib/documents/generated-file-types";
 import OfficeDocumentPreview from "./OfficeDocumentPreview";
 
-const dateFormat = new Intl.DateTimeFormat("en", { dateStyle: "medium" });
+const dateFormat = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short" });
 
 function size(bytes: number) {
   return bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
@@ -24,9 +24,12 @@ function saveToDevice(file: File) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export default function GeneratedFileItem({ group, onDelete }: { group: GeneratedFileGroup; onDelete: (ids: string[]) => Promise<void> }) {
+export default function GeneratedFileItem({ group, onDelete, onRename }: {
+  group: GeneratedFileGroup; onDelete: (ids: string[]) => Promise<void>; onRename: (ids: string[], title: string) => Promise<void>;
+}) {
   const [busy, setBusy] = useState<string>();
   const [error, setError] = useState("");
+  const [name, setName] = useState<string>();
   const [preview, setPreview] = useState<{ file: File; failure?: string }>();
   const { latest, versions } = group;
   const label = GENERATED_FILE_LABELS[latest.kind];
@@ -45,6 +48,16 @@ export default function GeneratedFileItem({ group, onDelete }: { group: Generate
     if (latest.kind === "pdf") saveToDevice(file);
     else setPreview({ file });
   });
+  function rename(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const title = name?.trim();
+    if (!title) return;
+    if (title === latest.title) { setName(undefined); return; }
+    void act("rename", async () => {
+      await onRename(versions.map(file => file.id), title);
+      setName(undefined);
+    });
+  }
   function remove() {
     const count = versions.length > 1 ? `all ${versions.length} versions of ` : "";
     if (!window.confirm(`Delete ${count}“${latest.title}” from Files? This cannot be undone. The preview in its conversation stays there.`)) return;
@@ -56,12 +69,18 @@ export default function GeneratedFileItem({ group, onDelete }: { group: Generate
       <span className="document-icon">{busy === "preview" ? <LoaderCircle className="documents-spinner" size={18}/> : latest.kind === "xlsx" ? <FileSpreadsheet size={18}/> : <FileText size={18}/>}</span>
       <span className="document-copy"><strong>{latest.title}</strong>
         <span>{label} · Created by AIASK · {dateFormat.format(new Date(latest.createdAt))}{versions.length > 1 ? ` · Version ${latest.version}` : ""}</span>
-        <small>{latest.fileName} · {size(latest.byteSize)}{latest.sourceLabel ? ` · From ${latest.sourceLabel}` : ""}</small></span>
+        <small>{size(latest.byteSize)}{latest.sourceLabel ? ` · From ${latest.sourceLabel}` : ""}</small></span>
       <ArrowRight size={15} aria-hidden="true" />
     </button>
+    {name !== undefined && <form className="generated-rename" onSubmit={rename} onKeyDown={event => { if (event.key === "Escape" && !busy) setName(undefined); }}>
+      <input value={name} onChange={event => setName(event.target.value)} maxLength={MAX_GENERATED_FILE_TITLE} aria-label={`New name for ${latest.title}`} autoFocus onFocus={event => event.target.select()} disabled={Boolean(busy)}/>
+      <button type="submit" disabled={Boolean(busy) || !name.trim()}>{busy === "rename" ? "Saving…" : "Save"}</button>
+      <button type="button" onClick={() => setName(undefined)} disabled={Boolean(busy)}>Cancel</button>
+    </form>}
     <div className="document-actions">
       <button type="button" onClick={() => void download(latest)} disabled={Boolean(busy)}><Download size={13}/><span>{busy === latest.id ? "Preparing…" : `Download ${label}`}</span></button>
       {latest.conversationId && <Link href={`/home?conversationId=${encodeURIComponent(latest.conversationId)}`}><MessageCircle size={13}/><span>Continue in chat</span></Link>}
+      {name === undefined && <button type="button" onClick={() => { setError(""); setName(latest.title); }} disabled={Boolean(busy)}><Pencil size={13}/><span>Rename</span></button>}
       <button type="button" className="document-delete" onClick={remove} disabled={Boolean(busy)}><Trash2 size={13}/><span>{busy === "delete" ? "Deleting…" : "Delete"}</span></button>
     </div>
     {versions.length > 1 && <details className="generated-versions"><summary>{versions.length - 1} earlier {versions.length === 2 ? "version" : "versions"}</summary>
