@@ -101,7 +101,9 @@ export function parseSpreadsheetEditPlan(message: string): SpreadsheetEditPlan |
   if (addColumn) {
     const patterns = [
       /(?:add|insert|append|create)(?:\s+(?:a|an|another|one|new|additional|extra))*\s+(?:column|field)(?:\s+(?:named|called|for|with))?\s+["'“]?(.+?)["'”]?(?:\s+(?:to|after|before|in|into)\b|\s*$|[.!?。！？])/iu,
-      /(?:增加|添加|插入|新增|补充)(?:一|一个|一个新的)?(?:列|字段)(?:名为|叫做|名称为|用于)?["'“]?(.+?)["'”]?(?:到|至|并|，|。|$)/u,
+      // NFKC has already turned full-width punctuation into its ASCII form.
+      /(?:增加|添加|插入|新增|补充)(?:一个新的|一个|一)?新?(?:列|字段)[\s,:]*(?:(?:列名|字段名|名称|名字|标题)(?:为|叫做|叫|是|:)?|名为|叫做|叫|用于)?[\s:]*["'“”‘「]?([^"'“”’」,。;]+?)["'“”’」]?(?:(?:到|至)(?=表|最|末|右|左|第|文件|工作)|并(?=且|把|将|在|计算|填|按|翻译|排序|删除|添加|增加)|[,。;]|$)/u,
+      /(?:增加|添加|插入|新增|补充)(?:一个|一)?["'“”‘「]?(?!新的?(?:列|字段)|空白?(?:列|字段)|(?:[两二三四五六七八九十几]|\d+)个?(?:列|字段))([^"'“”’」,。;]{1,30}?)["'“”’」]?(?:列|字段)/u,
       /(?:füge|füg|ergänze)(?:\s+eine|\s+eine neue)?\s+(?:spalte|feld)(?:\s+namens|\s+für)?\s+["'“]?(.+?)["'”]?(?:\s+hinzu|\s*$|[.!?])/iu,
     ];
     const header = patterns.map(pattern => pattern.exec(q)?.[1]?.trim()).find(Boolean)?.slice(0, 80);
