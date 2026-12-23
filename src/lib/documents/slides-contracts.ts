@@ -119,11 +119,15 @@ export function classifySlidesIntent(message: string): WordIntent | null {
     !/\bwhere(?: is|'s) my\b|\bwo ist (?:meine|die)\b/iu.test(q)) return null;
   const target = new RegExp(INTO + NOUN, "iu").test(q);
   // "Turn these slides into Word" asks for the other format, and "email him about the presentation" for an email.
-  if (!target && (new RegExp(INTO + String.raw`(?:word|docx|pdf|excel|xlsx|spreadsheet|表格|文档|e-?mail|邮件)`, "iu").test(q) ||
+  // Prices shown in a table on a slide, or a deck based on what a Word file says, are still slides.
+  if (!target && (new RegExp(INTO + String.raw`(?:word|docx|pdf|文档|e-?mail|邮件)(?!\s*(?:文档|文件)?(?:的|里|中|内容))`, "iu").test(q) ||
+    new RegExp(String.raw`(?:把|将|从)[^，。；！？\n]{0,20}` + NOUN + String.raw`(?!\s*的?第)[^，。；！？\n]{0,30}(?:成|为|到)\s*(?:一份|一个|个)?(?:excel|xlsx|表格)`, "iu").test(q) ||
+    /\b(?:to|into|as|als|in|zu)\s+(?:an?\s+|eine?[nmr]?\s+)?(?:excel|xlsx|spreadsheet)\b/iu.test(q) ||
     /(?:写|起草|回复|发)[^，。；]{0,12}(?:邮件|电邮|e-?mail|信)|\b(?:write|draft|send|reply|schreib\w*|verfass\w*|sende?)\b[^.;!?]{0,30}\b(?:e-?mail|letter|message|brief|nachricht)\b/iu.test(q))) return null;
   const write = target && /写|生成|创建|制作|做|整理|转|导出|改|变|准备|输出|保存|设计|\b(?:turn|convert|make|put|create|export|save|need|want|prepare|generate|write|mach\w*|erstell\w*|wandle|umwandeln|exportier\w*|speicher\w*|brauche)\b/iu.test(q) ||
     new RegExp(String.raw`(?:写|生成|创建|制作|做|设计|起草|准备|新建|导出|输出|弄|来|要|出|改|修改|更新|翻译|加|删)(?!的|过|好|完|了)(?:(?!总结|这个|这份|那个|那份|我的|上传)[^，。；！？\n]){0,60}?` + NOUN + ABOUT, "iu").test(q) ||
     new RegExp(String.raw`\b(?:create|make|write|generate|draft|prepare|produce|build|design|need|want|give me|update|change|revise|edit|erstell\w*|schreib\w*|mach\w*|generier\w*|brauche|möchte|entwirf|entwerf\w*|änder\w*|überarbeite?)\s+(?:(?!(?:of|from|about|for|to|von|aus|über|für|zu[mr]?|before|after|during|vor|nach)\b)[\p{L}\p{N}-]+\s+){0,7}?` + NOUN + ABOUT, "iu").test(q) ||
+    new RegExp(NOUN + String.raw`\s*的?第[^，。；！？\n]{1,6}[页张][^。；！？\n]{0,40}(?:改|换|变|加|删|调整|翻译)`, "iu").test(q) ||
     new RegExp(NOUN + String.raw`[^.;!?\n]{0,80}\b(?:erstellen|machen|generieren|vorbereiten)\b`, "iu").test(q);
   if (write && !/^(?:下载|打开|找到?|download|open|find|show|lade|öffne|zeig\w*)/iu.test(q)) return "write";
   return /^(?:请|帮我|麻烦|please |bitte )*(?:下载|打开|找|显示|发给我|download\b|open\b|find\b|show\b|where\b|lade\b|öffne\b|finde\b|zeig\w*|wo\b)/iu.test(q) ? "retrieve" : null;
