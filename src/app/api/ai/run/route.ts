@@ -16,7 +16,7 @@ import { documentTranslationPlan, executeSpreadsheetEdits, parseSpreadsheetEditP
 import { attachSpreadsheetArtifact } from "../../../../lib/documents/spreadsheet-artifact";
 import { saveGeneratedSpreadsheet, saveGeneratedWord } from "../../../../lib/documents/generated-files";
 import { answerWordRequest, WordRequestError } from "../../../../lib/documents/word-request";
-import { classifyWordIntent } from "../../../../lib/documents/word-contracts";
+import { classifyPdfIntent, classifyWordIntent } from "../../../../lib/documents/word-contracts";
 import type { SpreadsheetArtifactReference, SpreadsheetExportSnapshot, SpreadsheetPreview } from "../../../../lib/documents/spreadsheet-contracts";
 import { calculateArithmeticQuestion } from "../../../../lib/tools/calculator";
 import { createRequestTrace } from "../../../../lib/ai/orchestrator/trace";
@@ -282,9 +282,11 @@ export async function POST(request: NextRequest) {
     ? body.requestId : crypto.randomUUID());
   const selectedDocumentId = runRequest.input.context?.selectedDocumentId;
   const selectedOriginal = runRequest.input.context?.readOriginal && selectedDocumentId;
-  // A request that names Word is never a spreadsheet request, even if it mentions a table or a receipt.
+  // A request for a Word or PDF document is never a spreadsheet request, even if it mentions a table or a receipt.
   const wordChat = homePreview && !followUp?.workspaceNotesScope && !runRequest.input.context?.ideaId;
-  const wordIntent = wordChat ? classifyWordIntent(question) : null;
+  const pdfIntent = wordChat ? classifyPdfIntent(question) : null;
+  const wordIntent = pdfIntent ?? (wordChat ? classifyWordIntent(question) : null);
+  const documentFormat = pdfIntent ? "pdf" as const : wordIntent ? "docx" as const : undefined;
   const parsedSpreadsheetPlans = wordIntent ? [] : parseSpreadsheetEditPlans(question);
   const detectedSpreadsheetIntent = wordIntent ? null : classifySelectedDocumentSpreadsheetIntent(question, Boolean(selectedOriginal));
   const savedSpreadsheetDownload = !wordIntent && !parsedSpreadsheetPlans.length &&
@@ -625,10 +627,10 @@ export async function POST(request: NextRequest) {
 
   const startedAt = Date.now();
   try {
-    // Without the word "Word", only a conversation that already has a document can continue it.
+    // Without a named format, only a conversation that already has a document can continue it.
     const wordReply = wordIntent || (wordChat && requestedConversationId && !original && !introduction &&
       calculateArithmeticQuestion(question) === null && !/\b(?:excel|xlsx|spreadsheet|workbook|arbeitsmappe)\b|工作簿/iu.test(question))
-      ? await answerWordRequest({ supabase, userId, question, intent: wordIntent, conversationId, continued: Boolean(requestedConversationId),
+      ? await answerWordRequest({ supabase, userId, question, intent: wordIntent, ...(documentFormat ? { format: documentFormat } : {}), conversationId, continued: Boolean(requestedConversationId),
         requestMessageId: userMessageId, access: access === true, ...(original ? { original } : {}), now, currentDate: clock.date, startedAt, signal: request.signal })
       : null;
     if (wordReply) {
@@ -639,10 +641,10 @@ export async function POST(request: NextRequest) {
           sourceDocumentIds: sourceDocuments.map(source => source.id) } : { generalChat: true }),
         model: wordReply.model, usage: wordReply.usage,
       });
-      console.info("ai.word.completed", { requestId: requestId ?? userMessageId, deploymentCommit, intent: wordIntent ?? "continued",
+      console.info("ai.word.completed", { requestId: requestId ?? userMessageId, deploymentCommit, intent: wordIntent ?? "continued", format: snapshot?.format ?? "docx",
         version: snapshot?.artifact.version ?? null, blocks: snapshot?.content.blocks.length ?? 0, created: Boolean(bytes),
         unmet: snapshot?.requirements.filter(item => item.status === "unmet").length ?? 0, saved, model: wordReply.model, ...wordReply.usage, durationMs: Date.now() - startedAt });
-      if (!saved && snapshot) return jsonError(503, "word_save_failed", "The Word document could not be saved. Retry to create it again.",
+      if (!saved && snapshot) return jsonError(503, "word_save_failed", "The document could not be saved. Retry to create it again.",
         undefined, { conversationId, userMessageId, historySaved: true });
       if (snapshot && bytes) {
         try { await saveGeneratedWord(supabase, userId, snapshot, bytes); }
@@ -1325,10 +1327,10 @@ export async function POST(request: NextRequest) {
       console.warn("ai.spreadsheet.lifecycle", { requestId: requestId ?? userMessageId, deploymentCommit,
         resolvedIntent: spreadsheetIntent, stage: "provider_request", endpointCategory: error.endpointCategory,
         httpStatus: error.status ?? null, providerCode: error.providerCode ?? null, persistence: "not_attempted" });
-      if (wordIntent || / Word document /.test(error.message))
+      if (wordIntent || / (?:Word|PDF) document /.test(error.message))
         return jsonError(error.status === 504 ? 504 : error.status === 429 || error.status === 503 ? 503 : 502, "word_provider_failed",
-          error.status === 504 ? "Writing this Word document took too long. Your question was saved. Retry, or ask for a shorter document."
-            : "DeepSeek could not complete the Word document. Your question was saved. Retry to continue.", undefined, retryDetails);
+          error.status === 504 ? "Writing this document took too long. Your question was saved. Retry, or ask for a shorter document."
+            : "DeepSeek could not complete the document. Your question was saved. Retry to continue.", undefined, retryDetails);
       return jsonError(error.status === 504 ? 504 : error.status === 429 || error.status === 503 ? 503 : 502,
         "spreadsheet_provider_failed", "DeepSeek could not complete the spreadsheet request. Your question was saved. Retry to continue.", undefined, retryDetails);
     }
