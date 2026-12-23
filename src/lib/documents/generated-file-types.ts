@@ -4,9 +4,10 @@ export const GENERATED_FILE_MIME_TYPES = {
   xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   pdf: "application/pdf",
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
 } as const;
 export type GeneratedFileKind = keyof typeof GENERATED_FILE_MIME_TYPES;
-export const GENERATED_FILE_LABELS: Record<GeneratedFileKind, string> = { xlsx: "Excel", docx: "Word", pdf: "PDF" };
+export const GENERATED_FILE_LABELS: Record<GeneratedFileKind, string> = { xlsx: "Excel", docx: "Word", pdf: "PDF", pptx: "PowerPoint" };
 
 export const MAX_GENERATED_FILE_TITLE = 180;
 

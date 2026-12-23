@@ -3,6 +3,8 @@ import { generateSpreadsheetFile, validateSpreadsheetBytes } from "./invoice-exp
 import { isSpreadsheetExportSnapshot, type SpreadsheetExportSnapshot } from "./spreadsheet-contracts";
 import { generateDocumentFile } from "./document-file";
 import { isWordSnapshot, wordFormat, type WordSnapshot } from "./word-contracts";
+import { generateSlidesFile, validateSlidesBytes } from "./slides-file";
+import { isSlideSnapshot, type SlideSnapshot } from "./slides-contracts";
 import { GENERATED_FILE_BUCKET, GENERATED_FILE_MIME_TYPES, type GeneratedFile, type GeneratedFileKind } from "./generated-file-types";
 
 type Supabase = Awaited<ReturnType<typeof createClient>>;
@@ -63,6 +65,12 @@ export async function saveGeneratedWord(supabase: Supabase, userId: string, snap
     title: snapshot.content.title, fileName: snapshot.fileName, parentId: parentArtifactId ?? null });
 }
 
+export async function saveGeneratedSlides(supabase: Supabase, userId: string, snapshot: SlideSnapshot, bytes: Uint8Array) {
+  const { id, version, parentArtifactId, conversationId, createdAt } = snapshot.artifact;
+  await saveGeneratedFile(supabase, userId, { id, version, conversationId, createdAt, bytes, kind: "pptx", source: null,
+    title: snapshot.content.title, fileName: snapshot.fileName, parentId: parentArtifactId ?? null });
+}
+
 type SavedMessage = { id: string; conversation_id: string; created_at: string; metadata: Record<string, unknown> | null };
 
 /** Rebuild the file held in a message. Returns the step that saves it, or null when there is nothing valid to save. */
@@ -72,6 +80,13 @@ async function fileInMessage(supabase: Supabase, userId: string, message: SavedM
     if (!isWordSnapshot(word) || word.artifact.ownerId !== userId) return null;
     const { bytes } = await generateDocumentFile(word);
     return () => saveGeneratedWord(supabase, userId, word, bytes);
+  }
+  const slides = message.metadata?.slideDeck;
+  if (slides !== undefined) {
+    if (!isSlideSnapshot(slides) || slides.artifact.ownerId !== userId) return null;
+    const bytes = await generateSlidesFile(slides.content, slides.artifact.createdAt);
+    await validateSlidesBytes(slides.content, bytes);
+    return () => saveGeneratedSlides(supabase, userId, slides, bytes);
   }
   const snapshot = message.metadata?.spreadsheetExport;
   if (!isSpreadsheetExportSnapshot(snapshot) || (snapshot.artifact && snapshot.artifact.ownerId !== userId)) return null;
@@ -110,7 +125,7 @@ function visibleFiles(rows: StoredRow[]): GeneratedFile[] {
 /** Messages whose file has no record yet, including workbooks made before this feature. */
 async function unsavedFiles(supabase: Supabase, userId: string, rows: Array<{ id: string }>, conversationId?: string) {
   const known = new Set(rows.map(row => row.id));
-  const found = await Promise.all((["spreadsheetExport", "wordDocument"] as const).map(async key => {
+  const found = await Promise.all((["spreadsheetExport", "wordDocument", "slideDeck"] as const).map(async key => {
     let query = supabase.from("ai_conversation_messages")
       .select(`id,created_at,artifact_id:metadata->${key}->artifact->>id`)
       .eq("user_id", userId).eq("role", "assistant").not(`metadata->${key}`, "is", null);
