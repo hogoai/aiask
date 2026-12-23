@@ -81,7 +81,9 @@ export function createProactiveController(storage: StorageAccess, options: Optio
     return session.load ? session.load() : Promise.resolve(session.read());
   }
   function canImportLocalWorkflow(token: WorkflowSessionToken) {
-    assertToken(token);
+    // Called during render, where a stale token means "nothing to import" rather than an error.
+    const result = session.read();
+    if (result.status !== "ready" || result.token.ownerId !== token.ownerId || result.token.generation !== token.generation) return false;
     return session.canImportInitial?.(token) ?? false;
   }
   function reviewLocalWorkflow(token: WorkflowSessionToken): LegacyWorkflowReview {
