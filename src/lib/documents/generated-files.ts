@@ -1,8 +1,8 @@
 import type { createClient } from "../supabase/server";
 import { generateSpreadsheetFile, validateSpreadsheetBytes } from "./invoice-export";
 import { isSpreadsheetExportSnapshot, type SpreadsheetExportSnapshot } from "./spreadsheet-contracts";
-import { generateWordFile, validateWordBytes } from "./word-file";
-import { isWordSnapshot, type WordSnapshot } from "./word-contracts";
+import { generateDocumentFile } from "./document-file";
+import { isWordSnapshot, wordFormat, type WordSnapshot } from "./word-contracts";
 import { GENERATED_FILE_BUCKET, GENERATED_FILE_MIME_TYPES, type GeneratedFile, type GeneratedFileKind } from "./generated-file-types";
 
 type Supabase = Awaited<ReturnType<typeof createClient>>;
@@ -59,7 +59,7 @@ export async function saveGeneratedSpreadsheet(supabase: Supabase, userId: strin
 
 export async function saveGeneratedWord(supabase: Supabase, userId: string, snapshot: WordSnapshot, bytes: Uint8Array) {
   const { id, version, parentArtifactId, conversationId, createdAt } = snapshot.artifact;
-  await saveGeneratedFile(supabase, userId, { id, version, conversationId, createdAt, bytes, kind: "docx", source: null,
+  await saveGeneratedFile(supabase, userId, { id, version, conversationId, createdAt, bytes, kind: wordFormat(snapshot), source: null,
     title: snapshot.content.title, fileName: snapshot.fileName, parentId: parentArtifactId ?? null });
 }
 
@@ -70,8 +70,7 @@ async function fileInMessage(supabase: Supabase, userId: string, message: SavedM
   const word = message.metadata?.wordDocument;
   if (word !== undefined) {
     if (!isWordSnapshot(word) || word.artifact.ownerId !== userId) return null;
-    const bytes = await generateWordFile(word.content, word.artifact.createdAt);
-    await validateWordBytes(word.content, bytes);
+    const { bytes } = await generateDocumentFile(word);
     return () => saveGeneratedWord(supabase, userId, word, bytes);
   }
   const snapshot = message.metadata?.spreadsheetExport;

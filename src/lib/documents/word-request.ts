@@ -6,9 +6,9 @@ import { spreadsheetLanguage } from "./conversation-context";
 import { loadPersistentDocumentContext, trustedDocumentContextText } from "./persistent-context";
 import { analyzeParts, readPrivateSource } from "./vision";
 import { generatedFileDownloadName } from "./generated-file-types";
-import { generateWordFile, validateWordBytes } from "./word-file";
+import { generateDocumentFile } from "./document-file";
 import { writeWordDocument } from "./word-generation";
-import { isWordSnapshot, requestsCurrentFile, wordPlaceholders, type WordIntent, type WordSnapshot } from "./word-contracts";
+import { isWordSnapshot, requestsCurrentFile, requestsExport, wordFormat, wordPlaceholders, type DocumentFormat, type WordContent, type WordIntent, type WordRequirement, type WordSnapshot } from "./word-contracts";
 
 type Supabase = Awaited<ReturnType<typeof createClient>>;
 type Language = "en" | "zh" | "de";
@@ -33,8 +33,17 @@ const capability = {
   en: "Yes. Tell me the purpose, language and main content, and mention Word, for example: “Write a formal complaint letter in German with an English translation as a Word document.”\n\nYou can preview and download it, and keep changing it in the same conversation. It is saved automatically in Files under Created by AIASK.\n\nHeadings, paragraphs, lists, tables, page breaks and page numbers are supported. Images, logos and tables of contents are not available yet.",
 };
 
+const pdfCapability = {
+  zh: "可以。告诉我用途、语言和主要内容，并在要求里写上“PDF”，例如：“写一封德语投诉信，附上中文对照，做成 PDF”。\n\n对话里已经有 Word 文档时，说“导出成 PDF”即可，内容不会改动。之后也可以在同一个对话里继续修改。文件会自动保存到 Files 的 Created by AIASK。\n\n支持标题、段落、列表、表格、分页和页码；暂不支持图片、徽标、目录和表单，也不能直接修改你上传的 PDF。",
+  de: "Ja. Nenne Zweck, Sprache und Inhalt und erwähne „PDF“, zum Beispiel: „Schreib eine förmliche Reklamation auf Deutsch mit englischer Übersetzung als PDF.“\n\nGibt es im Gespräch schon ein Word-Dokument, genügt „Als PDF exportieren“. Der Inhalt bleibt gleich. Du kannst es im selben Gespräch weiter ändern. Es wird automatisch in Files unter Created by AIASK gespeichert.\n\nMöglich sind Überschriften, Absätze, Listen, Tabellen, Seitenumbrüche und Seitenzahlen. Bilder, Logos, Inhaltsverzeichnisse und Formulare gibt es noch nicht. Hochgeladene PDFs kann ich nicht direkt bearbeiten.",
+  en: "Yes. Tell me the purpose, language and main content, and mention PDF, for example: “Write a formal complaint letter in German with an English translation as a PDF.”\n\nIf the conversation already has a Word document, say “export it as PDF”. The content stays the same. You can keep changing it in the same conversation. It is saved automatically in Files under Created by AIASK.\n\nHeadings, paragraphs, lists, tables, page breaks and page numbers are supported. Images, logos, tables of contents and forms are not available yet, and I cannot edit a PDF you uploaded.",
+};
+const names: Record<DocumentFormat, string> = { docx: "Word", pdf: "PDF" };
+
 /** The checked result in the user's language. Anything not done is always listed. */
-export function wordAnswer(snapshot: WordSnapshot, language: Language) {
+export function wordAnswer(snapshot: WordSnapshot, language: Language, notes: { removed?: string[]; unconfirmed?: string[]; exported?: boolean } = {}) {
+  const name = names[wordFormat(snapshot)];
+  const { removed = [], unconfirmed = [], exported = false } = notes;
   const { content, requirements, artifact } = snapshot;
   const by = (status: string) => requirements.filter(item => item.status === status);
   const met = by("met");
@@ -42,26 +51,31 @@ export function wordAnswer(snapshot: WordSnapshot, language: Language) {
   const unchecked = by("unchecked");
   const missing = wordPlaceholders(content);
   const words = {
-    zh: { made: `已生成 Word 文档“${content.title}”。`, changed: `已更新 Word 文档“${content.title}”，现在是第 ${artifact.version} 版。`,
+    zh: { made: `已生成 ${name} 文档“${content.title}”。`, exported: `已把“${content.title}”导出为 ${name}，内容没有改动。`, changed: `已更新 ${name} 文档“${content.title}”，现在是第 ${artifact.version} 版。`,
       met: "已完成：", unmet: "没有完成：", unchecked: "未能自动核对，请自己检查：",
-      none: "这次没能自动核对你的要求，请下载前自己检查一遍。", missing: "发送前请补上：", join: "、", colon: "：" },
-    de: { made: `Das Word-Dokument „${content.title}“ ist fertig.`, changed: `Das Word-Dokument „${content.title}“ ist aktualisiert (Version ${artifact.version}).`,
+      none: "这次没能自动核对你的要求，请下载前自己检查一遍。", missing: "发送前请补上：", join: "、", colon: "：",
+      removed: "以下内容你没有提到，所以没有写进文档。如果属实并且需要，告诉我再加上：", unconfirmed: "文档里有你没有提到的内容，请确认是否属实：" },
+    de: { made: `Das ${name}-Dokument „${content.title}“ ist fertig.`, exported: `„${content.title}“ ist als ${name} exportiert. Der Inhalt ist unverändert.`, changed: `Das ${name}-Dokument „${content.title}“ ist aktualisiert (Version ${artifact.version}).`,
       met: "Erledigt:", unmet: "Nicht erledigt:", unchecked: "Nicht automatisch geprüft, bitte selbst ansehen:",
-      none: "Deine Vorgaben konnten diesmal nicht automatisch geprüft werden. Bitte sieh das Dokument vor dem Herunterladen durch.", missing: "Vor dem Versenden ergänzen: ", join: ", ", colon: ": " },
-    en: { made: `The Word document “${content.title}” is ready.`, changed: `The Word document “${content.title}” is updated. This is version ${artifact.version}.`,
+      none: "Deine Vorgaben konnten diesmal nicht automatisch geprüft werden. Bitte sieh das Dokument vor dem Herunterladen durch.", missing: "Vor dem Versenden ergänzen: ", join: ", ", colon: ": ",
+      removed: "Das hattest du nicht erwähnt, deshalb steht es nicht im Dokument. Wenn es stimmt und hinein soll, sag Bescheid:", unconfirmed: "Das steht im Dokument, obwohl du es nicht erwähnt hast. Bitte prüfe, ob es stimmt:" },
+    en: { made: `The ${name} document “${content.title}” is ready.`, exported: `“${content.title}” is exported as ${name}. The content is unchanged.`, changed: `The ${name} document “${content.title}” is updated. This is version ${artifact.version}.`,
       met: "Done:", unmet: "Not done:", unchecked: "Not checked automatically, please review:",
-      none: "Your requirements could not be checked automatically this time. Please review the document before downloading.", missing: "Fill in before sending: ", join: ", ", colon: ": " },
+      none: "Your requirements could not be checked automatically this time. Please review the document before downloading.", missing: "Fill in before sending: ", join: ", ", colon: ": ",
+      removed: "You did not mention the following, so it is not in the document. If it is true and you want it in, tell me:", unconfirmed: "The document says the following, which you did not mention. Please check that it is true:" },
   }[language];
   const list = (title: string, items: typeof requirements) => items.length
     ? `${title}\n${items.map(item => `- ${item.text}${item.note ? words.colon + item.note : ""}`).join("\n")}` : "";
-  return [artifact.version > 1 ? words.changed : words.made, list(words.unmet, unmet), list(words.met, met), list(words.unchecked, unchecked),
-    requirements.length ? "" : words.none, missing.length ? words.missing + missing.join(words.join) : ""].filter(Boolean).join("\n\n");
+  const plain = (title: string, items: string[]) => items.length ? `${title}\n${items.map(item => `- ${item}`).join("\n")}` : "";
+  return [exported ? words.exported : artifact.version > 1 ? words.changed : words.made, list(words.unmet, unmet), list(words.met, met), list(words.unchecked, unchecked),
+    requirements.length || exported ? "" : words.none, plain(words.unconfirmed, unconfirmed), plain(words.removed, removed), missing.length ? words.missing + missing.join(words.join) : ""].filter(Boolean).join("\n\n");
 }
 
 function foundAnswer(snapshot: WordSnapshot, language: Language) {
-  return { zh: `这是当前的 Word 文档“${snapshot.content.title}”（第 ${snapshot.artifact.version} 版），点下面的按钮即可下载。`,
-    de: `Hier ist das aktuelle Word-Dokument „${snapshot.content.title}“ (Version ${snapshot.artifact.version}). Du kannst es unten herunterladen.`,
-    en: `Here is the current Word document “${snapshot.content.title}” (version ${snapshot.artifact.version}). Use the button below to download it.` }[language];
+  const name = names[wordFormat(snapshot)];
+  return { zh: `这是当前的 ${name} 文档“${snapshot.content.title}”（第 ${snapshot.artifact.version} 版），点下面的按钮即可下载。`,
+    de: `Hier ist das aktuelle ${name}-Dokument „${snapshot.content.title}“ (Version ${snapshot.artifact.version}). Du kannst es unten herunterladen.`,
+    en: `Here is the current ${name} document “${snapshot.content.title}” (version ${snapshot.artifact.version}). Use the button below to download it.` }[language];
 }
 const notFound = {
   zh: "这个对话里还没有 Word 文档。以前生成的文档在 Files 的 Created by AIASK 里，可以预览、下载，也可以点 Continue in chat 继续修改。",
@@ -75,13 +89,13 @@ const notFound = {
  * null means that it is ordinary chat.
  */
 export async function answerWordRequest(input: {
-  supabase: Supabase; userId: string; question: string; intent: WordIntent | null; conversationId: string; continued: boolean;
+  supabase: Supabase; userId: string; question: string; intent: WordIntent | null; format?: DocumentFormat; conversationId: string; continued: boolean;
   requestMessageId: string; access: boolean; original?: string; now: Date; currentDate: string; startedAt: number; signal?: AbortSignal;
 }): Promise<WordReply | null> {
   const { supabase, userId, question, intent, access } = input;
   const language = spreadsheetLanguage(question);
   const local = (answer: string, snapshot?: WordSnapshot): WordReply => ({ answer, snapshot, model: "aiask-registry", usage: noUsage, sourceDocuments: [] });
-  if (intent === "capability") return local(capability[language]);
+  if (intent === "capability") return local((input.format === "pdf" ? pdfCapability : capability)[language]);
 
   let messages: Array<{ role: string; content: string; metadata: Record<string, unknown> | null }> = [];
   if (input.continued) {
@@ -95,7 +109,41 @@ export async function answerWordRequest(input: {
   const candidate = wordAt < 0 ? undefined : messages[wordAt].metadata?.wordDocument;
   const previous = isWordSnapshot(candidate) && candidate.artifact.ownerId === userId ? candidate : undefined;
   if (!intent && (!previous || messages.slice(0, wordAt).some(message => message.metadata?.spreadsheetPreview))) return null;
-  if (intent === "retrieve" || (previous && requestsCurrentFile(question)))
+  const build = async (content: WordContent, format: DocumentFormat, requirements: WordRequirement[], sourceDocumentIds: string[], parent?: WordSnapshot["artifact"]) => {
+    const createdAt = input.now.toISOString();
+    const version = (parent?.version ?? 0) + 1;
+    const snapshot: WordSnapshot = {
+      version: 1, ...(format === "pdf" ? { format } : {}), content, requirements,
+      fileName: generatedFileDownloadName({ title: content.title, version, kind: format }), sourceDocumentIds: [...new Set(sourceDocumentIds)].slice(0, 8),
+      artifact: { id: crypto.randomUUID(), ownerId: userId, conversationId: input.conversationId, requestMessageId: input.requestMessageId,
+        version, ...(parent ? { parentArtifactId: parent.id } : {}), createdAt },
+    };
+    try {
+      const { bytes, omitted } = await generateDocumentFile(snapshot);
+      if (omitted.length) snapshot.requirements = [...requirements, { status: "unmet", note: omitted.slice(0, 20).join(" "),
+        text: { zh: "显示 PDF 不支持的符号", de: "Zeichen anzeigen, die das PDF nicht unterstützt", en: "Show symbols the PDF does not support" }[language] }];
+      if (!isWordSnapshot(snapshot)) throw new Error("The document could not be validated.");
+      return { snapshot, bytes };
+    } catch (error) {
+      if (!(error instanceof Error) || error.name !== "PdfTextError") throw error;
+      throw new WordRequestError(422, "pdf_text_unsupported", {
+        zh: "PDF 目前只支持中文，以及用拉丁、希腊和西里尔字母书写的语言。这份内容用了其他文字，请改成生成 Word。",
+        de: "PDFs unterstützen bisher nur Chinesisch und Sprachen mit lateinischer, griechischer oder kyrillischer Schrift. Bitte lass dieses Dokument als Word erstellen.",
+        en: "PDFs currently support only Chinese and languages written in Latin, Greek or Cyrillic letters. Ask for this document as Word instead.",
+      }[language]);
+    }
+  };
+
+  // The same content in the other format needs no model and changes nothing.
+  const wanted = previous && (requestsExport(question) ?? (intent === "retrieve" ? input.format : undefined));
+  if (previous && wanted && wanted !== wordFormat(previous)) {
+    const same = messages.map(message => message.metadata?.wordDocument).find((item): item is WordSnapshot => isWordSnapshot(item) &&
+      item.artifact.ownerId === userId && wordFormat(item) === wanted && JSON.stringify(item.content) === JSON.stringify(previous.content));
+    if (same) return local(foundAnswer(same, language), same);
+    const { snapshot, bytes } = await build(previous.content, wanted, [], previous.sourceDocumentIds);
+    return { ...local(wordAnswer(snapshot, language, { exported: true }), snapshot), bytes };
+  }
+  if (intent === "retrieve" || (previous && (wanted || requestsCurrentFile(question))))
     return previous ? local(foundAnswer(previous, language), previous) : local(notFound[language]);
   if (previous?.sourceDocumentIds.length && !access)
     throw new WordRequestError(403, "access_required", "Enable AI Data Access in Settings to change a document made from a private file.");
@@ -124,22 +172,14 @@ export async function answerWordRequest(input: {
   // The route may run for 90 seconds and the browser waits 82.
   const deadline = input.startedAt + 74_000;
   if (deadline - Date.now() < 12_000) throw new AIProviderError("The request took too long.", 504);
+  const format = input.format ?? (previous ? wordFormat(previous) : "docx");
   const result = await writeWordDocument(question, { previous: previous?.content, conversation, evidence, currentDate: input.currentDate },
-    { explicit: intent === "write", deadline, signal: input.signal });
+    { explicit: intent === "write", deadline, signal: input.signal, format });
   if (!result) return null;
 
-  const createdAt = input.now.toISOString();
-  const parent = result.action === "revise" ? previous?.artifact : undefined;
-  const version = (parent?.version ?? 0) + 1;
-  const snapshot: WordSnapshot = {
-    version: 1, content: result.content, requirements: result.requirements,
-    fileName: generatedFileDownloadName({ title: result.content.title, version, kind: "docx" }),
-    sourceDocumentIds: [...new Set([...(parent ? previous?.sourceDocumentIds ?? [] : []), ...sources.map(source => source.id)])].slice(0, 8),
-    artifact: { id: crypto.randomUUID(), ownerId: userId, conversationId: input.conversationId, requestMessageId: input.requestMessageId,
-      version, ...(parent ? { parentArtifactId: parent.id } : {}), createdAt },
-  };
-  const bytes = await generateWordFile(snapshot.content, createdAt);
-  await validateWordBytes(snapshot.content, bytes);
-  if (!isWordSnapshot(snapshot)) throw new Error("The Word document could not be validated.");
-  return { answer: wordAnswer(snapshot, language), model: result.model, usage: result.usage, snapshot, bytes, sourceDocuments: sources };
+  // A document in another format is a separate file in Files, not a new version of the first.
+  const revised = result.action === "revise" ? previous : undefined;
+  const { snapshot, bytes } = await build(result.content, format, result.requirements,
+    [...(revised?.sourceDocumentIds ?? []), ...sources.map(source => source.id)], revised && wordFormat(revised) === format ? revised.artifact : undefined);
+  return { answer: wordAnswer(snapshot, language, result), model: result.model, usage: result.usage, snapshot, bytes, sourceDocuments: sources };
 }

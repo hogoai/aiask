@@ -1,5 +1,5 @@
-// Shared by the server and the browser. A Word document is saved as this plain
-// structure in its conversation; the .docx file is generated from it.
+// Shared by the server and the browser. A Word or PDF document is saved as this
+// plain structure in its conversation; the file is generated from it.
 
 export type WordBlock =
   | { type: "heading"; level: 1 | 2 | 3; text: string }
@@ -15,7 +15,10 @@ export type WordArtifact = {
   id: string; ownerId: string; conversationId: string; requestMessageId: string;
   version: number; parentArtifactId?: string; createdAt: string;
 };
+export type DocumentFormat = "docx" | "pdf";
 export type WordSnapshot = {
+  /** Only PDF is named. Documents without a format are Word files. */
+  format?: "pdf";
   version: 1; content: WordContent; fileName: string; requirements: WordRequirement[];
   sourceDocumentIds: string[]; artifact: WordArtifact;
 };
@@ -73,7 +76,8 @@ export function isWordContent(value: unknown): value is WordContent {
 export function isWordSnapshot(value: unknown): value is WordSnapshot {
   if (!record(value) || value.version !== 1 || !isWordContent(value.content) || !record(value.artifact)) return false;
   const { artifact } = value;
-  return text(value.fileName, 240) && value.fileName.endsWith(".docx") && !/[\\/]/.test(value.fileName) &&
+  if (value.format !== undefined && value.format !== "pdf") return false;
+  return text(value.fileName, 240) && value.fileName.endsWith(value.format === "pdf" ? ".pdf" : ".docx") && !/[\\/]/.test(value.fileName) &&
     Array.isArray(value.requirements) && value.requirements.length <= 20 && value.requirements.every(item => record(item) &&
       text(item.text, 300) && ["met", "unmet", "unchecked"].includes(item.status as string) && (item.note === undefined || text(item.note, 400))) &&
     Array.isArray(value.sourceDocumentIds) && value.sourceDocumentIds.length <= 8 &&
@@ -84,10 +88,14 @@ export function isWordSnapshot(value: unknown): value is WordSnapshot {
     typeof artifact.createdAt === "string" && Number.isFinite(Date.parse(artifact.createdAt));
 }
 
+export function wordFormat(snapshot: Pick<WordSnapshot, "format">): DocumentFormat {
+  return snapshot.format ?? "docx";
+}
+
 /** Details the user still has to fill in, written as [Name] or 【姓名】. */
 export function wordPlaceholders(content: WordContent) {
   const found = wordPlainText(content).match(/\[[^[\]\n]{2,60}\]|【[^【】\n]{1,60}】/g) ?? [];
-  return [...new Set(found)].filter(item => /\p{L}/u.test(item)).slice(0, 12);
+  return [...new Set(found)].filter(item => /\p{L}/u.test(item)).slice(0, 40);
 }
 
 /** Split **bold** marks into runs. */
@@ -117,6 +125,51 @@ export function classifyWordIntent(message: string): WordIntent | null {
   if (retrieving && !writing) return "retrieve";
   if (/^(?:how|what|why|when|which|who|wie|was|warum|wann)\b|如何|怎么|怎样|为什么|是什么/iu.test(q)) return null;
   return writing || /\b(?:export|save|format|need|want|give me|exportier\w*|speicher\w*|brauche|möchte|gib mir)\b|导出|保存|输出|需要|想要|要一份|给我|来一份|出一份/iu.test(q) ? "write" : null;
+}
+
+const PDF_WRITING = /\b(?:write|create|make|draft|generate|prepare|produce|compose|turn|convert|put|design|export|save|format|print|need|want|give|send|schreib\w*|erstell\w*|mach\w*|verfass\w*|entwirf|entwerf\w*|generier\w*|wandle|umwandeln|konvertier\w*|exportier\w*|speicher\w*|brauche|möchte|gib)\b|写|生成|创建|制作|做|起草|拟|整理|转|导出|保存|存|输出|需要|想要|要|给我|来|出|翻译|换|变/iu;
+
+/**
+ * An explicit request for a new PDF. Unlike Word, a PDF is usually something the
+ * user already has, so naming one is not enough: it must be the wanted result.
+ */
+export function classifyPdfIntent(message: string): Exclude<WordIntent, "retrieve"> | null {
+  const q = message.normalize("NFKC").trim().replace(/[^\s，。,]+\.(?:pdf|docx?)\b/gi, " ");
+  if (!/\bpdfs?\b/i.test(q)) return null;
+  if (/^(?:can|could|do|does|will) (?:you|aiask) (?:also )?(?:create|make|write|generate|support|export) (?:an? )?pdfs?(?: documents?| files?)?\s*\?*$/i.test(q) ||
+    /^(?:你|您|aiask)?.{0,6}(?:能|可以|会|支持).{0,8}(?:生成|创建|制作|写|做|导出).{0,4}pdf.{0,4}(?:吗|么)?\s*[?？]*$/iu.test(q) && !/一份|一封|关于|帮我|请|这|把/.test(q) ||
+    /^kann(?:st du| aiask) (?:auch )?pdfs?(?:[ -]?(?:dokumente|dateien))? (?:erstellen|schreiben|exportieren)\s*\?*$/i.test(q)) return "capability";
+  if (/^(?:how|what|why|when|which|who|wie|was|warum|wann)\b|如何|怎么|怎样|为什么|是什么|\bremind me\b|\berinner\w*|提醒我/iu.test(q)) return null;
+  const article = String.raw`(?:an?\s+|eine?[nmr]?\s+|一份|一个|个)?`;
+  const into = String.raw`(?:成|为|到|以|用|\bto|\binto|\bas|\bals|\bin|\bzu)\s*`;
+  // "Turn this PDF into Word" asks for the other format. With both, the Word file comes first: it can be exported to PDF afterwards.
+  if (new RegExp(into + article + String.raw`(?:ms\s+|microsoft\s+)?(?:word|docx|excel|xlsx|spreadsheet|powerpoint|pptx?|markdown|text|jpe?g|png|图片|文本)`, "iu").test(q)) return null;
+  // "I received the contract as a PDF" describes a file that already exists.
+  const received = /\b(?:received|got|sent me|attached|uploaded|habe|bekommen|erhalten|hochgeladen)\b[^.,;!?]*\bpdf|\bpdf\b[^.,;!?]*\b(?:bekommen|erhalten|hochgeladen)\b|(?:收到|上传|发来|寄来|给我发)[^，。；]*pdf|pdf\s*了/iu.test(q);
+  const target = !received && new RegExp(into + article + String.raw`pdf\b`, "iu").test(q);
+  const created = /(?:生成|创建|制作|做|写|导出|保存|输出|要|来|给我)\s*(?:一份|一个|一封|个|份)?\s*(?:(?!这|那|该|此|上传|我的|总结|摘要|看|读)[^，。,\s]){0,12}pdf(?!\s*(?:里|中|内|上|的?(?:总结|摘要|概要|内容|重点|翻译|分析|意思)))/iu.test(q) ||
+    /\b(?:create|make|write|generate|draft|prepare|produce|export|save|build|erstell\w*|schreib\w*|mach\w*|generier\w*|exportier\w*)\s+(?:(?!of\b|from\b|about\b|this\b|that\b|the\b|my\b|your\b|to\b|von\b|aus\b|über\b|zu[mr]?\b|diese[nmrs]?\b|da[sz]\b|de[nmr]\b|die\b|mein\w*\b)[\p{L}-]+\s+){0,4}pdfs?\b/iu.test(q) ||
+    /\bpdf[ -]?(?:格式|版本|版|形式|format|version|datei)/iu.test(q) && !/(?:这|那|该|此)[^，。]{0,4}pdf|\b(?:this|the|my|diese[nmrs]?|die|meine)\s+pdf/iu.test(q);
+  return (target || created) && !(received && !created) && PDF_WRITING.test(q) || (target && q.length <= 40) ? "write" : null;
+}
+
+const EXPORT_WORDS = [
+  /请|帮我|麻烦|可以|能不能|能|我|需要|想要|想|要|给|把|将|这个|这份|这封|这|上面|刚才|当前|最新|的|它|文档|文件|信件|信|报告|合同|内容|格式|版本|版|一份|一个|一下|也|再|直接|现在|重新|导出|转换|转|换|变|另存|保存|存|输出|生成|制作|创建|做|下载|打开|发|成|为|到|用|出|吧|吗|么|谢谢|份|个/gu,
+  /\b(?:please|can|could|you|i|we|want|need|would|like|give|me|us|make|create|export|save|convert|turn|change|download|open|generate|get|it|this|that|the|an?|as|to|into|in|of|file|document|letter|report|contract|version|copy|format|also|now|again|current|latest|same|and|thanks?)\b/giu,
+  /\b(?:bitte|kannst|du|mir|das|den|die|der|diese[nmrs]?|es|als|ein|eine[nmr]?|auch|noch|jetzt|exportier\w*|speicher\w*|umwandeln|wandle|um|mach\w*|erstell\w*|lade|herunter|herunterladen|konvertier\w*|datei|dokument|brief|bericht|vertrag|zu|danke)\b/giu,
+];
+
+/** The format, when a message only asks for the current document as a Word or PDF file and changes nothing else. */
+export function requestsExport(message: string): DocumentFormat | null {
+  const q = message.normalize("NFKC").trim();
+  if (q.length > 80 || /(?:一份|一封|一个)(?:信|报告|合同)|\ban?\s+(?:letter|report|contract)\b|\beine?n?\s+(?:brief|bericht|vertrag)\b/iu.test(q)) return null;
+  const pdf = /\bpdf\b/i.test(q);
+  const word = /\bword\b|\bdocx\b/i.test(q);
+  if (!pdf && !word) return null;
+  const rest = EXPORT_WORDS.reduce((value, words) => value.replace(words, " "), q.replace(/\b(?:ms|microsoft|word|docx|pdf)\b/gi, " "));
+  if (/[\p{L}\p{N}]/u.test(rest)) return null;
+  if (pdf && word) return classifyPdfIntent(q) ? "pdf" : classifyWordIntent(q) && /(?:成|为|到|\bto|\binto|\bas|\bals|\bin)\s*(?:an?\s+)?(?:word|docx)/iu.test(q) && !/[和与及]|\b(?:and|und)\b/iu.test(q) ? "docx" : null;
+  return pdf ? "pdf" : "docx";
 }
 
 /** A short request for the file itself inside a conversation that already has one. */
