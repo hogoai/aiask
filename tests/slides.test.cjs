@@ -187,6 +187,48 @@ test("the .pptx is complete, reproducible and reads back unchanged", async () =>
   await assert.rejects(validateSlidesBytes(changed, bytes), /missing part/);
 });
 
+test("short content fills the slide in the file as well as in the preview", async () => {
+  const short = { layout: "bullets", title: "四个特点", ordered: false, items: ["**位置：** 市中心", "**规模：** 覆盖各行业", "交通方便", "服务完善"] };
+  const steps = { ...short, ordered: true, start: 3, items: ["Anmelden", "Prüfen & <freigeben>", "**Fertig**: abholen"] };
+  for (const slide of [short, steps]) {
+    const { cards, text, fits } = fitSlide(slide);
+    assert.ok(fits && text >= 24 && cards.length === slide.items.length);
+    assert.ok(cards.at(-1).y + cards.at(-1).h > 440 && cards.at(-1).y + cards.at(-1).h <= 484);
+  }
+  assert.equal(fitSlide({ ...short, items: ["**Teil A**", "eins", "zwei"] }).cards.length, 0, "a list with headings stays a list");
+  assert.equal(fitSlide({ ...short, items: Array(7).fill("kurz") }).cards.length, 0);
+  const table = fitSlide({ layout: "table", title: "T", columns: ["A", "B"], rows: Array(5).fill(["a", "b"]) });
+  assert.ok(table.text === 22 && table.heights.reduce((a, b) => a + b) > 280);
+  const columns = fitSlide({ layout: "columns", title: "T", left: { heading: "L", items: ["a", "b", "c"] }, right: { heading: "R", items: ["a"] } });
+  assert.ok(columns.text === 24 && columns.gap > 1);
+  const filled = { ...deck, slides: [short, steps] };
+  const bytes = await generateSlidesFile(filled, when);
+  await validateSlidesBytes(filled, bytes);
+  assert.deepEqual((await readSlidesFile(bytes)).slides, filled.slides);
+});
+
+test("key figures are drawn large, kept complete and read back", async () => {
+  const four = [["1.250.000 €", "Budget"], ["24 Monate", "Bauzeit"], ["3.400 m²", "Fläche"], ["98,5 %", "**Quote** gesamt"]].map(([value, label]) => ({ value, label }));
+  for (const count of [1, 2, 3, 4]) {
+    const slide = { layout: "stats", title: "Zahlen", stats: four.slice(0, count), text: count % 2 ? "Quelle: Beispiel, 2025" : "" };
+    const fit = fitSlide(slide);
+    assert.ok(fit.fits && fit.heading >= 28 && fit.cards.length === count, String(count));
+    assert.ok(fit.cards.every(box => box.x >= 48 && box.x + box.w <= 912 && box.y + box.h <= 416));
+    const content = { ...deck, slides: [slide] };
+    const bytes = await generateSlidesFile(content, when);
+    await validateSlidesBytes(content, bytes);
+    assert.deepEqual((await readSlidesFile(bytes)).slides, [slide]);
+  }
+  const value = normalizeDeck({ title: "Z", slides: [
+    { layout: "stats", title: "Fünf", stats: [...four, { number: 7, text: "Orte" }], source: "Quelle" },
+    { layout: "stats", title: "Lang", stats: [{ value: "Ein sehr langer Satz statt einer Zahl, der nicht in eine Karte passt", label: "Text" }, { value: "5", label: "" }] }] });
+  assert.deepEqual(value.slides.filter(slide => slide.layout === "stats").flatMap(slide => slide.stats.map(stat => stat.value)), [...four.map(stat => stat.value), "7"]);
+  assert.match(JSON.stringify(value.slides.at(-1)), /Ein sehr langer Satz statt einer Zahl/);
+  assert.equal(isSlideDeck(value), true);
+  const result = removeFromDeck({ ...deck, slides: [{ layout: "stats", title: "Z", stats: four, text: "" }] }, [{ quote: "Bauzeit", replacement: "", about: "Bauzeit" }]);
+  assert.deepEqual(result.removed, ["Bauzeit"]);
+});
+
 test("too much text continues on another slide and nothing is lost", async () => {
   const many = Array.from({ length: 34 }, (_, index) => `Punkt ${index + 1}: ` + "ein recht ausführlicher Satz mit vielen Wörtern ".repeat(3).trim());
   const parts = splitSlide({ layout: "bullets", title: "Viele Punkte", ordered: true, items: many.slice(0, 28), notes: "Nur einmal" });
