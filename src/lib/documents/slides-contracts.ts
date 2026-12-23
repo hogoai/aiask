@@ -3,6 +3,8 @@
 import type { WordArtifact, WordIntent, WordRequirement } from "./word-contracts";
 
 export type SlideColumn = { heading: string; items: string[] };
+/** One key figure, such as 180 with the label trade fairs per year. */
+export type SlideStat = { value: string; label: string };
 export type Slide = { notes?: string } & (
   | { layout: "cover"; title: string; text: string }
   | { layout: "closing"; title: string; text: string }
@@ -10,6 +12,8 @@ export type Slide = { notes?: string } & (
   | { layout: "bullets"; title: string; ordered: boolean; start?: number; items: string[] }
   | { layout: "columns"; title: string; left: SlideColumn; right: SlideColumn }
   | { layout: "table"; title: string; columns: string[]; rows: string[][] }
+  /** text is a line below the figures, such as their source. */
+  | { layout: "stats"; title: string; stats: SlideStat[]; text: string }
 );
 export type SlideLayout = Slide["layout"];
 
@@ -35,6 +39,7 @@ export const MAX_SLIDE_TEXT = 600;
 export const MAX_SLIDE_TITLE = 180;
 export const MAX_SLIDE_NOTES = 3000;
 export const MAX_SLIDE_COLUMNS = 7;
+export const MAX_SLIDE_STATS = 4;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -52,6 +57,8 @@ function isSlide(value: unknown): value is Slide {
   if (value.layout === "bullets") return typeof value.ordered === "boolean" && items(value.items) &&
     (value.start === undefined || (Number.isSafeInteger(value.start) && (value.start as number) >= 1 && (value.start as number) <= 999));
   if (value.layout === "columns") return column(value.left) && column(value.right);
+  if (value.layout === "stats") return text(value.text, MAX_SLIDE_TEXT, true) && Array.isArray(value.stats) && value.stats.length > 0 && value.stats.length <= MAX_SLIDE_STATS &&
+    value.stats.every(stat => record(stat) && text(stat.value, MAX_SLIDE_TITLE) && text(stat.label, MAX_SLIDE_TEXT, true));
   if (value.layout !== "table" || !Array.isArray(value.columns) || !Array.isArray(value.rows)) return false;
   const { columns, rows } = value;
   return columns.length > 0 && columns.length <= MAX_SLIDE_COLUMNS && columns.every(cell => text(cell, MAX_SLIDE_TEXT, true)) &&
@@ -84,6 +91,7 @@ export function slideTexts(slide: Slide): string[] {
   if (slide.layout === "cover" || slide.layout === "closing") return [slide.title, slide.text];
   if (slide.layout === "bullets") return [slide.title, ...slide.items];
   if (slide.layout === "columns") return [slide.title, slide.left.heading, ...slide.left.items, slide.right.heading, ...slide.right.items];
+  if (slide.layout === "stats") return [slide.title, ...slide.stats.flatMap(stat => [stat.value, stat.label]), slide.text];
   return [slide.title, ...slide.columns, ...slide.rows.flat()];
 }
 

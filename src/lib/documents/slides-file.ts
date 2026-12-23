@@ -1,6 +1,6 @@
 import JSZip from "jszip";
 import { SLIDE_COLORS, isSlideDeck, slideTexts, type Slide, type SlideColor, type SlideDeck, type SlideLayout } from "./slides-contracts";
-import { BOX, BULLET_INDENT, CELL_PADDING, CONTENT_CIRCLE, COVER_CIRCLES, DEFAULT_SIZE, ITEM_GAP, SLIDE_HEIGHT, SLIDE_WIDTH, fitSlide, type Box, type SlideFit } from "./slides-layout";
+import { BOX, BULLET_INDENT, CARD_PADDING, CELL_PADDING, CONTENT_CIRCLE, COVER_CIRCLES, DEFAULT_SIZE, ITEM_GAP, SLIDE_HEIGHT, SLIDE_WIDTH, STEP_CIRCLE, STEP_SPACE, fitSlide, type Box, type SlideFit } from "./slides-layout";
 import { rightAlignedColumns } from "./table-layout";
 import { wordRuns } from "./word-contracts";
 
@@ -8,8 +8,8 @@ const HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
 const NS = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"';
 const TYPES = "application/vnd.openxmlformats-officedocument.presentationml.";
 const RELS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
-const LAYOUTS: SlideLayout[] = ["cover", "bullets", "columns", "table", "closing"];
-const LAYOUT_NAMES: Record<SlideLayout, string> = { cover: "Cover", bullets: "Title and list", columns: "Two columns", table: "Title and table", closing: "Closing" };
+const LAYOUTS: SlideLayout[] = ["cover", "bullets", "columns", "table", "closing", "stats"];
+const LAYOUT_NAMES: Record<SlideLayout, string> = { cover: "Cover", bullets: "Title and list", columns: "Two columns", table: "Title and table", closing: "Closing", stats: "Title only" };
 const GROUP = '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>';
 const BODY = '<a:bodyPr lIns="0" tIns="0" rIns="0" bIns="0"';
 
@@ -48,6 +48,11 @@ function shape(id: number, name: string, kind: string, box: Box, fill: string) {
   const adjust = kind === "roundRect" ? '<a:avLst><a:gd name="adj" fmla="val 4500"/></a:avLst>' : "<a:avLst/>";
   return `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="${name}"/><p:cNvSpPr/><p:nvPr userDrawn="1"/></p:nvSpPr><p:spPr>${transform(box)}<a:prstGeom prst="${kind}">${adjust}</a:prstGeom>${fill}<a:ln><a:noFill/></a:ln></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:endParaRPr lang="en-US"/></a:p></p:txBody></p:sp>`;
 }
+/** A shape on a slide that holds its own text. */
+function card(id: number, name: string, kind: "roundRect" | "ellipse" | "rect", box: Box, fill: string, inset: { left: number; right: number }, paragraphs: string, anchor = "ctr") {
+  const adjust = kind === "roundRect" ? `<a:avLst><a:gd name="adj" fmla="val ${Math.round(16 / Math.min(box.w, box.h) * 100_000)}"/></a:avLst>` : "<a:avLst/>";
+  return `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="${name}"/><p:cNvSpPr${kind === "rect" ? ' txBox="1"' : ""}/><p:nvPr/></p:nvSpPr><p:spPr>${transform(box)}<a:prstGeom prst="${kind}">${adjust}</a:prstGeom>${fill}<a:ln><a:noFill/></a:ln></p:spPr><p:txBody><a:bodyPr wrap="square" lIns="${emu(inset.left)}" tIns="0" rIns="${emu(inset.right)}" bIns="0" anchor="${anchor}"><a:normAutofit/></a:bodyPr><a:lstStyle/>${paragraphs}</p:txBody></p:sp>`;
+}
 const circle = (id: number, [x, y, w]: readonly [number, number, number], fill: string) => shape(id, `Circle ${id}`, "ellipse", { x, y, w, h: w }, fill);
 
 const level = (points: number, text: string, bold: boolean, extra = 'marL="0" indent="0"', bullet = "<a:buNone/>") =>
@@ -63,7 +68,7 @@ function background(fill: string) {
 
 function layoutXml(layout: SlideLayout) {
   const dark = layout === "cover" || layout === "closing";
-  const type = { cover: "title", bullets: "obj", columns: "twoTxTwoObj", table: "titleOnly", closing: "" }[layout];
+  const type = { cover: "title", bullets: "obj", columns: "twoTxTwoObj", table: "titleOnly", closing: "", stats: "titleOnly" }[layout];
   const parts = dark ? [
     circle(10, COVER_CIRCLES[0], color("accent1")), circle(11, COVER_CIRCLES[1], color("accent2")),
     prompt(2, "Title", 'type="ctrTitle"', BOX.coverTitle, "b", level(DEFAULT_SIZE.cover, "bg1", true)),
@@ -122,8 +127,9 @@ function slideXml(slide: Slide, language: string) {
   const fit = fitSlide(slide);
   // The usual size comes from the layout. Only a smaller one is written on the slide.
   const at = (points: number, usual: number): TextStyle => points === usual ? {} : { size: points };
+  const after = fit.gap === ITEM_GAP ? "" : `<a:spcAft><a:spcPts val="${size(fit.gap * fit.text)}"/></a:spcAft>`;
   const listed = (values: string[], points: number, usual: number, ordered = false, start = 1) => values.map(value => paragraph(value, language, { ...at(points, usual),
-    ...(ordered ? { paragraph: `<a:pPr><a:buFont typeface="+mj-lt"/><a:buAutoNum type="arabicPeriod"${start > 1 ? ` startAt="${start}"` : ""}/></a:pPr>` } : {}) })).join("");
+    ...(ordered || after ? { paragraph: `<a:pPr>${after}${ordered ? `<a:buFont typeface="+mj-lt"/><a:buAutoNum type="arabicPeriod"${start > 1 ? ` startAt="${start}"` : ""}/>` : ""}</a:pPr>` } : {}) })).join("");
   const plain = (value: string) => value.replace(/\*\*/g, "");
   const parts: string[] = [];
   if (slide.layout === "cover" || slide.layout === "closing") {
@@ -131,7 +137,17 @@ function slideXml(slide: Slide, language: string) {
     if (slide.text.trim()) parts.push(filled(3, "Text", 'type="subTitle" idx="1"', paragraph(slide.text, language, at(fit.text, DEFAULT_SIZE.coverText))));
   } else {
     parts.push(filled(2, "Title", 'type="title"', paragraph(plain(slide.title), language, at(fit.title, DEFAULT_SIZE.title))));
-    if (slide.layout === "bullets") parts.push(filled(3, "List", 'idx="1"', listed(slide.items, fit.text, DEFAULT_SIZE.body, slide.ordered, slide.start)));
+    if (slide.layout === "bullets" && fit.cards.length) slide.items.forEach((item, index) => {
+      const box = fit.cards[index];
+      parts.push(card(30 + index, `Item ${index + 1}`, "roundRect", box, color("bg2"), { left: CARD_PADDING + (slide.ordered ? STEP_SPACE : 0), right: CARD_PADDING }, paragraph(item, language, { size: fit.text, color: "tx1", paragraph: '<a:pPr algn="l"/>' })));
+      if (slide.ordered) parts.push(card(40 + index, `Step ${index + 1}`, "ellipse", { x: box.x + CARD_PADDING - 4, y: box.y + (box.h - STEP_CIRCLE) / 2, w: STEP_CIRCLE, h: STEP_CIRCLE }, color("accent1"), { left: 0, right: 0 },
+        paragraph(String((slide.start ?? 1) + index), language, { size: 18, bold: true, color: "bg1", paragraph: '<a:pPr algn="ctr"/>' })));
+    });
+    else if (slide.layout === "stats") {
+      slide.stats.forEach((stat, index) => parts.push(card(30 + index, `Figure ${index + 1}`, "roundRect", fit.cards[index], color("bg2"), { left: CARD_PADDING, right: CARD_PADDING },
+        paragraph(plain(stat.value), language, { size: fit.heading, bold: true, color: "accent1", paragraph: '<a:pPr algn="l"/>' }) + paragraph(stat.label, language, { size: fit.label, color: "tx1", paragraph: '<a:pPr algn="l"/>' }))));
+      if (slide.text.trim()) parts.push(card(40, "Text", "rect", BOX.statsText, "<a:noFill/>", { left: 0, right: 0 }, paragraph(slide.text, language, { size: fit.text, color: "tx1", paragraph: '<a:pPr algn="l"/>' }), "t"));
+    } else if (slide.layout === "bullets") parts.push(filled(3, "List", 'idx="1"', listed(slide.items, fit.text, DEFAULT_SIZE.body, slide.ordered, slide.start)));
     else if (slide.layout === "table") parts.push(table(slide, fit, language));
     else {
       const heading = (value: string) => paragraph(plain(value), language, at(fit.heading, DEFAULT_SIZE.heading));
@@ -193,7 +209,7 @@ export async function generateSlidesFile(deck: SlideDeck, createdAt: string) {
     const id = index + 1;
     const notes = slide.notes?.trim();
     add(`ppt/slides/slide${id}.xml`, slideXml(slide, language));
-    relations(`ppt/slides/_rels/slide${id}.xml.rels`, [["slideLayout", `../slideLayouts/slideLayout${LAYOUTS.indexOf(slide.layout) + 1}.xml`], ...(notes ? [["notesSlide", `../notesSlides/notesSlide${id}.xml`] as [string, string]] : [])]);
+    relations(`ppt/slides/_rels/slide${id}.xml.rels`, [["slideLayout", `../slideLayouts/slideLayout${LAYOUTS.indexOf(slide.layout === "bullets" && fitSlide(slide).cards.length ? "stats" : slide.layout) + 1}.xml`], ...(notes ? [["notesSlide", `../notesSlides/notesSlide${id}.xml`] as [string, string]] : [])]);
     if (!notes) return;
     add(`ppt/notesSlides/notesSlide${id}.xml`, `${HEAD}<p:notes ${NS}><p:cSld><p:spTree>${GROUP}${notesPlaceholders(notes.replace(/\*\*/g, "").split("\n").map(line => paragraph(line, language)).join(""))}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:notes>`);
     relations(`ppt/notesSlides/_rels/notesSlide${id}.xml.rels`, [["notesMaster", "../notesMasters/notesMaster1.xml"], ["slide", `../slides/slide${id}.xml`]]);
@@ -224,8 +240,17 @@ export async function readSlidesFile(bytes: Uint8Array | ArrayBuffer): Promise<S
     const extra = notes ? { notes } : {};
     if (layout === "cover" || layout === "closing") slides.push({ layout, title, text: named("Text", true).join("\n"), ...extra });
     else if (layout === "bullets") {
-      const start = Number(/ startAt="(\d+)"/.exec(source)?.[1] ?? 1);
-      slides.push({ layout, title, ordered: source.includes("<a:buAutoNum"), ...(start > 1 ? { start } : {}), items: named("List", true), ...extra });
+      const cards = source.includes(' name="Item 1"');
+      const start = Number(cards ? named("Step 1")[0] || 1 : / startAt="(\d+)"/.exec(source)?.[1] ?? 1);
+      const items = cards ? Array.from({ length: 5 }, (_, index) => named(`Item ${index + 1}`, true)).flat() : named("List", true);
+      slides.push({ layout, title, ordered: source.includes("<a:buAutoNum") || source.includes(' name="Step 1"'), ...(start > 1 ? { start } : {}), items, ...extra });
+    } else if (layout === "stats") {
+      const stats = Array.from({ length: 4 }, (_, index) => {
+        const name = `Figure ${index + 1}`;
+        const [value] = named(name);
+        return value ? [{ value, label: named(name, true).slice(1).join("\n") }] : [];
+      }).flat();
+      slides.push({ layout, title, stats, text: named("Text", true).join("\n"), ...extra });
     } else if (layout === "columns") {
       const side = (name: string) => ({ heading: named(`${name} heading`).join("\n"), items: named(`${name} list`, true) });
       slides.push({ layout, title, left: side("Left"), right: side("Right"), ...extra });
