@@ -1,5 +1,6 @@
 "use client";
 
+import { clockTimeKey } from "./clock-time";
 import { localParts } from "./query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CalendarEventChanges, CalendarEventRecord, CalendarEventWrite } from "./contracts";
@@ -135,8 +136,11 @@ export function calendarEventForPlanner(event: ClientCalendarEvent): PlannerEven
   let scheduledDate = event.scheduledDate;
   let scheduledTime = event.scheduledTime;
   if (!event.sourceLocalDate && event.startsAt) {
-    const zone = event.timezoneName || Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-    const local = localParts(event.startsAt, zone);
+    const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+    let local: ReturnType<typeof localParts>;
+    // Stored zone names are not validated; one unknown zone must not take down the page.
+    try { local = localParts(event.startsAt, event.timezoneName || browserZone); }
+    catch { local = localParts(event.startsAt, browserZone); }
     scheduledDate = local.date;
     scheduledTime = local.time;
   }
@@ -145,7 +149,7 @@ export function calendarEventForPlanner(event: ClientCalendarEvent): PlannerEven
     title: event.title,
     description: event.description,
     scheduledDate,
-    scheduledTime,
+    scheduledTime: scheduledTime && clockTimeKey(scheduledTime),
     priority: event.priority,
     ideaId: event.ideaId,
     todoId: event.taskId,
