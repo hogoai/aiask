@@ -14,6 +14,9 @@ const nextConfig = {
   outputFileTracingIncludes: {
     "/api/documents/explain": ["./node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs"],
     "/api/ai/run": ["./node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs"],
+    // Fonts for the PDF files AIASK creates. These routes can all build one.
+    "/api/ai/**": ["./assets/fonts/**/*"],
+    "/api/workspace/generated-files": ["./assets/fonts/**/*"],
   },
 };
 if (process.env.NEXT_PUBLIC_AIASK_EXPERIMENTAL_SPREADSHEETS === "true" &&
