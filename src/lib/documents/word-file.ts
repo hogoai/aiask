@@ -32,6 +32,18 @@ function paragraph(value: string, properties = "", bold = false) {
   return `<w:p>${properties ? `<w:pPr>${properties}</w:pPr>` : ""}${runs(value, bold)}</w:p>`;
 }
 
+/** Word stretches a justified line that ends with a line break, so each such line becomes its own paragraph. */
+function justified(value: string) {
+  const lines = clean(value).split("\n");
+  // Bold text that continues over a break cannot be split. Left alignment never stretches.
+  if (lines.some(line => line.split("**").length % 2 === 0)) return paragraph(value);
+  return lines.map((line, index) => {
+    if (!line.trim()) return "";
+    const joined = index < lines.length - 1 && lines[index + 1].trim();
+    return paragraph(line, `${joined ? '<w:spacing w:after="0"/>' : ""}<w:jc w:val="both"/>`);
+  }).join("");
+}
+
 function columnWidths(columns: string[], rows: string[][]) {
   const wide = (value: string) => [...value].reduce((sum, character) => sum + (/[\u2e80-\uffef]/.test(character) ? 2 : 1), 0);
   const weights = columns.map((column, index) =>
@@ -68,8 +80,8 @@ function body(content: WordContent) {
   for (const block of content.blocks) {
     if (block.type === "pagebreak") parts.push('<w:p><w:r><w:br w:type="page"/></w:r></w:p>');
     else if (block.type === "heading") parts.push(paragraph(block.text, `<w:pStyle w:val="Heading${block.level}"/>`));
-    else if (block.type === "paragraph") parts.push(paragraph(block.text, block.align && block.align !== "left"
-      ? `<w:jc w:val="${block.align === "justify" ? "both" : block.align}"/>` : ""));
+    else if (block.type === "paragraph") parts.push(block.align === "justify" ? justified(block.text)
+      : paragraph(block.text, block.align && block.align !== "left" ? `<w:jc w:val="${block.align}"/>` : ""));
     else if (block.type === "table") parts.push(table(block));
     else {
       // Each numbered list restarts at 1.
