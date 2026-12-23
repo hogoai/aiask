@@ -8,6 +8,22 @@ export const GENERATED_FILE_MIME_TYPES = {
 export type GeneratedFileKind = keyof typeof GENERATED_FILE_MIME_TYPES;
 export const GENERATED_FILE_LABELS: Record<GeneratedFileKind, string> = { xlsx: "Excel", docx: "Word", pdf: "PDF" };
 
+export const MAX_GENERATED_FILE_TITLE = 180;
+
+/** A one-line name, or null when it is empty or too long. */
+export function cleanGeneratedFileTitle(value: unknown) {
+  if (typeof value !== "string") return null;
+  const title = value.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
+  // The database counts characters, not UTF-16 units.
+  return title && [...title].length <= MAX_GENERATED_FILE_TITLE ? title : null;
+}
+
+/** The name of a downloaded file follows the name shown in Files. */
+export function generatedFileDownloadName(file: Pick<GeneratedFile, "title" | "version" | "kind">) {
+  const base = [...file.title.replace(/[\\/:*?"<>|\u0000-\u001f\u007f]+/g, "-")].slice(0, 120).join("").replace(/^[. ]+|[. ]+$/g, "") || "AIASK file";
+  return `${base}${file.version > 1 ? ` v${file.version}` : ""}.${file.kind}`;
+}
+
 export type GeneratedFile = {
   id: string;
   /** The first version's id. All versions of one file share it. */
