@@ -21,13 +21,15 @@ async function previewConfig(url = "", branch = "feature/conversational-home", t
   }
 }
 
-test("only conversational Preview defaults to AIASK-DEV", async () => {
-  assert.equal(await previewConfig(), "https://qvnmhmpebxltwegqmtpw.supabase.co");
-  assert.equal(await previewConfig("", "feature/simple-mode"), "unset");
+test("every Preview uses the AIASK-TEST project", async () => {
+  assert.equal(await previewConfig(), "https://axpymxchbzpjbkxxwapn.supabase.co");
+  assert.equal(await previewConfig("", "feature/simple-mode"), "https://axpymxchbzpjbkxxwapn.supabase.co");
   assert.equal(await previewConfig("", undefined, "production"), "unset");
 });
 
-test("reject a different project or absent key on conversational Preview", async () => {
-  await assert.rejects(previewConfig("https://other.supabase.co"), /requires AIASK-DEV/);
+test("Preview rejects production data and Production rejects the test project", async () => {
+  await assert.rejects(previewConfig("https://qvnmhmpebxltwegqmtpw.supabase.co"), /must use the AIASK-TEST/);
+  await assert.rejects(previewConfig("https://axpymxchbzpjbkxxwapn.supabase.co", undefined, "production"), /must not use the AIASK-TEST/);
+  assert.equal(await previewConfig("https://qvnmhmpebxltwegqmtpw.supabase.co", undefined, "production"), "unset");
   await assert.rejects(previewConfig("", undefined, undefined, ""), /Missing Supabase/);
 });

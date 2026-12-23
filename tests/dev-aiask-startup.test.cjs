@@ -2,9 +2,11 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const {config,request,portFree,buildChildEnvironment} = require('../scripts/dev-aiask.cjs');
-const valid = 'NEXT_PUBLIC_SUPABASE_URL=https://qvnmhmpebxltwegqmtpw.supabase.co\nNEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=sb_publishable_synthetic';
-test('DEV target passes with synthetic public key',()=>assert.equal(config(valid).NEXT_PUBLIC_SUPABASE_URL,'https://qvnmhmpebxltwegqmtpw.supabase.co'));
-test('rejects non-DEV target without printing a key',()=>assert.throws(()=>config(valid.replace('qvnmhmpebxltwegqmtpw','wrong-project')),/DEV target must/));
+const {production,test:testRef} = require('../supabase/projects.json');
+const valid = 'NEXT_PUBLIC_SUPABASE_URL=https://axpymxchbzpjbkxxwapn.supabase.co\nNEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=sb_publishable_synthetic';
+test('DEV target passes with synthetic public key',()=>assert.equal(config(valid).NEXT_PUBLIC_SUPABASE_URL,'https://axpymxchbzpjbkxxwapn.supabase.co'));
+test('rejects non-DEV target without printing a key',()=>assert.throws(()=>config(valid.replace(testRef,'wrong-project')),/DEV target must/));
+test('refuses to start DEV against the production project',()=>assert.throws(()=>config(valid.replace(testRef,production)),/DEV target must/));
 test('rejects secret keys',()=>assert.throws(()=>config(valid.replace('sb_publishable_synthetic','sb_secret_synthetic')),/Expected a DEV/));
 test('rejects duplicate and unexpected config entries',()=>{
   assert.throws(()=>config(valid+'\nNEXT_PUBLIC_SUPABASE_URL=other'),/duplicate/);
@@ -47,7 +49,7 @@ test('keeps production and .env.local credentials out of the DEV child process',
   ]));
   assert.equal(child.PATH,'synthetic-path');
   assert.equal(child.NODE_OPTIONS,undefined);
-  assert.equal(child.NEXT_PUBLIC_SUPABASE_URL,'https://qvnmhmpebxltwegqmtpw.supabase.co');
+  assert.equal(child.NEXT_PUBLIC_SUPABASE_URL,'https://axpymxchbzpjbkxxwapn.supabase.co');
   assert.equal(child.SUPABASE_SERVICE_ROLE_KEY,'');
   assert.equal(child.DEEPSEEK_API_KEY,'synthetic-dev-key');
   assert.equal(child.OPENAI_API_KEY,'');
