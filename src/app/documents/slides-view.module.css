@@ -1,0 +1,22 @@
+.view { width: 100%; min-width: 0; border-radius: 9px; }
+.view:focus-visible { outline: 2px solid var(--brand); outline-offset: 3px; }
+.frame { container-type: inline-size; width: 100%; aspect-ratio: 16 / 9; overflow: hidden; border: 1px solid var(--edge, #d7e0dc); border-radius: 9px; }
+.slide { position: relative; width: 100%; height: 100%; overflow: hidden; background: #fff; color: #22302c; font-family: Calibri, Carlito, "Microsoft YaHei", "PingFang SC", "Noto Sans SC", Arial, sans-serif; }
+.slide :is(div, span, strong, i, th, td) { font-family: inherit; font-size: inherit; letter-spacing: normal; }
+.text { position: absolute; display: flex; flex-direction: column; }
+.text > div { white-space: pre-line; overflow-wrap: anywhere; }
+.list { position: absolute; display: flex; flex-direction: column; color: inherit; }
+.list > div { position: relative; white-space: pre-line; overflow-wrap: anywhere; }
+.list i { position: absolute; left: 0; font-style: normal; }
+.circle, .card { position: absolute; border-radius: 50%; }
+.card { border-radius: 1.7cqw; }
+.number { position: absolute; text-align: right; }
+.slide .number { font-size: 1.15cqw; }
+.slide .table { position: absolute; min-width: 0; max-width: none; margin: 0; border-collapse: collapse; table-layout: fixed; }
+.slide .table :is(th, td) { max-width: none; min-width: 0; border: 0 solid; border-width: 1px 0; vertical-align: middle; white-space: pre-line; overflow-wrap: anywhere; font-weight: 400; }
+.slide .table th { font-weight: 700; }
+.pager { display: flex; align-items: center; justify-content: center; gap: 12px; margin-top: 8px; font-size: 12px; }
+.pager button { display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 40px; padding: 0; border: 1px solid var(--edge, #d7e0dc); border-radius: 50%; background: #fff; color: inherit; }
+.pager button:disabled { opacity: .4; }
+.notes { margin-top: 6px; font-size: 13px; }
+.notes p { margin: 6px 0 0; white-space: pre-line; overflow-wrap: anywhere; }
