@@ -8,6 +8,20 @@ import { dropQueuedEmailEdit, queueEmailEdit, saveEmailEdit } from "../../lib/em
 // Another sender stays selected until the page is reloaded. It is not stored.
 const chosenSender = new Map<string, string>();
 
+/** Some embedded browsers refuse the clipboard API but still copy a selection. */
+function copySelection(text: string) {
+  const focused = document.activeElement;
+  const field = document.createElement("textarea");
+  field.value = text;
+  field.style.cssText = "position:fixed;top:0;left:0;opacity:0";
+  document.body.append(field);
+  field.select();
+  try { return document.execCommand("copy"); } catch { return false; } finally {
+    field.remove();
+    if (focused instanceof HTMLElement) focused.focus({ preventScroll: true });
+  }
+}
+
 export default function EmailDraftCard({ draft: snapshot, account, update }: {
   draft: EmailSnapshot; account?: string; update: (id: string, content: EmailContent) => void;
 }) {
@@ -15,10 +29,12 @@ export default function EmailDraftCard({ draft: snapshot, account, update }: {
   const [sender, setSender] = useState(() => chosenSender.get(draft.ownerId) ?? account ?? "");
   const [showCc, setShowCc] = useState(Boolean(content.cc));
   const [notice, setNotice] = useState("");
+  const [noApp, setNoApp] = useState(false);
   const [state, setState] = useState<"" | "waiting" | "saved" | "failed">("");
   const latest = useRef(content);
   const timer = useRef<number | undefined>(undefined);
   const mounted = useRef(true);
+  const handover = useRef<number | undefined>(undefined);
 
   const flush = useCallback(() => {
     window.clearTimeout(timer.current);
@@ -37,6 +53,7 @@ export default function EmailDraftCard({ draft: snapshot, account, update }: {
     mounted.current = true;
     return () => {
       mounted.current = false;
+      window.clearTimeout(handover.current);
       if (timer.current !== undefined) flushRef.current();
     };
   }, []);
@@ -54,10 +71,24 @@ export default function EmailDraftCard({ draft: snapshot, account, update }: {
     timer.current = window.setTimeout(save, 900);
   }
   async function copy(text: string, done: string) {
-    try {
-      await navigator.clipboard.writeText(text);
-      setNotice(done);
-    } catch { setNotice("Copying is blocked in this browser. Select the text and copy it yourself."); }
+    let copied = true;
+    try { await navigator.clipboard.writeText(text); } catch { copied = copySelection(text); }
+    setNotice(copied ? done : "Copying is blocked in this browser. Select the text and copy it yourself.");
+  }
+
+  // A browser does not report that no mail program started. When the page keeps
+  // the focus, nothing opened: say how to go on.
+  function checkMailApp() {
+    let left = false;
+    setNoApp(false);
+    const leave = () => { left = true; };
+    window.addEventListener("blur", leave, { once: true });
+    window.clearTimeout(handover.current);
+    handover.current = window.setTimeout(() => {
+      window.removeEventListener("blur", leave);
+      if (left || !document.hasFocus() || !mounted.current) return;
+      setNoApp(true);
+    }, 2500);
   }
 
   const from = sender.trim();
@@ -69,7 +100,7 @@ export default function EmailDraftCard({ draft: snapshot, account, update }: {
     const name = target === "gmail" ? "Gmail" : "mail app";
     return <a key={target} className={(target === "gmail") === gmailFirst ? "ch-email-primary" : undefined} href={url}
       {...(target === "gmail" ? { target: "_blank", rel: "noopener noreferrer" } : {})}
-      onClick={() => { if (!bodyIncluded) void copy(content.body, `This email is too long to hand over, so its text was copied. Paste it into the message in your ${name}.`); }}>
+      onClick={() => { if (!bodyIncluded) void copy(content.body, `This email is too long to hand over, so its text was copied. Paste it into the message in your ${name}.`); if (target === "app") checkMailApp(); }}>
       <ExternalLink size={15}/>Open in {name}</a>;
   };
 
@@ -96,6 +127,7 @@ export default function EmailDraftCard({ draft: snapshot, account, update }: {
       <button type="button" onClick={() => void copy(content.body, "Message copied.")}><Copy size={15}/>Copy message</button>
       <button type="button" onClick={() => void copy(content.subject, "Subject copied.")}><Copy size={15}/>Copy subject</button>
     </div>
+    {noApp && <p className="ch-email-warn" role="status">No mail app seems to have opened. Press “Copy message”, open your mailbox in the browser, start a new email and paste the text. Copy the recipient and subject from here too.</p>}
     <p className="ch-export-note">Your mail program sends this email, not AIASK. Before you press Send there, check that the sender is {from || "the address you want"}. Add attachments there.</p>
     <p className="ch-export-note" role="status">{notice || (state === "waiting" ? "Saving changes…" : state === "saved" ? "Changes saved." : state === "failed" ? "Changes are not saved yet. Check your connection." : "")}</p>
   </section>;
