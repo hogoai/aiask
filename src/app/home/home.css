@@ -153,3 +153,14 @@
 .ch-word-actions button { padding: 0 12px; min-height: 38px; border: 1px solid var(--edge); background: var(--brand-faint); font-size: 12px; font-weight: 600; }
 .ch-word-actions button:disabled { opacity: .65; }
 .ch-word-actions a { font-size: 12px; }
+.ch-email label { display: grid; grid-template-columns: 74px minmax(0, 1fr); align-items: center; gap: 8px; margin-top: 8px; }
+.ch-email label > span { color: var(--muted); font-size: 12px; }
+.ch-email .ch-email-body { grid-template-columns: minmax(0, 1fr); }
+.ch-email :is(input, textarea) { display: block; width: 100%; min-width: 0; padding: 8px 10px; border: 1px solid var(--edge); border-radius: 9px; background: #fff; color: var(--ink); font: 16px/1.5 var(--sans); }
+.ch-email textarea { min-height: 220px; max-height: 480px; field-sizing: content; resize: vertical; }
+.ch-email .ch-email-link { min-height: 32px; margin: 2px 0 0; padding: 0; border: 0; background: none; color: var(--brand-strong); font-size: 12px; overflow-wrap: anywhere; }
+.ch-email .ch-email-warn { color: #825421; font-size: 12px; overflow-wrap: anywhere; }
+.ch-email .ch-word-actions a { display: inline-flex; align-items: center; gap: 6px; min-height: 38px; padding: 0 12px; border: 1px solid var(--edge); border-radius: 12px; background: var(--brand-faint); font-weight: 600; text-decoration: none; }
+.ch-email .ch-word-actions .ch-email-primary { background: var(--brand); border-color: var(--brand); color: #fff; }
+.ch-email > .ch-export-note { margin: 10px 0 0; }
+.ch-email > .ch-export-note:empty { display: none; }

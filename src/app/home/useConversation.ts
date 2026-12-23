@@ -13,9 +13,11 @@ import type { DocumentRecord } from "../../lib/documents/types";
 import { isSpreadsheetArtifactReference, isSpreadsheetExportSnapshot, isSpreadsheetPreview, type SpreadsheetArtifactReference, type SpreadsheetPreview } from "../../lib/documents/spreadsheet-contracts";
 import { classifySpreadsheetIntent, referencesPreviousDocument } from "../../lib/documents/conversation-context";
 import { classifyPdfIntent, classifyWordIntent, isWordSnapshot, type WordSnapshot } from "../../lib/documents/word-contracts";
+import { classifyEmailIntent, isEmailSnapshot, type EmailContent, type EmailSnapshot } from "../../lib/email/email-contracts";
+import { settleEmailEdits } from "../../lib/email/email-client";
 
 export type Source = File | DocumentRecord;
-type Message = { role: "user" | "assistant"; content: string; detail?: string; receipt?: string; sourceDocuments?: Array<{ id: string; title: string }>; plan?: DraftPlan; wordDocument?: WordSnapshot; spreadsheetPreview?: SpreadsheetPreview; spreadsheetConversationId?: string; spreadsheetArtifactReference?: SpreadsheetArtifactReference; requestMessageId?: string };
+type Message = { role: "user" | "assistant"; content: string; detail?: string; receipt?: string; sourceDocuments?: Array<{ id: string; title: string }>; plan?: DraftPlan; wordDocument?: WordSnapshot; emailDraft?: EmailSnapshot; spreadsheetPreview?: SpreadsheetPreview; spreadsheetConversationId?: string; spreadsheetArtifactReference?: SpreadsheetArtifactReference; requestMessageId?: string };
 type Thread = { lastFile?: { id: string; title: string }; id: string; role: PartnerRole; original: string; perspective: string };
 type Turn = {
   text: string; requestId: string;
@@ -74,6 +76,7 @@ export function useConversation(owner: string | null) {
     const signal = begin();
     setProgress(classifyPdfIntent(turn.text) === "write" ? "Writing and checking the PDF. This can take up to a minute…" :
       classifyWordIntent(turn.text) === "write" ? "Writing and checking the Word document. This can take up to a minute…" :
+      classifyEmailIntent(turn.text) === "write" ? "Writing and checking the email…" :
       classifySpreadsheetIntent(turn.text) === "document" ? "Preparing a spreadsheet from the document…" :
       turn.source ? "Reading document…" : undefined);
     try {
@@ -85,6 +88,8 @@ export function useConversation(owner: string | null) {
         }
       }
       const doc = turn.source;
+      // The assistant continues from the email as the user left it.
+      await settleEmailEdits().catch(() => { throw new Error("Your changes to the email could not be saved. Check your connection and retry."); });
       if (signal.aborted) return;
       const response = await fetch("/api/ai/run", {
         method: "POST", signal: boundedSignal(signal, 82_000), headers: { "X-AIASK-Zone": Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", "X-AIASK-Home": "1", "Content-Type": "application/json" },
@@ -150,6 +155,7 @@ export function useConversation(owner: string | null) {
       const sourceDocuments = [...new Map(sourceRecords.map(item => [item.id, item])).values()];
       setMessages(previous => [...previous.filter(message => !result.userMessageId || message.requestMessageId !== result.userMessageId), { role: "assistant", plan, content: result.answer || result.result!.perspective,
         ...(result.saved === true && isWordSnapshot(payload.wordDocument) ? { wordDocument: payload.wordDocument } : {}),
+        ...(result.saved === true && isEmailSnapshot(payload.emailDraft) ? { emailDraft: payload.emailDraft } : {}),
         ...(spreadsheetPreview && result.saved === true ? { spreadsheetPreview, spreadsheetConversationId,
           ...(spreadsheetArtifactReference ? { spreadsheetArtifactReference } : {}) } : {}),
         ...(sourceDocuments.length ? { sourceDocuments } : {}), requestMessageId: result.userMessageId,
@@ -236,7 +242,8 @@ export function useConversation(owner: string | null) {
           title: sourceId === m.metadata?.sourceDocumentId && typeof m.metadata?.sourceDocumentTitle === "string" ? m.metadata.sourceDocumentTitle : "Saved document" }));
         return isPartnerResponse(result) ? { role: m.role, content: result.perspective, detail: additionalDetails(result), receipt, plan,
           ...(sourceDocuments.length ? { sourceDocuments } : {}), ...spreadsheet }
-          : { role: m.role, content: m.content, receipt, plan, ...(isWordSnapshot(m.metadata?.wordDocument) ? { wordDocument: m.metadata.wordDocument } : {}), ...(sourceDocuments.length ? { sourceDocuments } : {}), ...spreadsheet };
+          : { role: m.role, content: m.content, receipt, plan, ...(isWordSnapshot(m.metadata?.wordDocument) ? { wordDocument: m.metadata.wordDocument } : {}),
+            ...(isEmailSnapshot(m.metadata?.emailDraft) ? { emailDraft: m.metadata.emailDraft } : {}), ...(sourceDocuments.length ? { sourceDocuments } : {}), ...spreadsheet };
       }));
       const last = history.at(-1);
       if (last?.role === "user" && (last.status === "failed" || last.status === "save_failed")) {
@@ -247,6 +254,10 @@ export function useConversation(owner: string | null) {
     } catch {
       if (!signal.aborted) setFailure({ message: "Could not open this conversation.", retry: () => resume(id) });
     } finally { finish(signal); }
+  }
+  /** Keep edits when the user leaves Home and comes back. */
+  function updateEmail(id: string, content: EmailContent) {
+    setMessages(list => list.map(m => m.emailDraft?.draft.id === id ? { ...m, emailDraft: { ...m.emailDraft, content } } : m));
   }
   // Keep the lock and the exact retry identity above route changes.
   const saving = useRef(new Set<string>());
@@ -288,5 +299,5 @@ export function useConversation(owner: string | null) {
     setProgress(undefined);
     reset();
   }
-  return { messages, updatePlan, savePlan, send, resume, busy, progress, failure, reset, forget, dismissFailure: () => setFailure(undefined), limit: thread ? 1200 : 4000 };
+  return { messages, updateEmail, updatePlan, savePlan, send, resume, busy, progress, failure, reset, forget, dismissFailure: () => setFailure(undefined), limit: thread ? 1200 : 4000 };
 }
