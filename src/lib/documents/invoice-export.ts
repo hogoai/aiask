@@ -352,7 +352,7 @@ function worksheet(rows: Array<Array<string | number | null>>, dateColumn?: numb
       const address = XLSX.utils.encode_cell({ r, c });
       if (typeof value === "number" && Number.isFinite(value)) {
         const format = c === dateColumn || options.dateColumns?.includes(c) ? "yyyy-mm-dd" : options.percentageColumns?.includes(c) ? "0.00%" :
-          options.currencyColumns?.includes(c) ? "#,##0.00;[Red]-#,##0.00" : options.numericColumns?.includes(c) ? "0.########;[Red]-0.########" : undefined;
+          options.currencyColumns?.includes(c) ? "#,##0.00;[Red]-#,##0.00" : options.numericColumns?.includes(c) ? "General" : undefined;
         sheet[address] = { t: "n", v: value, ...(format ? { z: format } : {}) };
       }
       else if (typeof value === "string" && (c === dateColumn || options.dateColumns?.includes(c)) && excelSerial(value) !== null)
@@ -569,7 +569,7 @@ function columnIndexFromLetters(letters: string) {
 
 const customStyles = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-<numFmts count="3"><numFmt numFmtId="164" formatCode="0.########;[Red]-0.########"/><numFmt numFmtId="165" formatCode="#,##0.00;[Red]-#,##0.00"/><numFmt numFmtId="166" formatCode="yyyy-mm-dd"/></numFmts>
+<numFmts count="3"><numFmt numFmtId="164" formatCode="General"/><numFmt numFmtId="165" formatCode="#,##0.00;[Red]-#,##0.00"/><numFmt numFmtId="166" formatCode="yyyy-mm-dd"/></numFmts>
 <fonts count="3"><font><sz val="11"/><color theme="1"/><name val="Calibri"/><family val="2"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/><family val="2"/></font><font><b/><sz val="11"/><color theme="1"/><name val="Calibri"/><family val="2"/></font></fonts>
 <fills count="4"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF6D5CE8"/><bgColor indexed="64"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFFFF3D6"/><bgColor indexed="64"/></patternFill></fill></fills>
 <borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left/><right/><top/><bottom style="thin"><color rgb="FFB9B0F5"/></bottom><diagonal/></border></borders>

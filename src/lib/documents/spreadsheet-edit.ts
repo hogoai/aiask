@@ -91,7 +91,8 @@ export function parseSpreadsheetEditPlan(message: string): SpreadsheetEditPlan |
   const product = /(?:product|item|description|name|商品|产品|物品|名称|produkt|artikel|bezeichnung)/iu.test(q);
   const translate = /(?:translate|translation|translated|chinese|中文名称|中文名|翻译|chinesisch|übertragen|übersetz|übersetzung)/iu.test(q);
   const addColumn = /(?:add|insert|append|create).{0,80}(?:column|field)|(?:column|field).{0,80}(?:add|insert|append|create)|(?:增加|添加|插入|新增|补充).{0,32}(?:列|字段)|(?:列|字段).{0,32}(?:增加|添加|插入|新增)|(?:füge|füg|ergänze|hinzufügen).{0,80}(?:spalte|feld)|(?:spalte|feld).{0,80}(?:hinzu|ergänzen)/iu.test(q);
-  if (targetLanguage && product && translate && (addColumn || /(?:add|create|translate|翻译|增加|添加|新增|übersetz)/iu.test(q))) {
+  const informalAdd = /(?:加上|加入|加个|加一|附上|补上|标上|标注)/u.test(q) && /(?:excel|xlsx|表格|工作簿|列|明细)/iu.test(q);
+  if (targetLanguage && product && translate && (addColumn || informalAdd || /(?:add|create|translate|翻译|增加|添加|新增|übersetz)/iu.test(q))) {
     const header = targetLanguage === "zh" ? (language === "zh" ? "商品中文名称" : "Chinese product name")
       : targetLanguage === "de" ? "German product name" : "English product name";
     const placement = /(?:原文名称|原始名称|商品名称|产品名称).{0,8}(?:左侧|之前)|\bbefore\b.{0,50}(?:name|description)|\blinks neben\b/iu.test(q)
@@ -138,6 +139,29 @@ export function parseSpreadsheetEditPlan(message: string): SpreadsheetEditPlan |
     return { kind: "format-column", column: format[1].trim(), format: type };
   }
   return null;
+}
+
+const languageNames = {
+  zh: "中文|汉语|chinese|chinesisch(?:e[nrs]?)?", en: "英文|英语|english|englisch(?:e[nrs]?)?", de: "德文|德语|german|deutsch(?:e[nrs]?)?",
+} as const;
+
+/**
+ * A receipt or invoice conversion can also ask for translated item names. The names are added to the
+ * extracted rows, so this must be explicit: "convert this Chinese receipt" is not a translation request.
+ */
+export function documentTranslationPlan(message: string): Extract<SpreadsheetEditPlan, { kind: "add-column" }> | null {
+  const q = norm(message);
+  if (/(?:不要|不用|不需要|无需|别|不必).{0,8}(?:翻译|译|中文|英文|德文)|\b(?:do not|don't|without)\b.{0,20}\btranslat|\b(?:nicht|ohne)\b.{0,20}übersetz/iu.test(q)) return null;
+  const languages = Object.keys(languageNames) as Array<keyof typeof languageNames>;
+  const match = (build: (names: string) => string) => languages.find(language => new RegExp(build(languageNames[language]), "iu").test(q));
+  const target = match(names => "(?:翻译|译)(?:成|为|到)\\s*(?:" + names + ")|\\btranslat\\w*\\b.{0,60}\\b(?:in)?to\\s+(?:" + names + ")|\\b(?:ins|auf)\\s+(?:" + names + ")") ??
+    match(names => "(?:" + names + ")\\s*(?:的)?\\s*(?:商品|产品|物品|product|item|artikel|produkt)?\\s*(?:名称|名字|品名|名|译名|翻译|说明|描述|names?|descriptions?|translations?|namen|bezeichnung(?:en)?|übersetzung(?:en)?)");
+  if (!target) return null;
+  const language = detectedLanguage(q);
+  const header = target === "zh" ? (language === "zh" ? "商品中文名称" : "Chinese product name")
+    : target === "de" ? (language === "zh" ? "商品德文名称" : "German product name")
+      : language === "zh" ? "商品英文名称" : "English product name";
+  return { kind: "add-column", header, source: "product-description", translateTo: target, placement: "after-source" };
 }
 
 function spreadsheetEditClauses(message: string) {
@@ -247,7 +271,7 @@ function existingTranslationIndex(headers: string[], plan: Extract<SpreadsheetEd
   return headers.findIndex(header => {
     const name = lower(header);
     const localized = language === "zh" ? /中文|chinese/iu.test(name)
-      : language === "de" ? /德语|german|deutsch/iu.test(name) : /英文|english|englisch/iu.test(name);
+      : language === "de" ? /德语|德文|german|deutsch/iu.test(name) : /英文|english|englisch/iu.test(name);
     return localized && /商品|产品|product|item|artikel|produkt/iu.test(name) &&
       /名称|名字|name|description|bezeichnung/iu.test(name);
   });
