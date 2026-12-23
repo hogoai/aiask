@@ -236,7 +236,7 @@ export function previewInvoiceExport(snapshot: SpreadsheetExportSnapshot, reques
   if ((snapshot.kind === "custom" || snapshot.kind === "template") && snapshot.workbook) {
     const workbook = snapshot.workbook;
     const totalRows = workbook.rows.length + (workbook.blankRows ?? 0);
-    const rows = [...workbook.rows, ...Array.from({ length: workbook.blankRows ?? 0 }, () => workbook.columns.map(() => ""))]
+    const rows = [...workbook.rows.slice(0, 5).map(row => calculatedRow(workbook.columns, row)), ...Array.from({ length: workbook.blankRows ?? 0 }, () => workbook.columns.map(() => ""))]
       .slice(0, 5).map(row => row.map(cell => cell === null ? "" : String(cell)));
     return { kind: snapshot.kind, totalRows, fileName: snapshot.fileName, requestMessageId,
       columns: workbook.columns.map(column => column.header), rows, warnings: snapshot.warnings, sizeBytes,
@@ -476,6 +476,24 @@ function trustedRowFormula(column: SpreadsheetColumnSpec, headerIndices: Map<str
     : `IF(${left}="","",ROUND(${left}+IF(${right}="",0,${right}),2))`;
 }
 
+/** Mirrors trustedRowFormula so previews and Protected View show results before Excel recalculates. */
+function calculatedRow(columns: SpreadsheetColumnSpec[], row: Array<string | number | null>) {
+  const indices = new Map(columns.map((column, index) => [column.header, index]));
+  const visiting = new Set<number>();
+  const evaluate = (index: number): number | null => {
+    const { calculation } = columns[index];
+    if (!calculation) return typeof row[index] === "number" ? row[index] as number : null;
+    if (visiting.has(index)) return null;
+    visiting.add(index);
+    const [left, right] = calculation.inputs.map(input => evaluate(indices.get(input)!));
+    visiting.delete(index);
+    if (left === null || (calculation.operation === "multiply" && right === null)) return null;
+    const value = calculation.operation === "multiply" ? left * right! : left + (right ?? 0);
+    return Math.sign(value) * Math.round((Math.abs(value) + Number.EPSILON) * 100) / 100;
+  };
+  return columns.map((column, index) => column.calculation ? evaluate(index) : row[index] ?? null);
+}
+
 function customWorkbook(snapshot: SpreadsheetExportSnapshot) {
   if (!snapshot.workbook || !isSpreadsheetExportSnapshot(snapshot)) throw new Error("This spreadsheet specification is invalid.");
   const spec = snapshot.workbook;
@@ -494,15 +512,19 @@ function customWorkbook(snapshot: SpreadsheetExportSnapshot) {
 
   const dataRows = spec.rows.length + (spec.blankRows ?? 0);
   const headerIndices = new Map(spec.columns.map((column, index) => [column.header, index]));
+  const totals = spec.columns.map(() => 0);
   for (let rowIndex = 0; rowIndex < dataRows; rowIndex++) {
     const rowNumber = rowIndex + 2;
     const sourceRow = spec.rows[rowIndex] ?? spec.columns.map(() => null);
+    const values = calculatedRow(spec.columns, sourceRow);
     spec.columns.forEach((column, columnIndex) => {
+      const value = values[columnIndex];
+      if (typeof value === "number") totals[columnIndex] += value;
       const address = XLSX.utils.encode_cell({ r: rowIndex + 1, c: columnIndex });
       if (column.calculation) {
         const formula = trustedRowFormula(column, headerIndices, rowNumber);
         const format = column.type === "percentage" ? "0.00%" : "#,##0.00;[Red]-#,##0.00";
-        sheet[address] = { t: "str", v: "", f: formula, z: format };
+        sheet[address] = typeof value === "number" ? { t: "n", v: value, f: formula, z: format } : { t: "str", v: "", f: formula, z: format };
       } else {
         sheet[address] = customCell(sourceRow[columnIndex] ?? null, column);
       }
@@ -522,7 +544,7 @@ function customWorkbook(snapshot: SpreadsheetExportSnapshot) {
       const first = letter + "2";
       const last = letter + Math.max(2, dataRows + 1);
       const column = spec.columns[columnIndex];
-      sheet[XLSX.utils.encode_cell({ r: totalRow, c: columnIndex })] = { t: "n", v: 0, f: `SUM(${first}:${last})`,
+      sheet[XLSX.utils.encode_cell({ r: totalRow, c: columnIndex })] = { t: "n", v: Number(totals[columnIndex].toFixed(8)), f: `SUM(${first}:${last})`,
         z: column.type === "percentage" ? "0.00%" : "#,##0.00;[Red]-#,##0.00", s: { font: { bold: true } } };
     }
     finalRow = totalRow + 1;

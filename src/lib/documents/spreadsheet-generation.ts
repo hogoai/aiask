@@ -16,7 +16,87 @@ function shortString(value: unknown, limit: number) {
   return typeof value === "string" && value.trim() ? value.trim().slice(0, limit) : null;
 }
 
-function validateWorkbookSpec(value: unknown, allowRows: boolean): SpreadsheetWorkbookSpec {
+const totalLabel = /^(?:合计|总计|总和|totals?|grand total|summe|gesamt(?:summe)?)[:：]?$/iu;
+const chineseDigits: Record<string, number> = { 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
+
+/** Every reading of the numbers the user typed, covering 1,200.50 and 1.200,50. */
+function suppliedNumbers(question: string) {
+  const text = question.normalize("NFKC");
+  const values = new Set<number>();
+  for (const token of text.match(/\d+(?:[.,]\d+)*/g) ?? []) {
+    for (const reading of [token, token.replace(/,/g, ""), token.replace(/\./g, "").replace(",", "."), token.replace(",", ".")]) {
+      const number = Number(reading);
+      if (Number.isFinite(number)) values.add(number);
+    }
+  }
+  for (const digit of text.match(/[一二两三四五六七八九十]/gu) ?? []) values.add(chineseDigits[digit]);
+  return values;
+}
+
+/** Rows are accepted without an explicit "use this data" phrase only when their contents appear in the request. */
+function rowsComeFromRequest(spec: SpreadsheetWorkbookSpec, question: string) {
+  const text = question.normalize("NFKC").toLocaleLowerCase();
+  const numbers = suppliedNumbers(question);
+  return spec.rows.every(row => {
+    let literal = false;
+    for (const [index, cell] of row.entries()) {
+      if (cell === null || cell === "") continue;
+      const { type } = spec.columns[index];
+      if (type === "text") {
+        if (text.includes(String(cell).normalize("NFKC").trim().toLocaleLowerCase())) literal = true;
+      } else if (type === "date") {
+        const [, month, day] = String(cell).split("-").map(Number);
+        if (!numbers.has(month) || !numbers.has(day)) return false;
+        literal = true;
+      } else {
+        const amount = Math.abs(Number(cell));
+        if (!numbers.has(amount) && !(type === "percentage" && [...numbers].some(number => Math.abs(number / 100 - amount) < 1e-9))) return false;
+        literal = true;
+      }
+    }
+    return literal;
+  });
+}
+
+/** Accept the equivalent JSON shapes models return; anything that could lose data is still rejected. */
+function normalizeWorkbookSpec(value: unknown, question: string): unknown {
+  if (!isRecord(value) || !Array.isArray(value.columns) || !Array.isArray(value.rows)) return value;
+  const columns = value.columns.map(raw => {
+    if (!isRecord(raw)) return raw;
+    const column = { ...raw };
+    for (const key of ["width", "total", "calculation"]) if (column[key] === null) delete column[key];
+    // Width is presentation only.
+    if (typeof column.width === "number" && Number.isFinite(column.width)) column.width = Math.min(48, Math.max(8, Math.round(column.width)));
+    if (typeof column.header === "string") column.header = column.header.trim();
+    return column;
+  });
+  const headers = columns.map(column => isRecord(column) ? column.header : undefined);
+  const calculated = columns.map(column => isRecord(column) && column.calculation !== undefined);
+  const rows = value.rows.map(row => {
+    let cells: unknown = row;
+    if (isRecord(row)) {
+      const entries = new Map(Object.entries(row).map(([key, cell]) => [key.trim(), cell]));
+      if ([...entries.keys()].some(key => !headers.includes(key)))
+        throw new AIProviderError("A spreadsheet row used a name that is not a column header.");
+      cells = headers.map(header => entries.get(String(header)) ?? null);
+    }
+    if (!Array.isArray(cells)) return cells;
+    if (cells.some(cell => typeof cell === "string" && totalLabel.test(cell.trim())))
+      throw new AIProviderError("A total was returned as a data row. Set total to true on the column instead.");
+    // The application writes these formulas, so a model-computed value is never used.
+    return cells.length === columns.length ? cells.map((cell, index) => calculated[index] ? null : cell) : cells;
+  });
+  const wantsTotal = /合计行|总计行|(?:加|带|含|有|需要|显示).{0,4}(?:合计|总计)|\btotals? row\b|\b(?:with|add|include)\s+(?:a\s+|the\s+)?(?:grand\s+)?totals?\b|summenzeile|\bmit\s+(?:gesamt)?summe\b/iu.test(question);
+  if (wantsTotal && !columns.some(column => isRecord(column) && column.total === true)) {
+    const amounts = columns.filter((column): column is Record<string, unknown> => isRecord(column) && column.type !== "percentage" && column.calculation !== undefined);
+    const targets = amounts.length ? amounts : columns.filter((column): column is Record<string, unknown> => isRecord(column) && column.type === "currency");
+    for (const column of targets) column.total = true;
+  }
+  const { blankRows, ...rest } = value;
+  return { ...rest, columns, rows, ...(blankRows === null || blankRows === undefined ? {} : { blankRows }) };
+}
+
+function validateWorkbookSpec(value: unknown, allowRows: boolean, question: string): SpreadsheetWorkbookSpec {
   if (!isRecord(value)) throw new AIProviderError("The model provider returned an invalid spreadsheet specification.");
   const title = shortString(value.title, 120);
   const sheetName = shortString(value.sheetName, 31);
@@ -64,7 +144,6 @@ function validateWorkbookSpec(value: unknown, allowRows: boolean): SpreadsheetWo
   const blankRows = value.blankRows === undefined ? 0 : value.blankRows;
   if (!Number.isInteger(blankRows) || Number(blankRows) < 0 || Number(blankRows) > 500 || value.rows.length + Number(blankRows) > 500)
     throw new AIProviderError("The model provider returned an invalid blank row count.");
-  if (!allowRows && value.rows.length) throw new AIProviderError("The model provider added records that were not supplied by the user.");
   const rows = value.rows.map(row => {
     if (!Array.isArray(row) || row.length !== columns.length) throw new AIProviderError("A spreadsheet row did not match its columns.");
     return row.map((cell, index) => {
@@ -85,7 +164,10 @@ function validateWorkbookSpec(value: unknown, allowRows: boolean): SpreadsheetWo
       return cell;
     });
   });
-  return { title, sheetName, columns, rows, ...(Number(blankRows) ? { blankRows: Number(blankRows) } : {}) };
+  const spec: SpreadsheetWorkbookSpec = { title, sheetName, columns, rows, ...(Number(blankRows) ? { blankRows: Number(blankRows) } : {}) };
+  if (!allowRows && !rowsComeFromRequest(spec, question))
+    throw new AIProviderError("The model provider added records that were not supplied by the user.");
+  return spec;
 }
 
 export function spreadsheetCapabilityAnswer(question: string) {
@@ -115,8 +197,10 @@ export async function createWorkbookFromRequest(question: string, requestMessage
   }
 
   const outputSchema = [
-    'Return exactly one JSON object with {"title":"...","sheetName":"...","columns":[{"header":"...","type":"text|date|number|currency|percentage","width":12,"total":true,"calculation":{"operation":"add|multiply","inputs":["column header","column header"]}}],"rows":[],"blankRows":20}.',
-    "Use only the keys shown. Omit optional width, total, calculation and blankRows when unnecessary. Use the user's language for the workbook title, worksheet name, headers and text cells. Never return formulas, JavaScript, SQL, external links, macros or workbook instructions.",
+    'Return exactly one JSON object with {"title":"...","sheetName":"...","columns":[{"header":"...","type":"text|date|number|currency|percentage","width":12,"total":true,"calculation":{"operation":"add|multiply","inputs":["column header","column header"]}}],"rows":[["text",3,null]]}.',
+    'Only for a template, tracker or requested blank input rows, also add "blankRows" with a whole number.',
+    "Each row is an array with exactly one value per column, in column order, never an object. Use null in calculated columns. Never add a total row: set total to true on each column to sum. Include every record the user supplied.",
+    "Use only these keys. Omit optional width, total, calculation and blankRows when unnecessary. Use the user's language for the workbook title, worksheet name, headers and text cells. Never return formulas, JavaScript, SQL, external links, macros or workbook instructions.",
     "Use 1–24 short unique columns. A calculation may only use add or multiply and must name two other numeric columns. The application generates and validates all formulas.",
     "Use numbers as numeric JSON values, percentages as decimal fractions (0.19 means 19%), dates as valid YYYY-MM-DD strings, and all other cells as text. Use null for blank cells.",
     "Include only records directly provided by the user. Do not invent expenses, vendors, amounts, dates or business records. If the user asks for examples explicitly, use clearly generic synthetic examples and include a warning in the response spec.",
@@ -129,11 +213,22 @@ export async function createWorkbookFromRequest(question: string, requestMessage
       : { kind: "invoice", records: options.previous.records, lineItems: options.previous.lineItems, sourceDocumentIds: options.previous.sourceDocumentIds }).slice(0, 12_000) : "";
   const userContent = JSON.stringify({ request: question.slice(0, 2500), previousSpecification: previous || undefined });
   const signal = options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(55_000)]) : AbortSignal.timeout(55_000);
-  const result = await requestDeepSeekChatJson({ system: outputSchema, input: userContent, signal,
+  const requestSpec = (correction = "") => requestDeepSeekChatJson({ system: outputSchema + correction, input: userContent, signal,
     validate(decoded) {
       const explicitlyProvidedData = /\b(?:following rows|records below|expenses are|with data|use these records|from this data|row containing|record containing|item is|amounts are|sample|example|demo)\b|(?:以下|如下|这些数据|这些记录|数据如下|示例|样例|演示|金额为|金额是)|\b(?:die folgenden|mit diesen daten|folgende einträge|beispiel|muster)\b|\b(?:amount|price|cost|quantity|rate|total)\b.{0,24}\b\d[\d.,]*\b|\b\d[\d.,]*\s*(?:%|€|\$|£|usd|eur|cny)\b/i.test(question);
-      return validateWorkbookSpec(decoded, Boolean(options.previous) || explicitlyProvidedData);
+      return validateWorkbookSpec(normalizeWorkbookSpec(decoded, question), Boolean(options.previous) || explicitlyProvidedData, question);
     },
+  });
+  const result = await requestSpec().catch(error => {
+    // Provider failures are not retried here; only a specification that failed validation is.
+    if (!(error instanceof AIProviderError) || error instanceof DeepSeekChatError || signal.aborted) throw error;
+    // These messages are fixed strings and never contain user data.
+    console.warn("ai.spreadsheet.specification_rejected", { attempt: 1, reason: error.message });
+    return requestSpec(" Your previous answer was rejected: " + error.message + " Return a corrected JSON object.").catch(second => {
+      if (second instanceof AIProviderError && !(second instanceof DeepSeekChatError))
+        console.warn("ai.spreadsheet.specification_rejected", { attempt: 2, reason: second.message });
+      throw second;
+    });
   });
   const sourceDocumentIds = options.previous?.sourceDocumentIds ?? [];
   const spec = result.value;
