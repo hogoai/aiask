@@ -12,7 +12,7 @@ import { answerFromSpreadsheetArtifact, loadPersistentDocumentContext, loadPersi
 import { classifySelectedDocumentSpreadsheetIntent, documentFieldsMissing, mergeDocumentEvidence, referencesPreviousDocument, referencesPreviousSpreadsheetArtifact, referencesRecentDocument, requestsConversationTableWorkbook, requestsSavedSpreadsheetDownload, requestedDocumentFields, spreadsheetLanguage, type PersistedDocumentAnalysis } from "../../../../lib/documents/conversation-context";
 import { buildConversationTableExport, buildInvoiceExport, generateSpreadsheetFile, previewInvoiceExport, validateSpreadsheetBytes } from "../../../../lib/documents/invoice-export";
 import { createWorkbookFromRequest, planSpreadsheetOperations, spreadsheetCapabilityText, translateProductRows, validateExistingWorkbook } from "../../../../lib/documents/spreadsheet-generation";
-import { executeSpreadsheetEdits, parseSpreadsheetEditPlans, spreadsheetEditWorksheet, spreadsheetSortDiagnostic, SpreadsheetEditError } from "../../../../lib/documents/spreadsheet-edit";
+import { documentTranslationPlan, executeSpreadsheetEdits, parseSpreadsheetEditPlans, spreadsheetEditWorksheet, spreadsheetSortDiagnostic, SpreadsheetEditError } from "../../../../lib/documents/spreadsheet-edit";
 import { attachSpreadsheetArtifact } from "../../../../lib/documents/spreadsheet-artifact";
 import type { SpreadsheetArtifactReference, SpreadsheetExportSnapshot, SpreadsheetPreview } from "../../../../lib/documents/spreadsheet-contracts";
 import { calculateArithmeticQuestion } from "../../../../lib/tools/calculator";
@@ -803,6 +803,7 @@ export async function POST(request: NextRequest) {
       let spreadsheetModel: string | undefined;
       let spreadsheetUsage: { inputTokens: number | null; outputTokens: number | null; totalTokens: number | null } | undefined;
       let spreadsheetArtifactRef: SpreadsheetArtifactReference | undefined;
+      let documentTranslation: ReturnType<typeof documentTranslationPlan> = null;
       // An explicitly selected source is the primary evidence for direct Excel
       // conversion. A prior analysis is optional; missing fields cause one
       // bounded, owner-verified Vision-First reread of the original.
@@ -842,6 +843,26 @@ export async function POST(request: NextRequest) {
         spreadsheetUsage = generated.usage;
       } else if (resolvedSpreadsheetIntent === "document") {
         spreadsheetSnapshot = buildInvoiceExport(persistentDocuments, now, spreadsheetLanguage(question));
+        documentTranslation = documentTranslationPlan(question);
+        if (spreadsheetSnapshot && documentTranslation) {
+          try {
+            spreadsheetSnapshot = await executeSpreadsheetEdits(spreadsheetSnapshot, [documentTranslation], async (rows, language) => {
+              const translated = await translateProductRows(rows, language, request.signal);
+              const previous = spreadsheetUsage;
+              const total = (key: "inputTokens" | "outputTokens" | "totalTokens") => !previous ? translated.usage[key]
+                : previous[key] === null || translated.usage[key] === null ? null : previous[key] + translated.usage[key];
+              spreadsheetModel = translated.model;
+              spreadsheetUsage = { inputTokens: total("inputTokens"), outputTokens: total("outputTokens"), totalTokens: total("totalTokens") };
+              return translated.values;
+            });
+          } catch (error) {
+            // Never return the workbook without the requested column as if it were complete.
+            if (!(error instanceof SpreadsheetEditError)) throw error;
+            await setUserMessageStatus(supabase, userId, userMessageId, "failed");
+            return jsonError(422, "spreadsheet_edit_invalid", error.message, undefined,
+              { conversationId, userMessageId, historySaved: true });
+          }
+        }
       } else if (resolvedSpreadsheetIntent === "export") {
         if (savedSpreadsheetDownload && !persistentArtifact) {
           await setUserMessageStatus(supabase, userId, userMessageId, "failed");
@@ -1043,6 +1064,10 @@ export async function POST(request: NextRequest) {
           ? spreadsheetLanguage(question) === "zh" ? "已更新并校验 Excel 工作簿。请查看预览并下载新版本。"
             : spreadsheetLanguage(question) === "de" ? "Die Arbeitsmappe wurde aktualisiert und geprüft. In der Vorschau kannst du die neue Version herunterladen."
               : "The workbook was updated and validated. Review the preview and download the new version."
+          : documentTranslation
+          ? spreadsheetLanguage(question) === "zh" ? `已生成 Excel，并在商品说明旁添加了“${documentTranslation.header}”列。译名由 AI 翻译，请与原件核对后再下载。`
+            : spreadsheetLanguage(question) === "de" ? `Die Excel-Datei enthält neben der Beschreibung die Spalte „${documentTranslation.header}“. Prüfe die KI-Übersetzung vor dem Download.`
+              : `The Excel workbook includes a "${documentTranslation.header}" column next to the description. Check the AI translation before downloading.`
           : spreadsheetSnapshot.kind === "table"
           ? /^[\s]*[\p{Script=Han}]/u.test(question)
             ? "我已将上一条回复整理为 Excel 表格预览。下载 .xlsx 文件前，请先检查内容。"
