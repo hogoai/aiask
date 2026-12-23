@@ -424,6 +424,53 @@ test("the first document conversion creates a downloadable workbook when the use
   }
 });
 
+test("a receipt conversion adds the requested Chinese names or reports the failure", async t => {
+  const oldKey = process.env.DEEPSEEK_API_KEY;
+  process.env.DEEPSEEK_API_KEY = "fixture";
+  t.after(() => { if (oldKey === undefined) delete process.env.DEEPSEEK_API_KEY; else process.env.DEEPSEEK_API_KEY = oldKey; });
+  let fail = false, calls = 0;
+  t.mock.method(global, "fetch", async (_url, init) => {
+    calls++;
+    if (fail) return Response.json({ error: { code: "server_error" } }, { status: 500 });
+    const { rows } = JSON.parse(JSON.parse(init.body).messages[1].content);
+    assert.deepEqual(rows.map(row => row.text), ["Seilklemme 5 mm", "Rohrschelle 40x61 mm"]);
+    return Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify({ translations: [
+      { id: rows[1].id, text: "管夹 40x61 mm" }, { id: rows[0].id, text: "钢丝绳夹 5 mm" }] }) } }] });
+  });
+  const seed = () => {
+    db.ai_conversations.splice(0, db.ai_conversations.length, { id: originalConversation, user_id: owner, partner_role: "guide" });
+    db.ai_conversation_messages.length = 0;
+    db.ai_conversation_messages.push({ id: crypto.randomUUID(), conversation_id: originalConversation, user_id: owner,
+      created_at: new Date(clock += 1000).toISOString(), role: "assistant", kind: "follow_up", status: "completed", content: "Receipt read.",
+      metadata: { sourceDocumentId: documentId, structuredResponse: { perspective: "Receipt read.",
+        fields: { "document type": "receipt", merchant: "Synthetic Example Merchant", product: "Seilklemme",
+          "net amount": "14.11 EUR", vat: "2.68 EUR", "gross amount": "16.79 EUR", currency: "EUR", "vat rate": "19%" },
+        lineItems: [{ description: "Seilklemme 5 mm", quantity: "10", unitPrice: "1.29", amount: "12.90" },
+          { description: "Rohrschelle 40x61 mm", quantity: "1", unitPrice: "3.89", amount: "3.89" }] } } });
+  };
+  const question = "请在baumarkt购物小票生成的明细EXCEL里加上明细物品的中文名称，再重新生成一份EXCEL表格";
+  seed();
+  const response = await send(question, originalConversation);
+  const payload = await response.json();
+  assert.equal(response.status, 200, JSON.stringify(payload.error));
+  assert.equal(calls, 1);
+  assert.match(payload.answer, /商品中文名称/);
+  const file = await getFile(payload.spreadsheetPreview, originalConversation);
+  const sheet = XLSX.read(Buffer.from(await file.arrayBuffer()), { type: "buffer", cellNF: true }).Sheets["Line items"];
+  const rows = XLSX.utils.sheet_to_json(sheet, { header: 1 });
+  const source = rows[0].indexOf("说明");
+  assert.equal(rows[0][source + 1], "商品中文名称");
+  assert.deepEqual(rows.slice(1, 3).map(row => [row[source], row[source + 1], row[source + 2]]),
+    [["Seilklemme 5 mm", "钢丝绳夹 5 mm", 10], ["Rohrschelle 40x61 mm", "管夹 40x61 mm", 1]]);
+  assert.equal(sheet[XLSX.utils.encode_cell({ r: 1, c: source + 2 })].w, "10");
+
+  seed();
+  fail = true;
+  const failed = await send(question, originalConversation);
+  assert.notEqual(failed.status, 200);
+  assert.equal((await failed.json()).spreadsheetPreview, undefined);
+});
+
 test("creating and downloading a new workbook stays independent of a prior edit", async t => {
   db.ai_conversation_messages.length = 0;
   t.mock.method(global, "fetch", () => assert.fail("Blank expense templates are generated locally."));
