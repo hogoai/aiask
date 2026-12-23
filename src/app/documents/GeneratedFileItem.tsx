@@ -2,10 +2,12 @@
 
 import { useState, type FormEvent } from "react";
 import Link from "next/link";
-import { ArrowRight, Download, FileSpreadsheet, FileText, LoaderCircle, MessageCircle, Pencil, Trash2, X } from "lucide-react";
+import { ArrowRight, Download, FileSpreadsheet, FileText, LoaderCircle, MessageCircle, Pencil, Presentation, Trash2, X } from "lucide-react";
 import { openGeneratedFile } from "../../lib/documents/generated-files-client";
 import { GENERATED_FILE_LABELS, GENERATED_FILE_MIME_TYPES, MAX_GENERATED_FILE_TITLE, type GeneratedFile, type GeneratedFileGroup } from "../../lib/documents/generated-file-types";
+import type { SlideDeck } from "../../lib/documents/slides-contracts";
 import OfficeDocumentPreview from "./OfficeDocumentPreview";
+import SlidesView from "./SlidesView";
 
 const dateFormat = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short" });
 
@@ -30,7 +32,7 @@ export default function GeneratedFileItem({ group, onDelete, onRename }: {
   const [busy, setBusy] = useState<string>();
   const [error, setError] = useState("");
   const [name, setName] = useState<string>();
-  const [preview, setPreview] = useState<{ file: File; url?: string; failure?: string }>();
+  const [preview, setPreview] = useState<{ file: File; url?: string; deck?: SlideDeck; failure?: string }>();
   const { latest, versions } = group;
   const label = GENERATED_FILE_LABELS[latest.kind];
 
@@ -45,6 +47,12 @@ export default function GeneratedFileItem({ group, onDelete, onRename }: {
   const download = (file: GeneratedFile) => act(file.id, async () => saveToDevice(await openGeneratedFile(file)));
   const open = () => act("preview", async () => {
     const file = await openGeneratedFile(latest);
+    if (latest.kind === "pptx") {
+      const { readSlidesFile } = await import("../../lib/documents/slides-file");
+      const deck = await readSlidesFile(await file.arrayBuffer()).catch(() => undefined);
+      setPreview({ file, ...(deck ? { deck } : { failure: "These slides could not be shown here." }) });
+      return;
+    }
     setPreview({ file, ...(latest.kind === "pdf" ? { url: URL.createObjectURL(file) } : {}) });
   });
   function closePreview() {
@@ -69,7 +77,7 @@ export default function GeneratedFileItem({ group, onDelete, onRename }: {
 
   return <article className="document-item">
     <button type="button" className="document-open" onClick={() => void open()} aria-label={`Preview ${latest.title}`} disabled={Boolean(busy)}>
-      <span className="document-icon">{busy === "preview" ? <LoaderCircle className="documents-spinner" size={18}/> : latest.kind === "xlsx" ? <FileSpreadsheet size={18}/> : <FileText size={18}/>}</span>
+      <span className="document-icon">{busy === "preview" ? <LoaderCircle className="documents-spinner" size={18}/> : latest.kind === "xlsx" ? <FileSpreadsheet size={18}/> : latest.kind === "pptx" ? <Presentation size={18}/> : <FileText size={18}/>}</span>
       <span className="document-copy"><strong>{latest.title}</strong>
         <span>{label} · Created by AIASK · {dateFormat.format(new Date(latest.createdAt))}{versions.length > 1 ? ` · Version ${latest.version}` : ""}</span>
         <small>{size(latest.byteSize)}{latest.sourceLabel ? ` · From ${latest.sourceLabel}` : ""}</small></span>
@@ -97,6 +105,7 @@ export default function GeneratedFileItem({ group, onDelete, onRename }: {
         <button type="button" onClick={closePreview} aria-label="Close preview"><X size={18}/></button>
       </div></header>
       {preview.failure ? <p>{preview.failure} You can still download the file.</p>
+        : preview.deck ? <SlidesView deck={preview.deck}/>
         : preview.url ? <><iframe title={`PDF preview: ${latest.title}`} src={preview.url}/>
           <p className="generated-pdf-help">If no pages appear here, <a href={preview.url} target="_blank" rel="noopener">open the PDF in a new tab</a> or download it.</p></>
         : <OfficeDocumentPreview file={preview.file} fileName={latest.fileName} mimeType={GENERATED_FILE_MIME_TYPES[latest.kind]}

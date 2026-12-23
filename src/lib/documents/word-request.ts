@@ -9,6 +9,7 @@ import { generatedFileDownloadName } from "./generated-file-types";
 import { generateDocumentFile } from "./document-file";
 import { writeWordDocument } from "./word-generation";
 import { emailPlainText, isEmailSnapshot } from "../email/email-contracts";
+import { deckPlainText, isSlideSnapshot } from "./slides-contracts";
 import { isWordSnapshot, requestsCurrentFile, requestsExport, wordFormat, wordPlaceholders, type DocumentFormat, type WordContent, type WordIntent, type WordRequirement, type WordSnapshot } from "./word-contracts";
 
 type Supabase = Awaited<ReturnType<typeof createClient>>;
@@ -41,35 +42,47 @@ const pdfCapability = {
 };
 const names: Record<DocumentFormat, string> = { docx: "Word", pdf: "PDF" };
 
+export type AnswerNotes = { removed?: string[]; unconfirmed?: string[]; exported?: boolean };
+
 /** The checked result in the user's language. Anything not done is always listed. */
-export function wordAnswer(snapshot: WordSnapshot, language: Language, notes: { removed?: string[]; unconfirmed?: string[]; exported?: boolean } = {}) {
-  const name = names[wordFormat(snapshot)];
+export function checkedAnswer(input: { name: Record<Language, string>; title: string; version: number; requirements: WordRequirement[]; missing: string[] }, language: Language, notes: AnswerNotes = {}) {
+  const { title, version, requirements, missing } = input;
+  const name = input.name[language];
   const { removed = [], unconfirmed = [], exported = false } = notes;
-  const { content, requirements, artifact } = snapshot;
   const by = (status: string) => requirements.filter(item => item.status === status);
   const met = by("met");
   const unmet = by("unmet");
   const unchecked = by("unchecked");
-  const missing = wordPlaceholders(content);
   const words = {
-    zh: { made: `已生成 ${name} 文档“${content.title}”。`, exported: `已把“${content.title}”导出为 ${name}，内容没有改动。`, changed: `已更新 ${name} 文档“${content.title}”，现在是第 ${artifact.version} 版。`,
+    zh: { made: `已生成 ${name}“${title}”。`, changed: `已更新 ${name}“${title}”，现在是第 ${version} 版。`,
       met: "已完成：", unmet: "没有完成：", unchecked: "未能自动核对，请自己检查：",
       none: "这次没能自动核对你的要求，请下载前自己检查一遍。", missing: "发送前请补上：", join: "、", colon: "：",
       removed: "以下内容你没有提到，所以没有写进文档。如果属实并且需要，告诉我再加上：", unconfirmed: "文档里有你没有提到的内容，请确认是否属实：" },
-    de: { made: `Das ${name}-Dokument „${content.title}“ ist fertig.`, exported: `„${content.title}“ ist als ${name} exportiert. Der Inhalt ist unverändert.`, changed: `Das ${name}-Dokument „${content.title}“ ist aktualisiert (Version ${artifact.version}).`,
+    de: { made: `${name} „${title}“ ist fertig.`, changed: `${name} „${title}“ ist aktualisiert (Version ${version}).`,
       met: "Erledigt:", unmet: "Nicht erledigt:", unchecked: "Nicht automatisch geprüft, bitte selbst ansehen:",
       none: "Deine Vorgaben konnten diesmal nicht automatisch geprüft werden. Bitte sieh das Dokument vor dem Herunterladen durch.", missing: "Vor dem Versenden ergänzen: ", join: ", ", colon: ": ",
       removed: "Das hattest du nicht erwähnt, deshalb steht es nicht im Dokument. Wenn es stimmt und hinein soll, sag Bescheid:", unconfirmed: "Das steht im Dokument, obwohl du es nicht erwähnt hast. Bitte prüfe, ob es stimmt:" },
-    en: { made: `The ${name} document “${content.title}” is ready.`, exported: `“${content.title}” is exported as ${name}. The content is unchanged.`, changed: `The ${name} document “${content.title}” is updated. This is version ${artifact.version}.`,
+    en: { made: `The ${name} “${title}” is ready.`, changed: `The ${name} “${title}” is updated. This is version ${version}.`,
       met: "Done:", unmet: "Not done:", unchecked: "Not checked automatically, please review:",
       none: "Your requirements could not be checked automatically this time. Please review the document before downloading.", missing: "Fill in before sending: ", join: ", ", colon: ": ",
       removed: "You did not mention the following, so it is not in the document. If it is true and you want it in, tell me:", unconfirmed: "The document says the following, which you did not mention. Please check that it is true:" },
   }[language];
-  const list = (title: string, items: typeof requirements) => items.length
-    ? `${title}\n${items.map(item => `- ${item.text}${item.note ? words.colon + item.note : ""}`).join("\n")}` : "";
-  const plain = (title: string, items: string[]) => items.length ? `${title}\n${items.map(item => `- ${item}`).join("\n")}` : "";
-  return [exported ? words.exported : artifact.version > 1 ? words.changed : words.made, list(words.unmet, unmet), list(words.met, met), list(words.unchecked, unchecked),
+  const list = (heading: string, items: WordRequirement[]) => items.length
+    ? `${heading}\n${items.map(item => `- ${item.text}${item.note ? words.colon + item.note : ""}`).join("\n")}` : "";
+  const plain = (heading: string, items: string[]) => items.length ? `${heading}\n${items.map(item => `- ${item}`).join("\n")}` : "";
+  return [version > 1 ? words.changed : words.made, list(words.unmet, unmet), list(words.met, met), list(words.unchecked, unchecked),
     requirements.length || exported ? "" : words.none, plain(words.unconfirmed, unconfirmed), plain(words.removed, removed), missing.length ? words.missing + missing.join(words.join) : ""].filter(Boolean).join("\n\n");
+}
+
+export function wordAnswer(snapshot: WordSnapshot, language: Language, notes: AnswerNotes = {}) {
+  const name = names[wordFormat(snapshot)];
+  const { content, requirements, artifact } = snapshot;
+  const answer = checkedAnswer({ name: { zh: `${name} 文档`, de: `Das ${name}-Dokument`, en: `${name} document` }, title: content.title, version: artifact.version,
+    requirements, missing: wordPlaceholders(content) }, language, notes);
+  if (!notes.exported) return answer;
+  const exported = { zh: `已把“${content.title}”导出为 ${name}，内容没有改动。`, de: `„${content.title}“ ist als ${name} exportiert. Der Inhalt ist unverändert.`,
+    en: `“${content.title}” is exported as ${name}. The content is unchanged.` }[language];
+  return [exported, ...answer.split("\n\n").slice(1)].join("\n\n");
 }
 
 function foundAnswer(snapshot: WordSnapshot, language: Language) {
@@ -78,6 +91,11 @@ function foundAnswer(snapshot: WordSnapshot, language: Language) {
     de: `Hier ist das aktuelle ${name}-Dokument „${snapshot.content.title}“ (Version ${snapshot.artifact.version}). Du kannst es unten herunterladen.`,
     en: `Here is the current ${name} document “${snapshot.content.title}” (version ${snapshot.artifact.version}). Use the button below to download it.` }[language];
 }
+const slidesToPdf = {
+  zh: "AIASK 暂时不能把幻灯片按原样导出成 PDF。请先下载 PowerPoint，打开后选择“文件 → 另存为 → PDF”，版式会保持不变。\n\n如果你只需要文字内容，可以说：“把上面的内容整理成一份 PDF 文档”。",
+  de: "AIASK kann Folien noch nicht im Originallayout als PDF exportieren. Lade die PowerPoint-Datei herunter und wähle dort „Datei → Speichern unter → PDF“. So bleibt das Layout erhalten.\n\nWenn du nur den Text brauchst, schreib: „Fass den Inhalt oben als PDF-Dokument zusammen“.",
+  en: "AIASK cannot export slides to PDF with their layout yet. Download the PowerPoint file, open it and choose File → Save as → PDF. The layout stays the same.\n\nIf you only need the text, say: “Turn the content above into a PDF document”.",
+};
 const notFound = {
   zh: "这个对话里还没有 Word 文档。以前生成的文档在 Files 的 Created by AIASK 里，可以预览、下载，也可以点 Continue in chat 继续修改。",
   de: "In diesem Gespräch gibt es noch kein Word-Dokument. Frühere Dokumente findest du in Files unter Created by AIASK. Mit Continue in chat kannst du sie weiter ändern.",
@@ -107,12 +125,16 @@ export async function answerWordRequest(input: {
     messages = (data ?? []) as typeof messages;
   }
   const wordAt = messages.findIndex(message => message.role === "assistant" && isWordSnapshot(message.metadata?.wordDocument));
+  // Slides keep their design only in PowerPoint, so they are not rewritten as a plain PDF without saying so.
+  const latest = messages.find(message => message.metadata?.slideDeck || message.metadata?.wordDocument || message.metadata?.emailDraft || message.metadata?.spreadsheetPreview);
+  if (input.format === "pdf" && latest?.metadata?.slideDeck && question.length <= 80 && (requestsExport(question) || /ppt|powerpoint|幻灯片|演示文稿|\b(?:slides?|presentation|deck|folien|präsentation)\b/iu.test(question)))
+    return local(slidesToPdf[language]);
   const candidate = wordAt < 0 ? undefined : messages[wordAt].metadata?.wordDocument;
   const newer = messages.slice(0, Math.max(wordAt, 0));
   // "Export it as PDF" means the email when that was written after the document.
   const exportsEmail = Boolean(requestsExport(question)) && newer.some(message => message.metadata?.emailDraft);
   const previous = !exportsEmail && isWordSnapshot(candidate) && candidate.artifact.ownerId === userId ? candidate : undefined;
-  if (!intent && (!previous || newer.some(message => message.metadata?.spreadsheetPreview || message.metadata?.emailDraft))) return null;
+  if (!intent && (!previous || newer.some(message => message.metadata?.spreadsheetPreview || message.metadata?.emailDraft || message.metadata?.slideDeck))) return null;
   const build = async (content: WordContent, format: DocumentFormat, requirements: WordRequirement[], sourceDocumentIds: string[], parent?: WordSnapshot["artifact"]) => {
     const createdAt = input.now.toISOString();
     const version = (parent?.version ?? 0) + 1;
@@ -173,7 +195,8 @@ export async function answerWordRequest(input: {
   const conversation = messages.filter(message => typeof message.content === "string" && message.content.trim() && !isWordSnapshot(message.metadata?.wordDocument) &&
     (access || message.role === "user" || message.metadata?.generalChat === true)).slice(0, 8)
     .map((message, index) => ({ role: message.role === "user" ? "user" as const : "assistant" as const,
-      content: (isEmailSnapshot(message.metadata?.emailDraft) ? emailPlainText(message.metadata.emailDraft.content) : message.content).slice(0, index < 2 ? 8000 : 1500) })).reverse();
+      content: (isEmailSnapshot(message.metadata?.emailDraft) ? emailPlainText(message.metadata.emailDraft.content)
+        : isSlideSnapshot(message.metadata?.slideDeck) ? deckPlainText(message.metadata.slideDeck.content) : message.content).slice(0, index < 2 ? 8000 : 1500) })).reverse();
   // The route may run for 90 seconds and the browser waits 82.
   const deadline = input.startedAt + 74_000;
   if (deadline - Date.now() < 12_000) throw new AIProviderError("The request took too long.", 504);

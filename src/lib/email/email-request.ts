@@ -6,6 +6,7 @@ import { spreadsheetLanguage } from "../documents/conversation-context";
 import { loadPersistentDocumentContext, trustedDocumentContextText } from "../documents/persistent-context";
 import { analyzeParts, readPrivateSource } from "../documents/vision";
 import { isWordSnapshot, wordPlainText } from "../documents/word-contracts";
+import { deckPlainText, isSlideSnapshot } from "../documents/slides-contracts";
 import { WordRequestError } from "../documents/word-request";
 import { isEmailSnapshot, textPlaceholders, type EmailIntent, type EmailSnapshot } from "./email-contracts";
 import { writeEmail, type EmailResult } from "./email-generation";
@@ -63,7 +64,7 @@ export async function answerEmailRequest(input: {
     if (error) throw error;
     messages = (data ?? []) as typeof messages;
   }
-  const newest = messages.find(message => message.metadata?.emailDraft || message.metadata?.wordDocument || message.metadata?.spreadsheetPreview);
+  const newest = messages.find(message => message.metadata?.emailDraft || message.metadata?.wordDocument || message.metadata?.slideDeck || message.metadata?.spreadsheetPreview);
   if (!intent && !newest?.metadata?.emailDraft) return null;
   const candidate = messages.map(message => message.metadata?.emailDraft).find(isEmailSnapshot);
   const previous = candidate?.draft.ownerId === userId ? candidate : undefined;
@@ -94,7 +95,8 @@ export async function answerEmailRequest(input: {
     .map((message, index) => {
       // A letter written here can be turned into an email.
       const word = message.metadata?.wordDocument;
-      const text = isWordSnapshot(word) ? wordPlainText(word.content) : message.content;
+      const slides = message.metadata?.slideDeck;
+      const text = isWordSnapshot(word) ? wordPlainText(word.content) : isSlideSnapshot(slides) ? deckPlainText(slides.content) : message.content;
       return { role: message.role === "user" ? "user" as const : "assistant" as const, content: text.slice(0, index < 2 ? 8000 : 1500) };
     }).reverse();
   // The route may run for 90 seconds and the browser waits 82.

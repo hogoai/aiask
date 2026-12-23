@@ -13,11 +13,12 @@ import type { DocumentRecord } from "../../lib/documents/types";
 import { isSpreadsheetArtifactReference, isSpreadsheetExportSnapshot, isSpreadsheetPreview, type SpreadsheetArtifactReference, type SpreadsheetPreview } from "../../lib/documents/spreadsheet-contracts";
 import { classifySpreadsheetIntent, referencesPreviousDocument } from "../../lib/documents/conversation-context";
 import { classifyPdfIntent, classifyWordIntent, isWordSnapshot, type WordSnapshot } from "../../lib/documents/word-contracts";
+import { classifySlidesIntent, isSlideSnapshot, type SlideSnapshot } from "../../lib/documents/slides-contracts";
 import { classifyEmailIntent, isEmailSnapshot, type EmailContent, type EmailSnapshot } from "../../lib/email/email-contracts";
 import { settleEmailEdits } from "../../lib/email/email-client";
 
 export type Source = File | DocumentRecord;
-type Message = { role: "user" | "assistant"; content: string; detail?: string; receipt?: string; sourceDocuments?: Array<{ id: string; title: string }>; plan?: DraftPlan; wordDocument?: WordSnapshot; emailDraft?: EmailSnapshot; spreadsheetPreview?: SpreadsheetPreview; spreadsheetConversationId?: string; spreadsheetArtifactReference?: SpreadsheetArtifactReference; requestMessageId?: string };
+type Message = { role: "user" | "assistant"; content: string; detail?: string; receipt?: string; sourceDocuments?: Array<{ id: string; title: string }>; plan?: DraftPlan; wordDocument?: WordSnapshot; slideDeck?: SlideSnapshot; emailDraft?: EmailSnapshot; spreadsheetPreview?: SpreadsheetPreview; spreadsheetConversationId?: string; spreadsheetArtifactReference?: SpreadsheetArtifactReference; requestMessageId?: string };
 type Thread = { lastFile?: { id: string; title: string }; id: string; role: PartnerRole; original: string; perspective: string };
 type Turn = {
   text: string; requestId: string;
@@ -74,7 +75,8 @@ export function useConversation(owner: string | null) {
   async function run(turn: Turn) {
     if (request.current || !owner) return;
     const signal = begin();
-    setProgress(classifyPdfIntent(turn.text) === "write" ? "Writing and checking the PDF. This can take up to a minute…" :
+    setProgress(classifySlidesIntent(turn.text) === "write" ? "Writing and checking the slides. This can take up to a minute…" :
+      classifyPdfIntent(turn.text) === "write" ? "Writing and checking the PDF. This can take up to a minute…" :
       classifyWordIntent(turn.text) === "write" ? "Writing and checking the Word document. This can take up to a minute…" :
       classifyEmailIntent(turn.text) === "write" ? "Writing and checking the email…" :
       classifySpreadsheetIntent(turn.text) === "document" ? "Preparing a spreadsheet from the document…" :
@@ -155,6 +157,7 @@ export function useConversation(owner: string | null) {
       const sourceDocuments = [...new Map(sourceRecords.map(item => [item.id, item])).values()];
       setMessages(previous => [...previous.filter(message => !result.userMessageId || message.requestMessageId !== result.userMessageId), { role: "assistant", plan, content: result.answer || result.result!.perspective,
         ...(result.saved === true && isWordSnapshot(payload.wordDocument) ? { wordDocument: payload.wordDocument } : {}),
+        ...(result.saved === true && isSlideSnapshot(payload.slideDeck) ? { slideDeck: payload.slideDeck } : {}),
         ...(result.saved === true && isEmailSnapshot(payload.emailDraft) ? { emailDraft: payload.emailDraft } : {}),
         ...(spreadsheetPreview && result.saved === true ? { spreadsheetPreview, spreadsheetConversationId,
           ...(spreadsheetArtifactReference ? { spreadsheetArtifactReference } : {}) } : {}),
@@ -243,6 +246,7 @@ export function useConversation(owner: string | null) {
         return isPartnerResponse(result) ? { role: m.role, content: result.perspective, detail: additionalDetails(result), receipt, plan,
           ...(sourceDocuments.length ? { sourceDocuments } : {}), ...spreadsheet }
           : { role: m.role, content: m.content, receipt, plan, ...(isWordSnapshot(m.metadata?.wordDocument) ? { wordDocument: m.metadata.wordDocument } : {}),
+            ...(isSlideSnapshot(m.metadata?.slideDeck) ? { slideDeck: m.metadata.slideDeck } : {}),
             ...(isEmailSnapshot(m.metadata?.emailDraft) ? { emailDraft: m.metadata.emailDraft } : {}), ...(sourceDocuments.length ? { sourceDocuments } : {}), ...spreadsheet };
       }));
       const last = history.at(-1);

@@ -1,0 +1,284 @@
+const assert = require("node:assert/strict");
+const { test, beforeEach } = require("node:test");
+const { readFileSync } = require("node:fs");
+const Module = require("node:module");
+const ts = require("typescript");
+const JSZip = require("jszip");
+const { NextRequest } = require("next/server");
+
+const load = Module._load;
+const loader = require.extensions[".ts"];
+const owner = crypto.randomUUID();
+const letterId = crypto.randomUUID();
+let account = owner;
+let access = true;
+let clock = Date.now();
+let failNextReply = false;
+const letterText = "Hausverwaltung Muster GmbH\nMieterhöhung zum 01.03.2027, Aktenzeichen MV-2210";
+const db = { documents: [], ai_conversations: [], ai_conversation_messages: [], generated_files: [] };
+const storedFiles = new Map();
+
+function pick(row, key) {
+  const [column, field, ...rest] = key.split(/->>?/);
+  return [field, ...rest].filter(Boolean).reduce((value, name) => value?.[name], row[column]);
+}
+const client = {
+  auth: { getUser: async () => ({ data: { user: { id: account, user_metadata: { aiask_workspace_access_v1: access } } } }) },
+  storage: { from: () => ({ upload: async (path, bytes) => { storedFiles.set(path, Buffer.from(bytes)); return { error: null }; } }) },
+  from(table) {
+    const filters = [];
+    let change, ordering, count, selected = "";
+    const commit = () => {
+      let rows = db[table].filter(row => row.user_id === account && filters.every(check => check(row)));
+      if (change) {
+        const { method, record } = change;
+        if (method === "update") rows.forEach(row => Object.assign(row, structuredClone(record)));
+        else {
+          if (method === "upsert" && failNextReply) { failNextReply = false; return { data: null, error: { code: "synthetic" } }; }
+          const existing = method === "upsert" && db[table].find(row => row.reply_to_message_id === record.reply_to_message_id);
+          const created = { id: crypto.randomUUID(), created_at: new Date(clock += 1000).toISOString(), ...structuredClone(record) };
+          if (existing) Object.assign(existing, { ...created, id: existing.id });
+          else db[table].push(created);
+          rows = [existing || created];
+        }
+      }
+      if (ordering) rows = [...rows].sort((a, b) => String(a[ordering.key]).localeCompare(String(b[ordering.key])) * ordering.direction);
+      rows = structuredClone(rows.slice(0, count));
+      const alias = /artifact_id:([^,]+)/.exec(selected)?.[1];
+      return { data: alias ? rows.map(row => ({ ...row, artifact_id: pick(row, alias) ?? null })) : rows, error: null };
+    };
+    return {
+      select(value = "") { selected = value; return this; },
+      insert(record) { change = { method: "insert", record }; return this; },
+      upsert(record) { change = { method: "upsert", record }; return this; },
+      update(record) { change = { method: "update", record }; return this; },
+      eq(key, value) { filters.push(row => pick(row, key) === value); return this; },
+      in(key, values) { filters.push(row => values.includes(row[key])); return this; },
+      not(key) { filters.push(row => pick(row, key) != null); return this; },
+      order(key, { ascending }) { ordering ??= { key, direction: ascending ? 1 : -1 }; return this; },
+      limit(size) { count = size; return this; },
+      then(resolve, reject) { return Promise.resolve().then(commit).then(resolve, reject); },
+      async maybeSingle() { const outcome = commit(); return { ...outcome, data: outcome.data?.[0] ?? null }; },
+      single() { return this.maybeSingle(); },
+    };
+  },
+};
+require.extensions[".ts"] = (mod, path) => mod._compile(ts.transpileModule(readFileSync(path, "utf8"), {
+  compilerOptions: { module: ts.ModuleKind.NodeNext, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
+}).outputText, path);
+Module._load = function (request, ...args) {
+  if (request === "server-only") return {};
+  if (request.endsWith("/supabase/config")) return { isSupabaseConfigured: () => true };
+  if (request.endsWith("/supabase/server")) return { createClient: async () => client };
+  if (request.endsWith("/ai/workspace-context")) return { AIWorkspaceContextError: class extends Error {},
+    buildAuthenticatedAIWorkspaceContext: async () => ({ snapshot: undefined, proactiveEnabled: false, receipt: undefined }) };
+  if (request === "./vision") return { ...load.call(this, request, ...args),
+    readPrivateSource: async () => ({ parts: [{ label: "Private Office source text", text: letterText }] }) };
+  return load.call(this, request, ...args);
+};
+const { POST } = require("../src/app/api/ai/run/route.ts");
+const { GET: download } = require("../src/app/api/ai/conversations/[id]/slides/route.ts");
+const files = require("../src/lib/documents/generated-files.ts");
+const { classifySlidesIntent, isSlideDeck, isSlideSnapshot } = require("../src/lib/documents/slides-contracts.ts");
+const { fitSlide, splitSlide } = require("../src/lib/documents/slides-layout.ts");
+const { generateSlidesFile, readSlidesFile, validateSlidesBytes } = require("../src/lib/documents/slides-file.ts");
+const { normalizeDeck, removeFromDeck } = require("../src/lib/documents/slides-generation.ts");
+const slidesRequest = require("../src/lib/documents/slides-request.ts");
+Module._load = load;
+if (loader) require.extensions[".ts"] = loader;
+else delete require.extensions[".ts"];
+
+const letter = {
+  title: "Reklamation Bohrmaschine", showTitle: false, language: "de", style: {},
+  blocks: [
+    { type: "paragraph", text: "[Ihr Name]\n[Ihre Anschrift]" },
+    { type: "paragraph", text: "Berlin, 23.12.2026", align: "right" },
+    { type: "paragraph", text: "**Betreff: Reklamation**" },
+    { type: "paragraph", text: "Sehr geehrte Damen und Herren,\nhiermit reklamiere ich die gelieferte Bohrmaschine." },
+  ],
+};
+const met = text => ({ text, met: true, note: "" });
+const reply = value => Response.json({ choices: [{ finish_reason: "stop", message: { content: typeof value === "string" ? value : JSON.stringify(value) } }],
+  usage: { prompt_tokens: 10, completion_tokens: 20, total_tokens: 30 } });
+
+function model(t, ...answers) {
+  const calls = [];
+  t.mock.method(console, "info", () => {});
+  t.mock.method(console, "warn", () => {});
+  t.mock.method(global, "fetch", async (_url, init) => {
+    const body = JSON.parse(init.body);
+    calls.push({ system: body.messages[0].content, input: JSON.parse(body.messages[1].content), body });
+    assert.ok(answers.length, "unexpected model call");
+    return reply(answers.shift());
+  });
+  return calls;
+}
+function send(userMessage, conversationId, extra = {}) {
+  const { requestId = crypto.randomUUID(), context, headers } = extra;
+  return POST(new NextRequest("https://example.invalid/api/ai/run", {
+    method: "POST", headers: { "content-type": "application/json", "X-AIASK-Home": "1", ...headers },
+    body: JSON.stringify({ requestId, userMessage, partnerRole: "guide", expectedUserId: account, ...(context ? { context } : {}),
+      ...(conversationId ? { conversationId, mode: "follow_up", originalIdea: "Start", perspectiveContext: "", history: [{ role: "user", content: userMessage }] } : {}) }),
+  }));
+}
+function getFile(snapshot, change = {}) {
+  const { conversationId, requestMessageId, id } = { ...snapshot.artifact, ...change };
+  return download(new NextRequest(`https://example.invalid/slides?message=${requestMessageId}&artifact=${id}`), { params: Promise.resolve({ id: conversationId }) });
+}
+beforeEach(() => {
+  process.env.DEEPSEEK_API_KEY = "fixture";
+  account = owner;
+  access = true;
+  for (const table of Object.values(db)) table.length = 0;
+  storedFiles.clear();
+});
+
+const deck = {
+  title: "Solar für Mehrfamilienhäuser", language: "de", color: "blue", slides: [
+    { layout: "cover", title: "Solar für Mehrfamilienhäuser", text: "Informationen für Eigentümer & Verwalter" },
+    { layout: "bullets", title: "Strom vom eigenen Dach senkt die Nebenkosten", ordered: false, items: ["**Eigenverbrauch:** Strom wird direkt im Haus genutzt", "Überschuss geht ins Netz", "Wenig Wartung"], notes: "Kurz begrüßen.\nDann das Dach zeigen." },
+    { layout: "columns", title: "Kauf und Pacht im Vergleich", left: { heading: "Kauf", items: ["Höhere Anfangskosten", "Volle Kontrolle"] }, right: { heading: "Pacht", items: ["Kaum Anfangskosten", "Feste monatliche Rate"] } },
+    { layout: "table", title: "Der Ablauf in drei Schritten", columns: ["Schritt", "Dauer", "Kosten"], rows: [["Dach prüfen <vor Ort>", "2 Wochen", "0 €"], ["Angebot", "1 Woche", "[Betrag]"], ["Montage", "3 Tage", "1.200,50 €"]] },
+    { layout: "closing", title: "Nächster Schritt: Dachprüfung", text: "[Ansprechpartner]\n[Telefon]" },
+  ],
+};
+const when = "2026-12-23T10:00:00.000Z";
+
+test("requests for slides are recognized without taking over reading, reminders or other formats", () => {
+  for (const q of ["做一份 8 页的德语 PPT，向客户介绍我们的服务", "帮我生成一个关于太阳能的幻灯片", "把上面的内容转成PPT", "把这个 Word 做成 PowerPoint", "根据这个PDF做一份PPT", "写一个PPT，再附上演讲备注",
+    "Create a PowerPoint presentation about our new product", "Make 5 slides for the parents evening", "Turn this report into slides", "Can you make me a short pitch deck?", "Erstelle eine Präsentation über Solarstrom", "Bitte als PowerPoint",
+    "Mach daraus eine PowerPoint-Präsentation", "修改PPT第三页，加一个表格", "我需要一份演示文稿"]) assert.equal(classifySlidesIntent(q), q === "Bitte als PowerPoint" ? null : "write", q);
+  for (const q of ["总结这个PPT", "总结我做的PPT", "怎么做好一份PPT？", "How do I create a PowerPoint?", "Remind me to prepare the presentation", "提醒我明天做PPT", "把PPT转成Word", "把幻灯片导出成PDF", "Turn the slides into a PDF",
+    "写一封邮件给老师，说我的PPT做好了", "Write an email about the presentation", "做一份PPT大纲", "My presentation went well", "生成Excel表格", "写一封德语投诉信，做成 Word", "Create a task: finish slides", "How was the presentation?"]) assert.equal(classifySlidesIntent(q), null, q);
+  for (const q of ["你能做PPT吗？", "Can you create PowerPoint presentations?", "Kannst du Präsentationen erstellen?"]) assert.equal(classifySlidesIntent(q), "capability", q);
+  for (const q of ["下载刚才的PPT", "Where is my presentation?", "Öffne die Präsentation"]) assert.equal(classifySlidesIntent(q), "retrieve", q);
+});
+
+test("the .pptx is complete, reproducible and reads back unchanged", async () => {
+  assert.equal(isSlideDeck(deck), true);
+  const bytes = await generateSlidesFile(deck, when);
+  await validateSlidesBytes(deck, bytes);
+  assert.deepEqual(Buffer.from(await generateSlidesFile(deck, when)), Buffer.from(bytes));
+  assert.deepEqual(await readSlidesFile(bytes), deck);
+  const zip = await JSZip.loadAsync(bytes);
+  const names = Object.keys(zip.files);
+  const types = await zip.file("[Content_Types].xml").async("string");
+  for (const name of names) {
+    const source = await zip.file(name).async("string");
+    assert.doesNotMatch(source, /undefined|NaN|\[object/, name);
+    if (name.endsWith(".xml") && name !== "[Content_Types].xml") assert.ok(types.includes(`PartName="/${name}"`), name);
+    if (!name.endsWith(".rels")) continue;
+    const base = name === "_rels/.rels" ? "" : name.replace(/_rels\/[^/]+$/, "");
+    for (const [, target] of source.matchAll(/Target="([^"]+)"/g)) assert.ok(names.includes(new URL(target, `file:///${base}`).pathname.slice(1)), `${name} -> ${target}`);
+  }
+  assert.ok(names.includes("ppt/notesSlides/notesSlide2.xml") && !names.includes("ppt/notesSlides/notesSlide1.xml"));
+  assert.ok(!Object.keys((await JSZip.loadAsync(await generateSlidesFile({ ...deck, slides: [deck.slides[0]] }, when))).files).some(name => /notes/i.test(name)));
+  await assert.rejects(validateSlidesBytes({ ...deck, slides: deck.slides.slice(1) }, bytes), /missing part/);
+  const changed = structuredClone(deck);
+  changed.slides[3].rows[2][2] = "1.300 €";
+  await assert.rejects(validateSlidesBytes(changed, bytes), /missing part/);
+});
+
+test("too much text continues on another slide and nothing is lost", async () => {
+  const many = Array.from({ length: 34 }, (_, index) => `Punkt ${index + 1}: ` + "ein recht ausführlicher Satz mit vielen Wörtern ".repeat(3).trim());
+  const parts = splitSlide({ layout: "bullets", title: "Viele Punkte", ordered: true, items: many.slice(0, 28), notes: "Nur einmal" });
+  assert.ok(parts.length > 1);
+  assert.deepEqual(parts.flatMap(part => part.items), many.slice(0, 28));
+  assert.deepEqual(parts.map(part => part.title).slice(0, 2), ["Viele Punkte", "Viele Punkte (2)"]);
+  assert.equal(parts[1].start, parts[0].items.length + 1);
+  assert.equal(parts.filter(part => part.notes).length, 1);
+  assert.ok(parts.every(part => fitSlide(part).fits));
+  const rows = many.slice(0, 20).map((text, index) => [String(index), text]);
+  const tables = splitSlide({ layout: "table", title: "Tabelle", columns: ["Nr.", "Text"], rows });
+  assert.ok(tables.length > 1 && tables.every(part => part.columns[1] === "Text"));
+  assert.deepEqual(tables.flatMap(part => part.rows), rows);
+  const columns = splitSlide({ layout: "columns", title: "Zwei", left: { heading: "Links", items: many.slice(0, 12) }, right: { heading: "Rechts", items: ["kurz"] } });
+  assert.deepEqual(columns.flatMap(part => part.layout === "columns" ? part.left.items : part.items.filter(item => item !== "**Links**")), many.slice(0, 12));
+  const value = normalizeDeck({ deck: { title: "Plan_2027.pptx", language: "zh", color: "pink", slides: [
+    { layout: "title", title: "计划" }, { type: "bullets", title: "要点", bullets: ["• 第一点", { text: "第二点" }] }, { title: "表", headers: ["甲", "乙"], rows: [{ 甲: 1, 乙: "2" }] },
+    { layout: "two", title: "比较", left: { title: "左", items: ["a"] }, right: { heading: "右", items: [] } }] } });
+  assert.deepEqual([value.title, value.color], ["Plan 2027", "green"]);
+  assert.deepEqual(value.slides, [{ layout: "cover", title: "计划", text: "" }, { layout: "bullets", title: "要点", ordered: false, items: ["第一点", "第二点"] },
+    { layout: "table", title: "表", columns: ["甲", "乙"], rows: [["1", "2"]] }, { layout: "bullets", title: "比较", ordered: false, items: ["**左**", "a", "**右**"] }]);
+  assert.throws(() => normalizeDeck({ slides: [{ layout: "bullets", title: "x".repeat(170), items: ["a"] }] }), /too long/);
+  assert.throws(() => normalizeDeck({ slides: [] }));
+});
+
+test("an invented statement is taken out only when that is safe", () => {
+  const result = removeFromDeck(deck, [{ quote: "Wenig Wartung", replacement: "", about: "Wartung" }, { quote: "Kauf", replacement: "", about: "mehrfach" }, { quote: deck.slides[0].title + "!", replacement: "", about: "fehlt" }]);
+  assert.deepEqual([result.removed, result.unconfirmed], [["Wartung"], ["mehrfach", "fehlt"]]);
+  assert.equal(result.content.slides[1].items.length, 2);
+  const single = { ...deck, slides: [{ layout: "bullets", title: "Titel", ordered: false, items: ["einzig"] }] };
+  assert.deepEqual(removeFromDeck(single, [{ quote: "einzig", replacement: "", about: "leer" }]).unconfirmed, ["leer"]);
+});
+
+test("slides are created, saved in Files, revised and downloaded", async t => {
+  const calls = model(t, { action: "create", deck }, { requirements: [met("PPT")], unsupported: [] },
+    { action: "revise", deck: { ...deck, color: "red" } }, { requirements: [met("改成红色")], unsupported: [] });
+  const response = await send("做一份德语 PPT，介绍太阳能，蓝色");
+  const created = await response.json();
+  assert.equal(response.status, 200, JSON.stringify(created));
+  assert.equal(isSlideSnapshot(created.slideDeck), true);
+  assert.match(created.answer, /已生成 PowerPoint“Solar für Mehrfamilienhäuser”[\s\S]*发送前请补上：\[Betrag\]、\[Ansprechpartner\]、\[Telefon\]/);
+  assert.equal(calls[1].input.slideCount, 5);
+  assert.equal(db.generated_files[0].kind, "pptx");
+  assert.ok(storedFiles.has(`${owner}/${created.slideDeck.artifact.id}.pptx`));
+  const revised = await (await send("改成红色", created.conversationId)).json();
+  assert.equal(revised.slideDeck?.artifact.version, 2, JSON.stringify(revised));
+  assert.equal(revised.slideDeck.artifact.parentArtifactId, created.slideDeck.artifact.id);
+  assert.equal(calls[2].input.previousDeck.color, "blue");
+  const file = await getFile(revised.slideDeck);
+  assert.equal(file.status, 200);
+  assert.match(file.headers.get("content-type"), /presentationml/);
+  assert.match(decodeURIComponent(file.headers.get("content-disposition")), / v2\.pptx/);
+  assert.equal((await readSlidesFile(await file.arrayBuffer())).color, "red");
+  assert.equal((await getFile(revised.slideDeck, { id: created.slideDeck.artifact.id })).status, 404);
+  account = crypto.randomUUID();
+  assert.equal((await getFile(revised.slideDeck)).status, 404, "another account cannot download it");
+  account = owner;
+  const shown = await (await send("下载刚才的PPT", created.conversationId)).json();
+  assert.equal(shown.slideDeck.artifact.id, revised.slideDeck.artifact.id);
+  const pdf = await (await send("把PPT导出成PDF", created.conversationId)).json();
+  assert.match(pdf.answer, /另存为 → PDF/);
+  assert.equal(calls.length, 4, "download and PDF advice need no model");
+  assert.equal(db.generated_files.length, 2);
+  storedFiles.clear();
+  db.generated_files.length = 0;
+  assert.equal((await files.syncGeneratedFiles(client, owner)).saved, 2, "missing files are rebuilt from the conversation");
+});
+
+test("missed parts are repaired once, and what stays open is reported", async t => {
+  const calls = model(t, { action: "create", deck }, { requirements: [{ text: "配图", met: false, note: "暂不支持图片" }], unsupported: [{ quote: "Wenig Wartung", replacement: "", about: "维护少" }] },
+    { action: "revise", deck }, { requirements: [{ text: "配图", met: false, note: "暂不支持图片" }], unsupported: [{ quote: "Wenig Wartung", replacement: "", about: "维护少" }] });
+  const result = await (await send("做一份带配图的PPT")).json();
+  assert.equal(calls.length, 4);
+  assert.deepEqual(calls[2].input.leaveOut, ["维护少"]);
+  assert.match(result.answer, /没有完成：\n- 配图：暂不支持图片/);
+  assert.match(result.answer, /没有写进文档[\s\S]*维护少/);
+  assert.equal(result.slideDeck.slides, undefined);
+  assert.equal(result.slideDeck.content.slides[1].items.includes("Wenig Wartung"), false);
+});
+
+test("a Word document in the conversation can be turned into slides, and slides into a document", async t => {
+  const calls = model(t, { action: "create", document: letter }, { requirements: [met("Word")], unsupported: [] },
+    { action: "create", deck }, { requirements: [met("PPT")], unsupported: [] },
+    { action: "create", document: letter }, { requirements: [met("Word")], unsupported: [] });
+  const word = await (await send("写一封投诉信，做成 Word")).json();
+  const slides = await (await send("把上面的内容做成PPT", word.conversationId)).json();
+  assert.equal(slides.slideDeck?.artifact.version, 1, JSON.stringify(slides));
+  assert.ok(calls[2].input.conversation.some(item => item.content.includes("hiermit reklamiere ich")));
+  const again = await (await send("把幻灯片内容整理成一份 Word 报告", word.conversationId)).json();
+  assert.ok(again.wordDocument, JSON.stringify(again));
+  assert.ok(calls[4].input.conversation.some(item => item.content.includes("Kauf und Pacht im Vergleich")));
+});
+
+test("an unrelated message after slides stays ordinary chat", async t => {
+  const calls = model(t, { action: "create", deck }, { requirements: [met("PPT")], unsupported: [] }, { action: "other" });
+  const created = await (await send("做一份PPT")).json();
+  const { answerSlidesRequest } = slidesRequest;
+  assert.equal(await answerSlidesRequest({ supabase: client, userId: owner, question: "谢谢，今天天气怎么样？", intent: null, conversationId: created.conversationId, continued: true,
+    requestMessageId: crypto.randomUUID(), access: true, now: new Date(), currentDate: "2026-12-23", startedAt: Date.now() }), null);
+  assert.equal(calls.length, 3);
+  const result = await (await send("你能做PPT吗？")).json();
+  assert.match(result.answer, /暂不支持图片/);
+});

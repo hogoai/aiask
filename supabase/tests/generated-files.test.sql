@@ -15,6 +15,11 @@ select ok(not has_table_privilege('anon','public.generated_files','SELECT')
   and has_column_privilege('authenticated','public.generated_files','deleted_at','UPDATE'),
   'grants are limited to reading, creating and marking own files');
 
+select ok(exists(select 1 from supabase_migrations.schema_migrations where version='20261224090000')
+  and (select cardinality(allowed_mime_types)=4 and 'application/vnd.openxmlformats-officedocument.presentationml.presentation'=any(allowed_mime_types)
+    from storage.buckets where id='aiask-generated-files'),
+  'the bucket accepts PowerPoint in addition to the earlier file types');
+
 insert into auth.users (id, aud, role, email, encrypted_password, email_confirmed_at, raw_app_meta_data, raw_user_meta_data)
 values
   ('00000000-0000-4000-8000-0000000000a1','authenticated','authenticated','generated-a@example.invalid','',now(),'{}','{}'),
@@ -31,6 +36,14 @@ select lives_ok($$insert into public.generated_files (id,user_id,kind,title,file
   values ('00000000-0000-4000-8000-0000000000a3','00000000-0000-4000-8000-0000000000a1','xlsx','Synthetic','AIASK-table-20261223.xlsx',10,
     '00000000-0000-4000-8000-0000000000a1/00000000-0000-4000-8000-0000000000a3.xlsx','00000000-0000-4000-8000-0000000000a2')$$,
   'an owner can save a generated file');
+select lives_ok($$insert into public.generated_files (id,user_id,kind,title,file_name,byte_size,storage_path)
+  values ('00000000-0000-4000-8000-0000000000a7','00000000-0000-4000-8000-0000000000a1','pptx','Synthetic slides','Slides.pptx',10,
+    '00000000-0000-4000-8000-0000000000a1/00000000-0000-4000-8000-0000000000a7.pptx')$$,
+  'an owner can save a presentation');
+select throws_ok($$insert into public.generated_files (id,user_id,kind,title,file_name,byte_size,storage_path)
+  values ('00000000-0000-4000-8000-0000000000a8','00000000-0000-4000-8000-0000000000a1','exe','Synthetic','a.exe',10,
+    '00000000-0000-4000-8000-0000000000a1/00000000-0000-4000-8000-0000000000a8.exe')$$,
+  '23514', null, 'other file types are still refused');
 select throws_ok($$insert into public.generated_files (id,user_id,kind,title,file_name,byte_size,storage_path)
   values ('00000000-0000-4000-8000-0000000000a4','00000000-0000-4000-8000-0000000000b1','xlsx','Synthetic','a.xlsx',10,
     '00000000-0000-4000-8000-0000000000b1/00000000-0000-4000-8000-0000000000a4.xlsx')$$,

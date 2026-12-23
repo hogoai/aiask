@@ -1,5 +1,6 @@
 import JSZip from "jszip";
 import { extractRawText } from "mammoth";
+import { columnWidths, rightAlignedColumns } from "./table-layout";
 import { isWordContent, wordBlockTexts, wordRuns, type WordBlock, type WordContent } from "./word-contracts";
 
 const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
@@ -44,28 +45,8 @@ function justified(value: string) {
   }).join("");
 }
 
-export function columnWidths(columns: string[], rows: string[][], available = TEXT_WIDTH) {
-  const wide = (value: string) => [...value].reduce((sum, character) => sum + (/[\u2e80-\uffef]/.test(character) ? 2 : 1), 0);
-  const weights = columns.map((column, index) =>
-    Math.min(60, Math.max(8, wide(column), ...rows.map(row => Math.max(...row[index].split("\n").map(wide))))));
-  const total = weights.reduce((sum, weight) => sum + weight, 0);
-  const widths = weights.map(weight => Math.floor(available * weight / total));
-  widths[widths.length - 1] += available - widths.reduce((sum, width) => sum + width, 0);
-  return widths;
-}
-
-const numeric = /^[-+−]?[€$£¥]?\s?\d[\d.,' ]*\s?(?:%|€|\$|£|¥|EUR|USD|CNY|CHF|GBP|元)?$/;
-
-/** Columns that contain only numbers or amounts. */
-export function rightAlignedColumns(block: Extract<WordBlock, { type: "table" }>) {
-  return block.columns.map((_, index) => {
-    const values = block.rows.map(row => row[index].trim()).filter(Boolean);
-    return values.length > 0 && values.every(value => numeric.test(value));
-  });
-}
-
 function table(block: Extract<WordBlock, { type: "table" }>) {
-  const widths = columnWidths(block.columns, block.rows);
+  const widths = columnWidths(block.columns, block.rows, TEXT_WIDTH);
   const right = rightAlignedColumns(block);
   const cell = (value: string, index: number, header: boolean) => `<w:tc><w:tcPr><w:tcW w:w="${widths[index]}" w:type="dxa"/>${
     header ? '<w:shd w:val="clear" w:color="auto" w:fill="E8F0ED"/>' : ""}</w:tcPr>${

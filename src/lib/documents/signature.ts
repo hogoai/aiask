@@ -1,3 +1,4 @@
+import type { GENERATED_FILE_MIME_TYPES } from "./generated-file-types";
 import type { DocumentMimeType } from "./types";
 
 async function zipContainsEntry(file: File, expectedEntry: string) {
@@ -37,7 +38,7 @@ async function zipContainsEntry(file: File, expectedEntry: string) {
   return false;
 }
 
-export async function hasValidSignature(file: File, mimeType: DocumentMimeType) {
+export async function hasValidSignature(file: File, mimeType: DocumentMimeType | typeof GENERATED_FILE_MIME_TYPES.pptx) {
   const bytes = new Uint8Array(await file.slice(0, 12).arrayBuffer());
   if (mimeType === "application/pdf") return new TextDecoder().decode(bytes.slice(0, 5)) === "%PDF-";
   if (mimeType === "image/jpeg") return bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
@@ -48,5 +49,6 @@ export async function hasValidSignature(file: File, mimeType: DocumentMimeType) 
   }
   if (mimeType === "application/vnd.openxmlformats-officedocument.wordprocessingml.document") return bytes[0] === 0x50 && bytes[1] === 0x4b && await zipContainsEntry(file, "word/document.xml");
   if (mimeType === "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet") return bytes[0] === 0x50 && bytes[1] === 0x4b && await zipContainsEntry(file, "xl/workbook.xml");
+  if (mimeType === "application/vnd.openxmlformats-officedocument.presentationml.presentation") return bytes[0] === 0x50 && bytes[1] === 0x4b && await zipContainsEntry(file, "ppt/presentation.xml");
   return false;
 }

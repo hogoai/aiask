@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { createCanvas, GlobalFonts, PDFDocument, type SKRSContext2D } from "@napi-rs/canvas";
-import { rightAlignedColumns } from "./word-file";
+import { rightAlignedColumns } from "./table-layout";
 import { isWordContent, wordBlockTexts, wordRuns, type WordBlock, type WordContent } from "./word-contracts";
 
 // A4 in points, with the same margins, sizes and colours as the Word file.

@@ -14,9 +14,11 @@ import { buildConversationTableExport, buildInvoiceExport, generateSpreadsheetFi
 import { createWorkbookFromRequest, planSpreadsheetOperations, spreadsheetCapabilityText, translateProductRows, validateExistingWorkbook } from "../../../../lib/documents/spreadsheet-generation";
 import { documentTranslationPlan, executeSpreadsheetEdits, parseSpreadsheetEditPlans, spreadsheetEditWorksheet, spreadsheetSortDiagnostic, SpreadsheetEditError } from "../../../../lib/documents/spreadsheet-edit";
 import { attachSpreadsheetArtifact } from "../../../../lib/documents/spreadsheet-artifact";
-import { saveGeneratedSpreadsheet, saveGeneratedWord } from "../../../../lib/documents/generated-files";
+import { saveGeneratedSpreadsheet, saveGeneratedSlides, saveGeneratedWord } from "../../../../lib/documents/generated-files";
 import { answerWordRequest, WordRequestError } from "../../../../lib/documents/word-request";
 import { classifyPdfIntent, classifyWordIntent } from "../../../../lib/documents/word-contracts";
+import { classifySlidesIntent } from "../../../../lib/documents/slides-contracts";
+import { answerSlidesRequest } from "../../../../lib/documents/slides-request";
 import { answerEmailRequest } from "../../../../lib/email/email-request";
 import { classifyEmailIntent, emailPlainText, isEmailSnapshot } from "../../../../lib/email/email-contracts";
 import type { SpreadsheetArtifactReference, SpreadsheetExportSnapshot, SpreadsheetPreview } from "../../../../lib/documents/spreadsheet-contracts";
@@ -284,13 +286,14 @@ export async function POST(request: NextRequest) {
     ? body.requestId : crypto.randomUUID());
   const selectedDocumentId = runRequest.input.context?.selectedDocumentId;
   const selectedOriginal = runRequest.input.context?.readOriginal && selectedDocumentId;
-  // A request for a Word or PDF document is never a spreadsheet request, even if it mentions a table or a receipt.
+  // A request for a Word, PDF or PowerPoint file is never a spreadsheet request, even if it mentions a table or a receipt.
   const wordChat = homePreview && !followUp?.workspaceNotesScope && !runRequest.input.context?.ideaId;
-  const pdfIntent = wordChat ? classifyPdfIntent(question) : null;
-  const wordIntent = pdfIntent ?? (wordChat ? classifyWordIntent(question) : null);
+  const slidesIntent = wordChat ? classifySlidesIntent(question) : null;
+  const pdfIntent = wordChat && !slidesIntent ? classifyPdfIntent(question) : null;
+  const wordIntent = pdfIntent ?? (wordChat && !slidesIntent ? classifyWordIntent(question) : null);
   const documentFormat = pdfIntent ? "pdf" as const : wordIntent ? "docx" as const : undefined;
-  const emailIntent = wordChat && !wordIntent ? classifyEmailIntent(question) : null;
-  const writingIntent = wordIntent ?? emailIntent;
+  const emailIntent = wordChat && !wordIntent && !slidesIntent ? classifyEmailIntent(question) : null;
+  const writingIntent = slidesIntent ?? wordIntent ?? emailIntent;
   const parsedSpreadsheetPlans = writingIntent ? [] : parseSpreadsheetEditPlans(question);
   const detectedSpreadsheetIntent = writingIntent ? null : classifySelectedDocumentSpreadsheetIntent(question, Boolean(selectedOriginal));
   const savedSpreadsheetDownload = !writingIntent && !parsedSpreadsheetPlans.length &&
@@ -558,6 +561,7 @@ export async function POST(request: NextRequest) {
           return NextResponse.json({ partnerRole: requestRole, role: requestRole, conversationId, userMessageId: message.id,
             contextReceipt: reply.metadata?.workspaceContextReceipt,
             ...(reply.metadata?.wordDocument ? { wordDocument: reply.metadata.wordDocument } : {}),
+            ...(reply.metadata?.slideDeck ? { slideDeck: reply.metadata.slideDeck } : {}),
             ...(reply.metadata?.emailDraft ? { emailDraft: reply.metadata.emailDraft } : {}),
             ...(reply.metadata?.spreadsheetPreview ? { spreadsheetPreview: reply.metadata.spreadsheetPreview } : {}),
             ...(reply.metadata?.spreadsheetArtifactReference ? { spreadsheetArtifactReference: reply.metadata.spreadsheetArtifactReference,
@@ -635,7 +639,7 @@ export async function POST(request: NextRequest) {
     // Without a named format, only a conversation that already has a document or an email can continue it.
     const continues = Boolean(wordChat && requestedConversationId && !original && !introduction &&
       calculateArithmeticQuestion(question) === null && !/\b(?:excel|xlsx|spreadsheet|workbook|arbeitsmappe)\b|工作簿/iu.test(question));
-    const emailReply = emailIntent || (continues && !wordIntent)
+    const emailReply = emailIntent || (continues && !wordIntent && !slidesIntent)
       ? await answerEmailRequest({ supabase, userId, question, intent: emailIntent, conversationId, continued: Boolean(requestedConversationId),
         requestMessageId: userMessageId, access: access === true, ...(original ? { original } : {}), now, currentDate: clock.date, startedAt, signal: request.signal })
       : null;
@@ -653,6 +657,35 @@ export async function POST(request: NextRequest) {
         undefined, { conversationId, userMessageId, historySaved: true });
       return NextResponse.json({ partnerRole: requestRole, role: requestRole, response: { summary: emailReply.answer.slice(0, 5000), content: emailReply.answer },
         answer: emailReply.answer, ...(snapshot ? { emailDraft: snapshot } : {}), usage: emailReply.usage, model: emailReply.model,
+        conversationId, userMessageId, saved, ...(sourceDocuments.length ? { documentContext: { documents: sourceDocuments } } : {}),
+      }, { headers: { "Cache-Control": "no-store" } });
+    }
+    const slidesReply = slidesIntent || (continues && !wordIntent)
+      ? await answerSlidesRequest({ supabase, userId, question, intent: slidesIntent, conversationId, continued: Boolean(requestedConversationId),
+        requestMessageId: userMessageId, access: access === true, ...(original ? { original } : {}), now, currentDate: clock.date, startedAt, signal: request.signal })
+      : null;
+    if (slidesReply) {
+      const { snapshot, bytes, sourceDocuments } = slidesReply;
+      const saved = await saveAssistantMessage(supabase, userId, conversationId, userMessageId, "follow_up", slidesReply.answer, {
+        ...(snapshot ? { slideDeck: snapshot } : {}),
+        ...(sourceDocuments.length ? { sourceDocumentId: sourceDocuments.at(-1)!.id, sourceDocumentTitle: sourceDocuments.at(-1)!.title,
+          sourceDocumentIds: sourceDocuments.map(source => source.id) } : { generalChat: true }),
+        model: slidesReply.model, usage: slidesReply.usage,
+      });
+      console.info("ai.slides.completed", { requestId: requestId ?? userMessageId, deploymentCommit, intent: slidesIntent ?? "continued",
+        version: snapshot?.artifact.version ?? null, slides: snapshot?.content.slides.length ?? 0, created: Boolean(bytes),
+        unmet: snapshot?.requirements.filter(item => item.status === "unmet").length ?? 0, saved, model: slidesReply.model, ...slidesReply.usage, durationMs: Date.now() - startedAt });
+      if (!saved && snapshot) return jsonError(503, "slides_save_failed", "The presentation could not be saved. Retry to create it again.",
+        undefined, { conversationId, userMessageId, historySaved: true });
+      if (snapshot && bytes) {
+        try { await saveGeneratedSlides(supabase, userId, snapshot, bytes); }
+        catch (error) {
+          // The conversation already holds this presentation. Files saves it the next time it opens.
+          console.warn("generated_files.save_deferred", { requestId: requestId ?? userMessageId, code: (error as { code?: string })?.code ?? null });
+        }
+      }
+      return NextResponse.json({ partnerRole: requestRole, role: requestRole, response: { summary: slidesReply.answer.slice(0, 5000), content: slidesReply.answer },
+        answer: slidesReply.answer, ...(snapshot ? { slideDeck: snapshot } : {}), usage: slidesReply.usage, model: slidesReply.model,
         conversationId, userMessageId, saved, ...(sourceDocuments.length ? { documentContext: { documents: sourceDocuments } } : {}),
       }, { headers: { "Cache-Control": "no-store" } });
     }
