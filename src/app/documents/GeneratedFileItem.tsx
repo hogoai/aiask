@@ -30,7 +30,7 @@ export default function GeneratedFileItem({ group, onDelete, onRename }: {
   const [busy, setBusy] = useState<string>();
   const [error, setError] = useState("");
   const [name, setName] = useState<string>();
-  const [preview, setPreview] = useState<{ file: File; failure?: string }>();
+  const [preview, setPreview] = useState<{ file: File; url?: string; failure?: string }>();
   const { latest, versions } = group;
   const label = GENERATED_FILE_LABELS[latest.kind];
 
@@ -45,9 +45,12 @@ export default function GeneratedFileItem({ group, onDelete, onRename }: {
   const download = (file: GeneratedFile) => act(file.id, async () => saveToDevice(await openGeneratedFile(file)));
   const open = () => act("preview", async () => {
     const file = await openGeneratedFile(latest);
-    if (latest.kind === "pdf") saveToDevice(file);
-    else setPreview({ file });
+    setPreview({ file, ...(latest.kind === "pdf" ? { url: URL.createObjectURL(file) } : {}) });
   });
+  function closePreview() {
+    if (preview?.url) URL.revokeObjectURL(preview.url);
+    setPreview(undefined);
+  }
   function rename(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const title = name?.trim();
@@ -88,12 +91,14 @@ export default function GeneratedFileItem({ group, onDelete, onRename }: {
         <button type="button" onClick={() => void download(file)} disabled={Boolean(busy)} aria-label={`Download version ${file.version} of ${latest.title}`}>{busy === file.id ? "Preparing…" : "Download"}</button></li>)}</ul>
     </details>}
     {error && <p className="generated-error" role="alert">{error}</p>}
-    {preview && <div className="modal-backdrop" onClick={() => setPreview(undefined)}><section className="document-preview-modal" role="dialog" aria-modal="true" aria-label={`Preview ${latest.title}`} onClick={event => event.stopPropagation()}>
+    {preview && <div className="modal-backdrop" onClick={closePreview}><section className="document-preview-modal" role="dialog" aria-modal="true" aria-label={`Preview ${latest.title}`} onClick={event => event.stopPropagation()}>
       <header><div><div className="section-kicker">CREATED BY AIASK</div><h2>{latest.title}</h2></div><div className="document-preview-header-actions">
         <button type="button" onClick={() => saveToDevice(preview.file)} aria-label={`Download ${label}`}><Download size={16}/></button>
-        <button type="button" onClick={() => setPreview(undefined)} aria-label="Close preview"><X size={18}/></button>
+        <button type="button" onClick={closePreview} aria-label="Close preview"><X size={18}/></button>
       </div></header>
       {preview.failure ? <p>{preview.failure} You can still download the file.</p>
+        : preview.url ? <><iframe title={`PDF preview: ${latest.title}`} src={preview.url}/>
+          <p className="generated-pdf-help">If no pages appear here, <a href={preview.url} target="_blank" rel="noopener">open the PDF in a new tab</a> or download it.</p></>
         : <OfficeDocumentPreview file={preview.file} fileName={latest.fileName} mimeType={GENERATED_FILE_MIME_TYPES[latest.kind]}
           onFailure={failure => setPreview(current => current && { ...current, failure })} />}
     </section></div>}

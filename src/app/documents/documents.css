@@ -138,7 +138,9 @@
 .document-local-spreadsheet-content th{position:sticky;top:0;background:var(--paper)}
 .document-local-spreadsheet-content tr:nth-child(even){background:var(--paper)}
 .document-preview-note{margin:0;padding:11px 17px;border-bottom:1px solid var(--line);color:var(--muted);font-size:var(--text-xs);line-height:1.6;white-space:pre-wrap}
-.document-preview-modal>p:last-child{padding:24px;color:var(--muted);font-size:var(--text-xs)}
+.document-preview-modal>.generated-pdf-help{color:var(--muted);font-size:var(--text-xs);margin:0;padding:9px 18px;border-top:1px solid var(--line)}
+.generated-pdf-help a{color:inherit;text-decoration:underline}
+.document-preview-modal>p:last-child:not(.generated-pdf-help){padding:24px;color:var(--muted);font-size:var(--text-xs)}
 @media(max-width:900px){
   .document-local-word-content{padding:8px}
   .document-local-word-content .aiask-docx-preview-wrapper{width:100%;padding:0}
