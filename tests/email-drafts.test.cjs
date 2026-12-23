@@ -1,0 +1,219 @@
+const assert = require("node:assert/strict");
+const { test, beforeEach } = require("node:test");
+const { readFileSync } = require("node:fs");
+const Module = require("node:module");
+const ts = require("typescript");
+const { NextRequest } = require("next/server");
+
+const load = Module._load;
+const loader = require.extensions[".ts"];
+const owner = crypto.randomUUID();
+const letterId = crypto.randomUUID();
+let account = owner;
+let access = true;
+let clock = Date.now();
+let failNextReply = false;
+const letterText = "Hausverwaltung Muster GmbH\nMieterhöhung zum 01.03.2027, Aktenzeichen MV-2210";
+const db = { documents: [], ai_conversations: [], ai_conversation_messages: [], generated_files: [] };
+const storedFiles = new Map();
+
+function pick(row, key) {
+  const [column, field, ...rest] = key.split(/->>?/);
+  return [field, ...rest].filter(Boolean).reduce((value, name) => value?.[name], row[column]);
+}
+const client = {
+  auth: { getUser: async () => ({ data: { user: { id: account, user_metadata: { aiask_workspace_access_v1: access } } } }) },
+  storage: { from: () => ({ upload: async (path, bytes) => { storedFiles.set(path, Buffer.from(bytes)); return { error: null }; } }) },
+  from(table) {
+    const filters = [];
+    let change, ordering, count, selected = "";
+    const commit = () => {
+      let rows = db[table].filter(row => row.user_id === account && filters.every(check => check(row)));
+      if (change) {
+        const { method, record } = change;
+        if (method === "update") rows.forEach(row => Object.assign(row, structuredClone(record)));
+        else {
+          if (method === "upsert" && failNextReply) { failNextReply = false; return { data: null, error: { code: "synthetic" } }; }
+          const existing = method === "upsert" && db[table].find(row => row.reply_to_message_id === record.reply_to_message_id);
+          const created = { id: crypto.randomUUID(), created_at: new Date(clock += 1000).toISOString(), ...structuredClone(record) };
+          if (existing) Object.assign(existing, { ...created, id: existing.id });
+          else db[table].push(created);
+          rows = [existing || created];
+        }
+      }
+      if (ordering) rows = [...rows].sort((a, b) => String(a[ordering.key]).localeCompare(String(b[ordering.key])) * ordering.direction);
+      rows = structuredClone(rows.slice(0, count));
+      const alias = /artifact_id:([^,]+)/.exec(selected)?.[1];
+      return { data: alias ? rows.map(row => ({ ...row, artifact_id: pick(row, alias) ?? null })) : rows, error: null };
+    };
+    return {
+      select(value = "") { selected = value; return this; },
+      insert(record) { change = { method: "insert", record }; return this; },
+      upsert(record) { change = { method: "upsert", record }; return this; },
+      update(record) { change = { method: "update", record }; return this; },
+      eq(key, value) { filters.push(row => pick(row, key) === value); return this; },
+      in(key, values) { filters.push(row => values.includes(row[key])); return this; },
+      not(key) { filters.push(row => pick(row, key) != null); return this; },
+      order(key, { ascending }) { ordering ??= { key, direction: ascending ? 1 : -1 }; return this; },
+      limit(size) { count = size; return this; },
+      then(resolve, reject) { return Promise.resolve().then(commit).then(resolve, reject); },
+      async maybeSingle() { const outcome = commit(); return { ...outcome, data: outcome.data?.[0] ?? null }; },
+      single() { return this.maybeSingle(); },
+    };
+  },
+};
+require.extensions[".ts"] = (mod, path) => mod._compile(ts.transpileModule(readFileSync(path, "utf8"), {
+  compilerOptions: { module: ts.ModuleKind.NodeNext, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
+}).outputText, path);
+Module._load = function (request, ...args) {
+  if (request === "server-only") return {};
+  if (request.endsWith("/supabase/config")) return { isSupabaseConfigured: () => true };
+  if (request.endsWith("/supabase/server")) return { createClient: async () => client };
+  if (request.endsWith("/ai/workspace-context")) return { AIWorkspaceContextError: class extends Error {},
+    buildAuthenticatedAIWorkspaceContext: async () => ({ snapshot: undefined, proactiveEnabled: false, receipt: undefined }) };
+  if (request === "./vision") return { ...load.call(this, request, ...args),
+    readPrivateSource: async () => ({ parts: [{ label: "Private Office source text", text: letterText }] }) };
+  return load.call(this, request, ...args);
+};
+const { POST } = require("../src/app/api/ai/run/route.ts");
+const { PATCH } = require("../src/app/api/ai/conversations/[id]/email/route.ts");
+const { wordPlaceholders } = require("../src/lib/documents/word-contracts.ts");
+const { classifyEmailIntent, emailRecipients, isEmailSnapshot, mailLink, textPlaceholders } = require("../src/lib/email/email-contracts.ts");
+const { normalizeEmail } = require("../src/lib/email/email-generation.ts");
+Module._load = load;
+if (loader) require.extensions[".ts"] = loader;
+else delete require.extensions[".ts"];
+
+const reply = value => Response.json({ choices: [{ finish_reason: "stop", message: { content: typeof value === "string" ? value : JSON.stringify(value) } }],
+  usage: { prompt_tokens: 10, completion_tokens: 20, total_tokens: 30 } });
+
+function model(t, ...answers) {
+  const calls = [];
+  t.mock.method(console, "info", () => {});
+  t.mock.method(console, "warn", () => {});
+  t.mock.method(global, "fetch", async (_url, init) => {
+    const body = JSON.parse(init.body);
+    calls.push({ system: body.messages[0].content, input: JSON.parse(body.messages[1].content), body });
+    assert.ok(answers.length, "unexpected model call");
+    return reply(answers.shift());
+  });
+  return calls;
+}
+function send(userMessage, conversationId, extra = {}) {
+  const { requestId = crypto.randomUUID(), context, headers } = extra;
+  return POST(new NextRequest("https://example.invalid/api/ai/run", {
+    method: "POST", headers: { "content-type": "application/json", "X-AIASK-Home": "1", ...headers },
+    body: JSON.stringify({ requestId, userMessage, partnerRole: "guide", expectedUserId: account, ...(context ? { context } : {}),
+      ...(conversationId ? { conversationId, mode: "follow_up", originalIdea: "Start", perspectiveContext: "", history: [{ role: "user", content: userMessage }] } : {}) }),
+  }));
+}
+
+const email = { to: "", cc: "", subject: "Anfrage Bildmaterial", language: "de",
+  body: "Sehr geehrte Damen und Herren,\n\nfür einen Bericht bitte ich um Fotos des neuen Modells.\n\nMit freundlichen Grüßen\n[Ihr Name]" };
+const clean = { requirements: [{ text: "Deutsch", met: true, note: "" }], unsupported: [] };
+const patch = (snapshot, content, change = {}) => PATCH(new NextRequest("https://example.invalid/email", { method: "PATCH",
+  body: JSON.stringify({ message: snapshot.draft.requestMessageId, draft: snapshot.draft.id, content, ...change }) }), { params: Promise.resolve({ id: snapshot.draft.conversationId }) });
+
+beforeEach(() => {
+  process.env.DEEPSEEK_API_KEY = "fixture";
+  account = owner;
+  access = true;
+  for (const table of Object.values(db)) table.length = 0;
+});
+
+test("Requests for an email are recognized without taking over other messages", () => {
+  for (const q of ["写一封德语邮件给媒体部门，申请使用新车图片", "帮我起草邮件，询问交货时间", "给房东发一封邮件，说暖气坏了", "帮我回复这封邮件，说我周五可以", "把上面的内容改成邮件",
+    "Write an email to my landlord about the heating", "Draft a polite e-mail asking for a refund", "Reply to this email and accept the date", "Can you write an email to the press office?",
+    "Schreib eine E-Mail an die Pressestelle", "Kannst du eine Mail an meinen Vermieter schreiben?", "Antworte auf diese E-Mail", "email to: anna@example.com, meeting moved to Friday"]) assert.equal(classifyEmailIntent(q), "write", q);
+  for (const q of ["你能写邮件吗？", "可以直接发邮件吗", "Can you send emails?", "Kannst du E-Mails schreiben?"]) assert.equal(classifyEmailIntent(q), "capability", q);
+  for (const q of ["总结我收到的邮件", "翻译这封邮件", "提醒我明天发邮件给王先生", "Remind me to send an email tomorrow", "Add a task to write an email", "What is the best email client?", "Summarize this email",
+    "如何写好一封邮件", "做一个 Excel 表格，包含姓名和邮件", "我的邮箱满了", "What did the email say?", "I need the email address of the office", "anna@mail.com 是谁", "Plan my day", "写一封信给房东"]) assert.equal(classifyEmailIntent(q), null, q);
+});
+
+test("Recipients, placeholders and links are handled safely", () => {
+  assert.deepEqual(emailRecipients("Anna <anna@example.com>; bob@example.com, kaputt@"), { valid: ["anna@example.com", "bob@example.com"], invalid: ["kaputt@"] });
+  const long = "[genauere Beschreibung des Defekts, zum Beispiel seit wann die Heizung im Wohnzimmer nicht mehr warm wird]";
+  assert.deepEqual(textPlaceholders("Text " + long), [long]);
+  assert.deepEqual(wordPlaceholders({ title: "T", showTitle: false, language: "de", style: {}, blocks: [{ type: "paragraph", text: long }] }), [long]);
+  const content = { ...email, to: "press@example.com", subject: "Fotos & Text?", body: "Zeile 1\nZeile 2 +1" };
+  const gmail = new URL(mailLink("gmail", content, "me@gmail.com").url);
+  assert.equal(gmail.origin, "https://mail.google.com");
+  assert.deepEqual(["authuser", "to", "su", "body"].map(key => gmail.searchParams.get(key)), ["me@gmail.com", "press@example.com", "Fotos & Text?", "Zeile 1\nZeile 2 +1"]);
+  const app = mailLink("app", content, "me@gmx.de");
+  assert.equal(app.url, "mailto:press@example.com?subject=Fotos%20%26%20Text%3F&body=Zeile%201%0D%0AZeile%202%20%2B1");
+  assert.equal(app.bodyIncluded, true);
+  // An address cannot smuggle another field into the link.
+  assert.ok(!mailLink("app", { ...content, to: "a@example.com?bcc=x@example.com" }, "").url.includes("?bcc="));
+  for (const target of ["gmail", "app"]) {
+    const { url, bodyIncluded } = mailLink(target, { ...content, body: "中".repeat(3000) }, "");
+    assert.equal(bodyIncluded, false);
+    assert.ok(!url.includes("body=") && url.length < 1900);
+  }
+});
+
+test("An address the user never gave is left out", () => {
+  const made = normalizeEmail({ email: { ...email, to: "info@invented.example", cc: "Anna <anna@example.com>", subject: "Betreff: Anfrage", body: "**Hallo**\r\n\r\n\r\nText" } }, "Schreib an Anna@example.com");
+  assert.deepEqual([made.to, made.cc, made.subject, made.body], ["", "anna@example.com", "Anfrage", "Hallo\n\nText"]);
+});
+
+test("A draft is written, edited by the user, and continued from the edited text", async t => {
+  const calls = model(t, { action: "create", email }, clean);
+  const first = await (await send("写一封德语邮件给媒体部门，申请使用新车图片")).json();
+  assert.ok(isEmailSnapshot(first.emailDraft), JSON.stringify(first));
+  assert.equal(first.saved, true);
+  assert.match(first.answer, /还没有发送/);
+  assert.match(first.answer, /发送前请补上：\[Ihr Name\]/);
+  assert.equal(calls.length, 2);
+
+  const edited = { ...first.emailDraft.content, to: "presse@example.com", body: first.emailDraft.content.body.replace("[Ihr Name]", "Li Wei") };
+  assert.equal((await patch(first.emailDraft, edited)).status, 200);
+  assert.equal((await patch(first.emailDraft, { ...edited, subject: "a\nBcc: x" })).status, 400);
+  assert.equal((await patch(first.emailDraft, edited, { draft: crypto.randomUUID() })).status, 404);
+  account = crypto.randomUUID();
+  assert.equal((await patch(first.emailDraft, edited)).status, 404);
+  account = owner;
+
+  t.mock.restoreAll();
+  const next = model(t, { action: "revise", email: { ...edited, to: "", body: edited.body.replace("bitte ich", "bitte ich Sie höflich") } }, clean);
+  const second = await (await send("语气再正式一点", first.conversationId)).json();
+  assert.equal(next[0].input.previousEmail.body, edited.body);
+  assert.equal(second.emailDraft.draft.version, 2);
+  assert.equal(second.emailDraft.content.to, "presse@example.com");
+  assert.match(second.emailDraft.content.body, /höflich[^]*Li Wei/);
+});
+
+test("Invented statements are removed and unfinished parts are named", async t => {
+  const invented = "Wie telefonisch besprochen, ist die Frist der 5. Januar.";
+  model(t, { action: "create", email: { ...email, body: email.body.replace("\n\nMit", "\n\n" + invented + "\n\nMit") } },
+    { requirements: [{ text: "PDF anhängen", met: false, note: "Anhänge sind nicht möglich" }], unsupported: [{ quote: invented, replacement: "", about: "Telefonat und Frist" }] },
+    { action: "revise", email }, { requirements: [{ text: "PDF anhängen", met: false, note: "Anhänge sind nicht möglich" }], unsupported: [] });
+  const result = await (await send("Schreib bitte eine E-Mail an die Pressestelle und häng das PDF an")).json();
+  assert.equal(result.emailDraft.content.body, email.body);
+  assert.match(result.answer, /Nicht erledigt:\n- PDF anhängen: Anhänge/);
+  assert.match(result.answer, /Telefonat und Frist/);
+});
+
+test("A failed check keeps the draft and says so, and paragraphs survive a removal", async t => {
+  model(t, { action: "create", email }, "not json", "not json", "not json");
+  const result = await (await send("Write an email to the press office asking for photos")).json();
+  assert.ok(isEmailSnapshot(result.emailDraft), JSON.stringify(result));
+  assert.match(result.answer, /could not be checked automatically/);
+});
+
+test("The capability answer needs no model and promises no sending", async t => {
+  const calls = model(t);
+  const result = await (await send("可以直接发邮件吗？")).json();
+  assert.match(result.answer, /不会代你发送/);
+  assert.equal(result.emailDraft, undefined);
+  assert.equal(calls.length, 0);
+});
+
+test("An email can be turned into a PDF and does not replace an older document", async t => {
+  model(t, { action: "create", email }, clean);
+  const first = await (await send("Schreib eine E-Mail an die Pressestelle")).json();
+  t.mock.restoreAll();
+  const calls = model(t, { action: "create", document: { title: "Anfrage", showTitle: false, language: "de", style: {}, blocks: [{ type: "paragraph", text: "Text" }] } }, clean);
+  const pdf = await (await send("Als PDF exportieren", first.conversationId)).json();
+  assert.equal(pdf.wordDocument?.format, "pdf", JSON.stringify(pdf));
+  assert.ok(JSON.stringify(calls[0].input.conversation).includes("Fotos des neuen Modells"));
+});

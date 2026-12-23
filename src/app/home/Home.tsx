@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import PlanCard from "./PlanCard";
 import SpreadsheetExportCard from "./SpreadsheetExportCard";
 import WordDocumentCard from "./WordDocumentCard";
+import EmailDraftCard from "./EmailDraftCard";
 import { spreadsheetUIEnabled } from "../../lib/ai/experimental-features";
 import Link from "next/link";
 import { ArrowUp, CalendarDays, Camera, CheckSquare, ChevronRight, MessageCircle, Paperclip, SlidersHorizontal, Sparkles, StickyNote, X } from "lucide-react";
@@ -187,6 +188,7 @@ export default function Home() {
               save={() => void chat.savePlan(m.plan!, tasks)}/>}
             {spreadsheetUIEnabled() && m.spreadsheetPreview && m.spreadsheetConversationId && <SpreadsheetExportCard preview={m.spreadsheetPreview} conversationId={m.spreadsheetConversationId}/>}
             {m.wordDocument && <WordDocumentCard document={m.wordDocument}/>}
+            {m.emailDraft && <EmailDraftCard key={m.emailDraft.draft.id} draft={m.emailDraft} account={account.status === "ready" ? account.email : undefined} update={chat.updateEmail}/>}
             {m.receipt && <small>{m.receipt}</small>}
             {m.detail && <details><summary>More details</summary><MarkdownContent content={m.detail}/></details>}</div></article>)}
         {chat.busy && <p role="status">{chat.progress ?? "Thinking…"}</p>}

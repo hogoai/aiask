@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { createClient } from "../../lib/supabase/client";
 import { isSupabaseConfigured } from "../../lib/supabase/config";
 
-type Scope = { status: "ready"; userId: string | null } | { status: "loading" | "unavailable" };
+type Scope = { status: "ready"; userId: string | null; email?: string } | { status: "loading" | "unavailable" };
 
 export function useWorkspaceAccount() {
   const [scope, setScope] = useState<Scope>(() => isSupabaseConfigured() ? { status: "loading" } : { status: "ready", userId: null });
@@ -30,7 +30,7 @@ export function useWorkspaceAccount() {
         timer = window.setTimeout(async () => {
           try {
             const { data: { user }, error } = await client.auth.getUser();
-            if (request === generation) setScope(!error && user?.id === id ? { status: "ready", userId: id } : { status: "unavailable" });
+            if (request === generation) setScope(!error && user?.id === id ? { status: "ready", userId: id, ...(user.email ? { email: user.email } : {}) } : { status: "unavailable" });
           } catch {
             if (request === generation) setScope({ status: "unavailable" });
           }

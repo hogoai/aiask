@@ -17,6 +17,8 @@ import { attachSpreadsheetArtifact } from "../../../../lib/documents/spreadsheet
 import { saveGeneratedSpreadsheet, saveGeneratedWord } from "../../../../lib/documents/generated-files";
 import { answerWordRequest, WordRequestError } from "../../../../lib/documents/word-request";
 import { classifyPdfIntent, classifyWordIntent } from "../../../../lib/documents/word-contracts";
+import { answerEmailRequest } from "../../../../lib/email/email-request";
+import { classifyEmailIntent, emailPlainText, isEmailSnapshot } from "../../../../lib/email/email-contracts";
 import type { SpreadsheetArtifactReference, SpreadsheetExportSnapshot, SpreadsheetPreview } from "../../../../lib/documents/spreadsheet-contracts";
 import { calculateArithmeticQuestion } from "../../../../lib/tools/calculator";
 import { createRequestTrace } from "../../../../lib/ai/orchestrator/trace";
@@ -287,11 +289,13 @@ export async function POST(request: NextRequest) {
   const pdfIntent = wordChat ? classifyPdfIntent(question) : null;
   const wordIntent = pdfIntent ?? (wordChat ? classifyWordIntent(question) : null);
   const documentFormat = pdfIntent ? "pdf" as const : wordIntent ? "docx" as const : undefined;
-  const parsedSpreadsheetPlans = wordIntent ? [] : parseSpreadsheetEditPlans(question);
-  const detectedSpreadsheetIntent = wordIntent ? null : classifySelectedDocumentSpreadsheetIntent(question, Boolean(selectedOriginal));
-  const savedSpreadsheetDownload = !wordIntent && !parsedSpreadsheetPlans.length &&
+  const emailIntent = wordChat && !wordIntent ? classifyEmailIntent(question) : null;
+  const writingIntent = wordIntent ?? emailIntent;
+  const parsedSpreadsheetPlans = writingIntent ? [] : parseSpreadsheetEditPlans(question);
+  const detectedSpreadsheetIntent = writingIntent ? null : classifySelectedDocumentSpreadsheetIntent(question, Boolean(selectedOriginal));
+  const savedSpreadsheetDownload = !writingIntent && !parsedSpreadsheetPlans.length &&
     requestsSavedSpreadsheetDownload(question, detectedSpreadsheetIntent);
-  const spreadsheetIntent = wordIntent ? null : detectedSpreadsheetIntent === "capability" ? "capability"
+  const spreadsheetIntent = writingIntent ? null : detectedSpreadsheetIntent === "capability" ? "capability"
     : detectedSpreadsheetIntent === "document" ? "document"
     : parsedSpreadsheetPlans.length || detectedSpreadsheetIntent === "modify" ? "modify"
       : savedSpreadsheetDownload || requestsConversationTableWorkbook(question) ? "export"
@@ -324,7 +328,7 @@ export async function POST(request: NextRequest) {
   if (!access && bulk && !introduction) {
     return jsonError(403, "access_required", "Enable AI Data Access in Settings to use workspace records.");
   }
-  const eligible = !spreadsheetRequest && !wordIntent && !introduction && !selectedIdeaId && !selectedDocumentId &&
+  const eligible = !spreadsheetRequest && !writingIntent && !introduction && !selectedIdeaId && !selectedDocumentId &&
     ((ordinary && (homePreview || chat === "1" || chat === "0")) || (followUp?.plannerChat && !lookup));
   const modules = eligible ? liveIntent(question) : [];
   orchestrationTrace.mark("context_retrieval", modules.length ? "started" : "skipped", { sourceCount: modules.length });
@@ -408,7 +412,7 @@ export async function POST(request: NextRequest) {
     introduction: !!introduction, document: !!original, proactive: modules.includes("proactive"),
     detailed: runRequest.input.responseMode === "detailed",
   });
-  const firstChat = !followUp && (automatic || ((spreadsheetIntent !== null || wordIntent !== null) && !runRequest.input.conversationId) ||
+  const firstChat = !followUp && (automatic || ((spreadsheetIntent !== null || writingIntent !== null) && !runRequest.input.conversationId) ||
     ((homePreview || request.headers.get("X-AIASK-Chat") === "1") && (style === "conversation" || style === "document")));
   let idea = followUp?.originalIdea ?? runRequest.input.userMessage;
   let notesContextMarker: string | null = followUp?.notesContextKey
@@ -550,16 +554,17 @@ export async function POST(request: NextRequest) {
           .select("content,metadata,kind").eq("user_id", userId).eq("conversation_id", conversationId)
           .eq("reply_to_message_id", message.id).eq("role", "assistant").maybeSingle();
         if (readError) throw readError;
-        if (reply && reply.kind === (followUp || firstChat || spreadsheetRequest || wordIntent ? "follow_up" : "structured_response")) {
+        if (reply && reply.kind === (followUp || firstChat || spreadsheetRequest || writingIntent ? "follow_up" : "structured_response")) {
           return NextResponse.json({ partnerRole: requestRole, role: requestRole, conversationId, userMessageId: message.id,
             contextReceipt: reply.metadata?.workspaceContextReceipt,
             ...(reply.metadata?.wordDocument ? { wordDocument: reply.metadata.wordDocument } : {}),
+            ...(reply.metadata?.emailDraft ? { emailDraft: reply.metadata.emailDraft } : {}),
             ...(reply.metadata?.spreadsheetPreview ? { spreadsheetPreview: reply.metadata.spreadsheetPreview } : {}),
             ...(reply.metadata?.spreadsheetArtifactReference ? { spreadsheetArtifactReference: reply.metadata.spreadsheetArtifactReference,
               spreadsheetConversationId: reply.metadata.spreadsheetArtifactReference.sourceConversationId } : {}),
             ...(reply.metadata?.proposal ? { proposal: reply.metadata.proposal } : {}),
             response: { summary: reply.content.slice(0, 5000), content: reply.content }, saved: true,
-            ...(followUp || firstChat || spreadsheetRequest || wordIntent ? { answer: reply.content } : { result: reply.metadata?.structuredResponse }),
+            ...(followUp || firstChat || spreadsheetRequest || writingIntent ? { answer: reply.content } : { result: reply.metadata?.structuredResponse }),
           }, { headers: { "Cache-Control": "no-store" } });
         }
       }
@@ -627,9 +632,31 @@ export async function POST(request: NextRequest) {
 
   const startedAt = Date.now();
   try {
-    // Without a named format, only a conversation that already has a document can continue it.
-    const wordReply = wordIntent || (wordChat && requestedConversationId && !original && !introduction &&
-      calculateArithmeticQuestion(question) === null && !/\b(?:excel|xlsx|spreadsheet|workbook|arbeitsmappe)\b|工作簿/iu.test(question))
+    // Without a named format, only a conversation that already has a document or an email can continue it.
+    const continues = Boolean(wordChat && requestedConversationId && !original && !introduction &&
+      calculateArithmeticQuestion(question) === null && !/\b(?:excel|xlsx|spreadsheet|workbook|arbeitsmappe)\b|工作簿/iu.test(question));
+    const emailReply = emailIntent || (continues && !wordIntent)
+      ? await answerEmailRequest({ supabase, userId, question, intent: emailIntent, conversationId, continued: Boolean(requestedConversationId),
+        requestMessageId: userMessageId, access: access === true, ...(original ? { original } : {}), now, currentDate: clock.date, startedAt, signal: request.signal })
+      : null;
+    if (emailReply) {
+      const { snapshot, sourceDocuments } = emailReply;
+      const saved = await saveAssistantMessage(supabase, userId, conversationId, userMessageId, "follow_up", emailReply.answer, {
+        ...(snapshot ? { emailDraft: snapshot } : {}),
+        ...(sourceDocuments.length ? { sourceDocumentId: sourceDocuments.at(-1)!.id, sourceDocumentTitle: sourceDocuments.at(-1)!.title,
+          sourceDocumentIds: sourceDocuments.map(source => source.id) } : { generalChat: true }),
+        model: emailReply.model, usage: emailReply.usage,
+      });
+      console.info("ai.email.completed", { requestId: requestId ?? userMessageId, deploymentCommit, intent: emailIntent ?? "continued",
+        version: snapshot?.draft.version ?? null, saved, model: emailReply.model, ...emailReply.usage, durationMs: Date.now() - startedAt });
+      if (!saved && snapshot) return jsonError(503, "email_save_failed", "The email draft could not be saved. Retry to write it again.",
+        undefined, { conversationId, userMessageId, historySaved: true });
+      return NextResponse.json({ partnerRole: requestRole, role: requestRole, response: { summary: emailReply.answer.slice(0, 5000), content: emailReply.answer },
+        answer: emailReply.answer, ...(snapshot ? { emailDraft: snapshot } : {}), usage: emailReply.usage, model: emailReply.model,
+        conversationId, userMessageId, saved, ...(sourceDocuments.length ? { documentContext: { documents: sourceDocuments } } : {}),
+      }, { headers: { "Cache-Control": "no-store" } });
+    }
+    const wordReply = wordIntent || continues
       ? await answerWordRequest({ supabase, userId, question, intent: wordIntent, ...(documentFormat ? { format: documentFormat } : {}), conversationId, continued: Boolean(requestedConversationId),
         requestMessageId: userMessageId, access: access === true, ...(original ? { original } : {}), now, currentDate: clock.date, startedAt, signal: request.signal })
       : null;
@@ -1067,7 +1094,8 @@ export async function POST(request: NextRequest) {
         })
         .filter(message => message.kind !== "idea" && (!(original || photoNote) || message.status === "completed"))
         .reverse()
-        .map(message => ({ role: message.role as "user" | "assistant", content: message.content.slice(0, 1200) }));
+        .map(message => ({ role: message.role as "user" | "assistant", content: (isEmailSnapshot(message.metadata?.emailDraft)
+          ? emailPlainText(message.metadata.emailDraft.content) : message.content).slice(0, 1200) }));
       let calendarAnswer: string | null = direct;
       if (!localReply && calendarZone && lookup) {
         try {
@@ -1327,6 +1355,10 @@ export async function POST(request: NextRequest) {
       console.warn("ai.spreadsheet.lifecycle", { requestId: requestId ?? userMessageId, deploymentCommit,
         resolvedIntent: spreadsheetIntent, stage: "provider_request", endpointCategory: error.endpointCategory,
         httpStatus: error.status ?? null, providerCode: error.providerCode ?? null, persistence: "not_attempted" });
+      if (emailIntent || /\bemail draft\b/.test(error.message))
+        return jsonError(error.status === 504 ? 504 : error.status === 429 || error.status === 503 ? 503 : 502, "email_provider_failed",
+          error.status === 504 ? "Writing this email took too long. Your question was saved. Retry, or ask for a shorter email."
+            : "DeepSeek could not complete the email. Your question was saved. Retry to continue.", undefined, retryDetails);
       if (wordIntent || / (?:Word|PDF) document /.test(error.message))
         return jsonError(error.status === 504 ? 504 : error.status === 429 || error.status === 503 ? 503 : 502, "word_provider_failed",
           error.status === 504 ? "Writing this document took too long. Your question was saved. Retry, or ask for a shorter document."
