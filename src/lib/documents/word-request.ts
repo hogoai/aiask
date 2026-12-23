@@ -8,6 +8,7 @@ import { analyzeParts, readPrivateSource } from "./vision";
 import { generatedFileDownloadName } from "./generated-file-types";
 import { generateDocumentFile } from "./document-file";
 import { writeWordDocument } from "./word-generation";
+import { emailPlainText, isEmailSnapshot } from "../email/email-contracts";
 import { isWordSnapshot, requestsCurrentFile, requestsExport, wordFormat, wordPlaceholders, type DocumentFormat, type WordContent, type WordIntent, type WordRequirement, type WordSnapshot } from "./word-contracts";
 
 type Supabase = Awaited<ReturnType<typeof createClient>>;
@@ -107,8 +108,11 @@ export async function answerWordRequest(input: {
   }
   const wordAt = messages.findIndex(message => message.role === "assistant" && isWordSnapshot(message.metadata?.wordDocument));
   const candidate = wordAt < 0 ? undefined : messages[wordAt].metadata?.wordDocument;
-  const previous = isWordSnapshot(candidate) && candidate.artifact.ownerId === userId ? candidate : undefined;
-  if (!intent && (!previous || messages.slice(0, wordAt).some(message => message.metadata?.spreadsheetPreview))) return null;
+  const newer = messages.slice(0, Math.max(wordAt, 0));
+  // "Export it as PDF" means the email when that was written after the document.
+  const exportsEmail = Boolean(requestsExport(question)) && newer.some(message => message.metadata?.emailDraft);
+  const previous = !exportsEmail && isWordSnapshot(candidate) && candidate.artifact.ownerId === userId ? candidate : undefined;
+  if (!intent && (!previous || newer.some(message => message.metadata?.spreadsheetPreview || message.metadata?.emailDraft))) return null;
   const build = async (content: WordContent, format: DocumentFormat, requirements: WordRequirement[], sourceDocumentIds: string[], parent?: WordSnapshot["artifact"]) => {
     const createdAt = input.now.toISOString();
     const version = (parent?.version ?? 0) + 1;
@@ -168,7 +172,8 @@ export async function answerWordRequest(input: {
   // Answers based on private records are reused only while AI Data Access is on.
   const conversation = messages.filter(message => typeof message.content === "string" && message.content.trim() && !isWordSnapshot(message.metadata?.wordDocument) &&
     (access || message.role === "user" || message.metadata?.generalChat === true)).slice(0, 8)
-    .map((message, index) => ({ role: message.role === "user" ? "user" as const : "assistant" as const, content: message.content.slice(0, index < 2 ? 8000 : 1500) })).reverse();
+    .map((message, index) => ({ role: message.role === "user" ? "user" as const : "assistant" as const,
+      content: (isEmailSnapshot(message.metadata?.emailDraft) ? emailPlainText(message.metadata.emailDraft.content) : message.content).slice(0, index < 2 ? 8000 : 1500) })).reverse();
   // The route may run for 90 seconds and the browser waits 82.
   const deadline = input.startedAt + 74_000;
   if (deadline - Date.now() < 12_000) throw new AIProviderError("The request took too long.", 504);

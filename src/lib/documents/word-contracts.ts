@@ -94,7 +94,7 @@ export function wordFormat(snapshot: Pick<WordSnapshot, "format">): DocumentForm
 
 /** Details the user still has to fill in, written as [Name] or 【姓名】. */
 export function wordPlaceholders(content: WordContent) {
-  const found = wordPlainText(content).match(/\[[^[\]\n]{2,60}\]|【[^【】\n]{1,60}】/g) ?? [];
+  const found = wordPlainText(content).match(/\[[^[\]\n]{2,160}\]|【[^【】\n]{1,160}】/g) ?? [];
   return [...new Set(found)].filter(item => /\p{L}/u.test(item)).slice(0, 40);
 }
 
