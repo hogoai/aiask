@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const { test, beforeEach } = require("node:test");
 const { readFileSync } = require("node:fs");
 const Module = require("node:module");
+const { pathToFileURL } = require("node:url");
 const ts = require("typescript");
 const JSZip = require("jszip");
 const mammoth = require("mammoth");
@@ -80,9 +81,10 @@ Module._load = function (request, ...args) {
 const { POST } = require("../src/app/api/ai/run/route.ts");
 const { GET: download } = require("../src/app/api/ai/conversations/[id]/word/route.ts");
 const files = require("../src/lib/documents/generated-files.ts");
-const { classifyWordIntent, isWordContent, isWordSnapshot, requestsCurrentFile, wordPlaceholders } = require("../src/lib/documents/word-contracts.ts");
+const { classifyWordIntent, isWordContent, isWordSnapshot, classifyPdfIntent, requestsCurrentFile, requestsExport, wordPlaceholders, wordPlainText } = require("../src/lib/documents/word-contracts.ts");
 const { generateWordFile, validateWordBytes } = require("../src/lib/documents/word-file.ts");
-const { normalizeWordContent, unexplainedLoss } = require("../src/lib/documents/word-generation.ts");
+const { generatePdfFile } = require("../src/lib/documents/pdf-file.ts");
+const { normalizeWordContent, removeUnsupported, unexplainedLoss } = require("../src/lib/documents/word-generation.ts");
 Module._load = load;
 if (loader) require.extensions[".ts"] = loader;
 else delete require.extensions[".ts"];
@@ -123,6 +125,15 @@ function send(userMessage, conversationId, extra = {}) {
 function getFile(snapshot, change = {}) {
   const { conversationId, requestMessageId, id } = { ...snapshot.artifact, ...change };
   return download(new NextRequest(`https://example.invalid/word?message=${requestMessageId}&artifact=${id}`), { params: Promise.resolve({ id: conversationId }) });
+}
+async function pdfText(bytes) {
+  const { getDocument } = await import(pathToFileURL(require.resolve("pdfjs-dist/legacy/build/pdf.mjs")));
+  const task = getDocument({ data: new Uint8Array(bytes), verbosity: 0 });
+  const pdf = await task.promise;
+  const pages = [];
+  for (let n = 1; n <= pdf.numPages; n++) pages.push((await (await pdf.getPage(n)).getTextContent()).items);
+  await task.destroy();
+  return { pages, text: pages.flat().map(item => item.str + (item.hasEOL ? "\n" : "")).join("") };
 }
 const rawText = async bytes => (await mammoth.extractRawText({ buffer: Buffer.from(bytes) })).value;
 
@@ -338,5 +349,134 @@ test("questions about Word are answered without the model", async t => {
   const calls = model(t);
   assert.match((await (await send("你能生成Word文档吗？")).json()).answer, /可以。/);
   assert.match((await (await send("Where is my Word document?")).json()).answer, /Created by AIASK/);
+  assert.equal(calls.length, 0);
+});
+
+test("a PDF is made only when it is the wanted result, not when one is mentioned", () => {
+  for (const q of ["写一封德语投诉信，附上中文对照，做成 PDF", "生成一份租房合同PDF", "帮我写个PDF报告", "导出成PDF", "把Word转成PDF", "把这封信转成 PDF 格式", "请给我一份PDF版的简历",
+    "Create a PDF with a project report", "Write a cover letter as a PDF", "Turn this into a PDF", "Generate a two page PDF about bees", "export as pdf",
+    "Erstelle ein PDF mit einem Kündigungsschreiben", "Bitte als PDF speichern", "把这个PDF翻译成德语，做成新的PDF"]) assert.equal(classifyPdfIntent(q), "write", q);
+  for (const q of ["总结这个PDF", "这份 PDF 里写了什么？", "翻译这个PDF", "写一份这个PDF的总结", "请做PDF的摘要", "写一封信回复 brief.pdf", "我收到了合同的PDF，帮我看看", "Summarize this PDF", "Write a summary of the PDF",
+    "Create a task from this PDF", "I received the contract as a PDF, what should I check?", "Fasse das PDF zusammen", "Ich habe den Vertrag als PDF bekommen", "把这个PDF转成Word", "把PDF里的表格做成Excel",
+    "Turn this PDF into a Word document", "How do I save a file as PDF?", "怎么把文件转成PDF？", "提醒我明天把合同发成PDF", "Write a poem"]) assert.equal(classifyPdfIntent(q), null, q);
+  for (const q of ["你能生成PDF吗？", "Can you create PDF files?", "Kannst du PDFs erstellen?"]) assert.equal(classifyPdfIntent(q), "capability", q);
+  for (const q of ["导出成PDF", "下载 PDF", "把这封信转成 PDF", "请把它保存为PDF格式", "Export it as a PDF please", "Can I get this as PDF?", "Bitte als PDF speichern", "把这个Word转成PDF"]) assert.equal(requestsExport(q), "pdf", q);
+  for (const q of ["再导出成 Word", "Turn this PDF into Word", "give me the word file"]) assert.equal(requestsExport(q), "docx", q);
+  for (const q of ["加上14天期限，导出成PDF", "写一封新的信，做成PDF", "生成一份报告PDF", "Create a letter as PDF", "Translate it to English as PDF", "导出 Word 和 PDF", "再正式一点"]) assert.equal(requestsExport(q), null, q);
+});
+
+test("the PDF keeps every character, splits long tables and is reproducible", async () => {
+  const rows = Array.from({ length: 70 }, (_, index) => [index % 9 ? "Schraube" : "Winkel verzinkt, mit einem sehr langen Namen für zwei Zeilen in dieser Spalte", "钢丝绳夹", String(index + 1), (index + 1) + ",50 €"]);
+  const content = { title: "Bericht – 女士 & <Plan>", showTitle: true, language: "de", style: { font: "Arial", fontSize: 12, lineSpacing: 1.5, pageNumbers: true }, blocks: [
+    { type: "heading", level: 1, text: "Übersicht" }, { type: "paragraph", align: "justify", text: "Sehr geehrte Damen und Herren,\n\n„Größe“ ‒ ein **wichtiger** Punkt. ".padEnd(900, "Die Beleuchtung im Treppenhaus ist ausgefallen. ") },
+    { type: "paragraph", align: "justify", text: "尊敬的女士们、先生们：“首先”，请在**14天**内回复，生产用工停止。".repeat(5) }, { type: "list", ordered: true, items: ["eins", "二"] },
+    { type: "paragraph", text: "https://example.invalid/" + "abc/".repeat(60) + "\nZażółć gęślą · Привет · Ελληνικά ☐" },
+    { type: "table", columns: ["Artikel", "名称", "Menge", "Preis"], rows }, { type: "pagebreak" }, { type: "paragraph", text: "Ende" },
+  ] };
+  const { bytes, pages, omitted } = generatePdfFile(content);
+  assert.deepEqual(generatePdfFile(content).bytes, bytes);
+  assert.deepEqual(omitted, []);
+  const read = await pdfText(bytes);
+  assert.equal(read.pages.length, pages);
+  assert.ok(pages >= 5);
+  const count = value => [...value.replace(/\s+/g, "")].reduce((all, item) => all.set(item, (all.get(item) || 0) + 1), new Map());
+  const found = count(read.text);
+  for (const [character, times] of count(wordPlainText(content).replace(/‒/g, "–").replace(/☐/g, "□"))) assert.ok(found.get(character) >= times, character);
+  assert.doesNotMatch(read.text, /[\u2e80-\u2fdf\u2012]/, "copied text uses the normal characters");
+  assert.ok(read.text.match(/Menge/g).length >= 3, "the heading row is repeated on every page");
+  for (const [index, items] of read.pages.entries()) {
+    assert.ok(items.some(item => item.str === String(index + 1) && item.transform[5] < 40), "page number " + (index + 1));
+    for (const item of items) {
+      assert.ok(item.transform[4] >= 70 && item.transform[4] + item.width <= 595.28 - 70, "inside the margins: " + item.str);
+      assert.ok(item.str.trim() === "" || item.transform[5] < 40 || item.transform[5] > 70, "above the footer: " + item.str);
+    }
+  }
+  // The salutation line of a justified paragraph is not stretched.
+  const greeting = read.pages[0].filter(item => /Sehr|geehrte|Damen|Herren/.test(item.str));
+  assert.ok(Math.max(...greeting.map(item => item.transform[4] + item.width)) < 320);
+});
+
+test("unsupported writing is refused and missing symbols are reported", async t => {
+  assert.throws(() => generatePdfFile({ ...letter, blocks: [{ type: "paragraph", text: "مرحبا" }] }), { name: "PdfTextError" });
+  assert.deepEqual(generatePdfFile({ ...letter, blocks: [{ type: "paragraph", text: "Hallo 😀 Welt" }] }).omitted, ["😀"]);
+  model(t, { action: "create", document: { ...letter, blocks: [{ type: "paragraph", text: "مرحبا" }] } }, { requirements: [met("Letter")] },
+    { action: "create", document: { ...letter, blocks: [{ type: "paragraph", text: "Hallo 😀 Welt" }] } }, { requirements: [met("Letter")] });
+  const refused = await send("Write an Arabic letter as a PDF");
+  assert.equal(refused.status, 422);
+  assert.match((await refused.json()).error.message, /as Word instead/);
+  assert.equal(db.generated_files.length, 0);
+  const result = await (await send("Write a letter with an emoji as a PDF")).json();
+  assert.match(result.answer, /Not done:\n- Show symbols the PDF does not support: 😀/);
+});
+
+test("a new PDF is checked, saved, downloadable and changed in the same conversation", async t => {
+  const calls = model(t, { action: "create", document: letter }, { requirements: [met("德语投诉信")] },
+    { action: "revise", document: { ...letter, blocks: [...letter.blocks, { type: "paragraph", text: "Frist: 14 Tage" }] } }, { requirements: [met("加上14天期限")] });
+  const one = await (await send("写一封德语投诉信，做成 PDF")).json();
+  assert.equal(isWordSnapshot(one.wordDocument), true);
+  assert.equal(one.wordDocument.format, "pdf");
+  assert.equal(one.wordDocument.fileName, "Reklamation Bohrmaschine.pdf");
+  assert.match(one.answer, /^已生成 PDF 文档/);
+  assert.match(calls[0].system, /PDF documents for AIASK/);
+  assert.match(calls[1].system, /format itself is PDF/);
+  const file = await getFile(one.wordDocument);
+  assert.equal(file.headers.get("content-type"), "application/pdf");
+  assert.match(file.headers.get("content-disposition"), /Bohrmaschine\.pdf/);
+  assert.match((await pdfText(await file.arrayBuffer())).text, /hiermit reklamiere ich/);
+  const second = await (await send("再加上14天的期限", one.conversationId)).json();
+  assert.equal(second.wordDocument.fileName, "Reklamation Bohrmaschine v2.pdf");
+  assert.deepEqual(db.generated_files.map(row => [row.kind, row.version, row.parent_id, row.storage_path === owner + "/" + row.id + ".pdf"]),
+    [["pdf", 1, null, true], ["pdf", 2, one.wordDocument.artifact.id, true]]);
+  db.generated_files.length = 0;
+  storedFiles.clear();
+  assert.equal((await files.syncGeneratedFiles(client, owner)).saved, 2);
+  assert.match((await pdfText(storedFiles.get(db.generated_files[1].storage_path))).text, /Frist: 14 Tage/);
+  assert.equal(isWordSnapshot({ ...one.wordDocument, fileName: "x.docx" }), false);
+});
+
+test("a document is exported to the other format without the model and without changes", async t => {
+  const calls = model(t, { action: "create", document: letter }, { requirements: [met("Letter")] });
+  const word = await (await send("Create a complaint letter as a Word document")).json();
+  const pdf = await (await send("Export it as a PDF please", word.conversationId)).json();
+  assert.equal(calls.length, 2);
+  assert.deepEqual(pdf.wordDocument.content, word.wordDocument.content);
+  assert.match(pdf.answer, /exported as PDF. The content is unchanged/);
+  assert.doesNotMatch(pdf.answer, /could not be checked/);
+  assert.deepEqual(db.generated_files.map(row => [row.kind, row.version, row.parent_id]), [["docx", 1, null], ["pdf", 1, null]]);
+  // Asking for either file again returns the saved one.
+  assert.equal((await (await send("download the PDF", word.conversationId)).json()).wordDocument.artifact.id, pdf.wordDocument.artifact.id);
+  assert.equal((await (await send("give me the word file", word.conversationId)).json()).wordDocument.artifact.id, word.wordDocument.artifact.id);
+  assert.equal(db.generated_files.length, 2);
+  assert.equal(calls.length, 2);
+});
+
+test("statements the user never made are taken out and named in the answer", async t => {
+  const invented = { ...letter, blocks: [...letter.blocks, { type: "paragraph", text: "Der Motor ist defekt. Ich habe das Gerät bereits zweimal geprüft. Bitte antworten Sie." }, { type: "paragraph", text: "Ich behalte mir vor, den Preis zu mindern." }] };
+  const calls = model(t, { action: "create", document: invented }, { requirements: [met("投诉信")], unsupported: [
+    { quote: "Ich habe das Gerät bereits zweimal geprüft.", replacement: "", about: "已检查两次" },
+    { quote: "Ich behalte mir vor, den Preis zu mindern.", replacement: "", about: "保留减价权利" },
+    { quote: "Dieser Satz steht nicht im Dokument.", replacement: "", about: "附有照片" }] });
+  const result = await (await send("电钻的电机坏了，写一封德语投诉信，做成 Word")).json();
+  assert.equal(calls.length, 2);
+  const text = await rawText(storedFiles.values().next().value);
+  assert.match(text, /Der Motor ist defekt\. Bitte antworten Sie\./);
+  assert.doesNotMatch(text, /zweimal|mindern/);
+  assert.match(result.answer, /所以没有写进文档。.*：\n- 已检查两次\n- 保留减价权利/);
+  assert.match(result.answer, /请确认是否属实：\n- 附有照片/);
+  assert.match(calls[0].system, /Never add legal claims/);
+});
+
+test("removing statements never takes a document apart or touches repeated text", () => {
+  const content = { ...letter, blocks: [{ type: "paragraph", text: "**Wichtig:** Eins. Zwei. Zwei. Drei und noch etwas mehr Text." }, { type: "list", ordered: false, items: ["Foto", "Beleg der Zahlung"] }] };
+  const result = removeUnsupported(content, [{ quote: "Zwei.", replacement: "", about: "twice" }, { quote: "**Wichtig:", replacement: "", about: "mark" }, { quote: "Foto", replacement: "", about: "photo" },
+    { quote: "Eins. Zwei. Zwei. Drei und noch etwas mehr Text.", replacement: "", about: "everything" }]);
+  assert.deepEqual(result.removed, ["photo"]);
+  assert.deepEqual(result.unconfirmed, ["twice", "mark", "everything"]);
+  assert.deepEqual(result.content.blocks, [content.blocks[0], { type: "list", ordered: false, items: ["Beleg der Zahlung"] }]);
+});
+
+test("questions about PDF are answered without the model", async t => {
+  const calls = model(t);
+  assert.match((await (await send("你能生成PDF吗？")).json()).answer, /导出成 PDF/);
   assert.equal(calls.length, 0);
 });
