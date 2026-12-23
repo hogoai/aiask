@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { deleteGeneratedFiles, loadGeneratedFiles, syncGeneratedFiles } from "../../lib/documents/generated-files-client";
+import { deleteGeneratedFiles, loadGeneratedFiles, renameGeneratedFiles, syncGeneratedFiles } from "../../lib/documents/generated-files-client";
 import { groupGeneratedFiles, type GeneratedFile } from "../../lib/documents/generated-file-types";
 
 type State = { ownerId: string; files: GeneratedFile[]; syncing: boolean; error: string };
@@ -39,6 +39,12 @@ export function useGeneratedFiles(ownerId: string | null) {
     setState(current => current?.ownerId === ownerId ? { ...current, files: current.files.filter(file => !ids.includes(file.id)) } : current);
   }, [ownerId]);
 
+  const rename = useCallback(async (ids: string[], title: string) => {
+    if (!ownerId) return;
+    const saved = await renameGeneratedFiles(ownerId, ids, title);
+    setState(current => current?.ownerId === ownerId ? { ...current, files: current.files.map(file => ids.includes(file.id) ? { ...file, title: saved } : file) } : current);
+  }, [ownerId]);
+
   const current = state?.ownerId === ownerId ? state : null;
   return {
     groups: groupGeneratedFiles(current?.files ?? []),
@@ -46,5 +52,6 @@ export function useGeneratedFiles(ownerId: string | null) {
     syncing: current?.syncing ?? false,
     error: current?.error ?? "",
     remove,
+    rename,
   };
 }

@@ -12,7 +12,7 @@ require.extensions[".ts"] = (mod, path) => mod._compile(ts.transpileModule(readF
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
 }).outputText, path);
 const files = require("../src/lib/documents/generated-files.ts");
-const { groupGeneratedFiles } = require("../src/lib/documents/generated-file-types.ts");
+const { groupGeneratedFiles, cleanGeneratedFileTitle, generatedFileDownloadName } = require("../src/lib/documents/generated-file-types.ts");
 const { attachSpreadsheetArtifact } = require("../src/lib/documents/spreadsheet-artifact.ts");
 Module._load = load;
 if (loader) require.extensions[".ts"] = loader;
@@ -49,7 +49,7 @@ function fakeSupabase() {
           return { data: null, error: null };
         }
         let rows = tables[table].filter(row => filters.every(check => check(row)));
-        if (change?.update) { rows.forEach(row => Object.assign(row, change.update)); return { data: null, error: null }; }
+        if (change?.update) { rows.forEach(row => Object.assign(row, change.update)); return { data: rows.map(row => ({ id: row.id })), error: null }; }
         if (order) rows = [...rows].sort((a, b) => a[order.key].localeCompare(b[order.key]) * (order.ascending ? 1 : -1));
         rows = structuredClone(rows.slice(0, count));
         if (selected.includes("artifact_id:")) rows = rows.map(row => ({ id: row.id, artifact_id: row.metadata.spreadsheetExport.artifact?.id ?? null }));
@@ -60,6 +60,7 @@ function fakeSupabase() {
         insert(value) { change = { insert: value }; return this; },
         update(value) { change = { update: value }; return this; },
         eq(key, value) { filters.push(row => row[key] === value); return this; },
+        is(key, value) { filters.push(row => (row[key] ?? null) === value); return this; },
         in(key, values) { filters.push(row => values.includes(row[key])); return this; },
         not() { filters.push(row => row.metadata?.spreadsheetExport); return this; },
         order(key, { ascending }) { order = { key, ascending }; return this; },
@@ -137,6 +138,49 @@ test("a failed record is completed on the next attempt, and an unreadable workbo
   assert.deepEqual(retried.files.map(file => file.id), [id(2)]);
   assert.equal(state.uploads, 1);
   assert.equal((await files.syncGeneratedFiles(client, owner)).saved, 0);
+});
+
+test("a conversation keeps its unsaved workbooks before it is deleted", async () => {
+  const { client, tables, stored, state } = fakeSupabase();
+  const broken = message(3);
+  broken.metadata.spreadsheetExport.table.columns = ["only one"];
+  const elsewhere = { ...message(4), conversation_id: "00000000-0000-4000-8000-000000000009" };
+  tables.ai_conversation_messages.push(message(1), message(2), broken, elsewhere);
+  state.failInsert = true;
+  await assert.rejects(files.keepConversationWorkbooks(client, owner, conversationId), error => error.code === "synthetic");
+  await files.keepConversationWorkbooks(client, owner, conversationId);
+  assert.deepEqual(tables.generated_files.map(row => row.id), [id(1), id(2)]);
+  assert.equal(stored.size, 2);
+});
+
+test("a new name applies to every version and is kept by later versions", async () => {
+  const { client, tables } = fakeSupabase();
+  const first = message(1);
+  const second = message(2, first.metadata.spreadsheetExport.artifact);
+  const third = message(3, second.metadata.spreadsheetExport.artifact);
+  tables.ai_conversation_messages.push(first, second);
+  await files.syncGeneratedFiles(client, owner);
+
+  assert.equal(await files.renameGeneratedFiles(client, other, [id(1), id(2)], "Not mine"), 0);
+  assert.equal(await files.renameGeneratedFiles(client, owner, [id(1), id(2)], "五金采购 12月"), 2);
+  tables.ai_conversation_messages.push(third);
+  const result = await files.syncGeneratedFiles(client, owner);
+  assert.deepEqual(result.files.map(file => file.title), Array(3).fill("五金采购 12月"));
+
+  await files.deleteGeneratedFiles(client, owner, [id(3)]);
+  assert.equal(await files.renameGeneratedFiles(client, owner, [id(3)], "Back again"), 0);
+  tables.ai_conversation_messages.push(message(4, third.metadata.spreadsheetExport.artifact));
+  const later = await files.syncGeneratedFiles(client, owner);
+  assert.equal(later.files.find(file => file.id === id(4)).title, "Costs", "the placeholder of a deleted version is not a name");
+});
+
+test("names are cleaned and downloads use them safely", () => {
+  assert.equal(cleanGeneratedFileTitle("  Baumarkt\n  Dezember "), "Baumarkt Dezember");
+  for (const value of ["", "   ", null, 5, "x".repeat(181)]) assert.equal(cleanGeneratedFileTitle(value), null);
+  assert.equal(cleanGeneratedFileTitle("收".repeat(180)).length, 180);
+  assert.equal(generatedFileDownloadName({ title: "五金采购", version: 1, kind: "xlsx" }), "五金采购.xlsx");
+  assert.equal(generatedFileDownloadName({ title: "a/b: c?", version: 3, kind: "xlsx" }), "a-b- c- v3.xlsx");
+  assert.equal(generatedFileDownloadName({ title: "...", version: 1, kind: "pdf" }), "AIASK file.pdf");
 });
 
 test("Files and Workspace expose created files", () => {

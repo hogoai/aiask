@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { createClient } from "../../../../lib/supabase/server";
 import { isSupabaseConfigured } from "../../../../lib/supabase/config";
-import { deleteGeneratedFiles, listGeneratedFiles, syncGeneratedFiles } from "../../../../lib/documents/generated-files";
+import { cleanGeneratedFileTitle } from "../../../../lib/documents/generated-file-types";
+import { deleteGeneratedFiles, listGeneratedFiles, renameGeneratedFiles, syncGeneratedFiles } from "../../../../lib/documents/generated-files";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -11,6 +12,10 @@ const headers = { "Cache-Control": "private, no-store" };
 
 function errorResponse(status: number, code: string, message: string) {
   return NextResponse.json({ error: { code, message } }, { status, headers });
+}
+
+function validIds(ids: unknown): ids is string[] {
+  return Array.isArray(ids) && ids.length > 0 && ids.length <= 100 && ids.every(id => typeof id === "string" && UUID.test(id));
 }
 
 async function handle(operation: string, expectedUserId: unknown,
@@ -41,10 +46,22 @@ export async function POST(request: Request) {
   return handle("sync", body?.expectedUserId, (supabase, userId) => syncGeneratedFiles(supabase, userId));
 }
 
+export async function PATCH(request: Request) {
+  const body = await request.json().catch(() => null);
+  const ids: unknown = body?.ids;
+  if (!validIds(ids)) return errorResponse(400, "invalid_request", "Choose a valid file.");
+  const title = cleanGeneratedFileTitle(body?.title);
+  if (!title) return errorResponse(400, "invalid_title", "Enter a name with up to 180 characters.");
+  return handle("rename", body?.expectedUserId, async (supabase, userId) => {
+    if (!await renameGeneratedFiles(supabase, userId, ids, title)) throw new Error("No file was renamed.");
+    return { title };
+  });
+}
+
 export async function DELETE(request: Request) {
   const body = await request.json().catch(() => null);
   const ids: unknown = body?.ids;
-  if (!Array.isArray(ids) || !ids.length || ids.length > 100 || !ids.every(id => typeof id === "string" && UUID.test(id)))
+  if (!validIds(ids))
     return errorResponse(400, "invalid_request", "Choose a valid file.");
   return handle("delete", body?.expectedUserId, async (supabase, userId) => {
     await deleteGeneratedFiles(supabase, userId, ids);

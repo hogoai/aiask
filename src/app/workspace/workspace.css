@@ -169,8 +169,13 @@
 .conversation-role-filters>button.selected{background:var(--brand-soft);color:var(--muted);font-weight:700}
 .conversation-controls>.workspace-search{width:min(100%,360px);min-height:34px}
 .conversation-history-layout{display:grid;grid-template-columns:minmax(220px,.76fr) minmax(0,1.5fr);align-items:start;gap:11px}
-.conversation-record-list{display:grid;gap:7px;max-height:68vh;overflow:auto;padding-right:2px}
+.conversation-record-list{display:grid;grid-template-columns:minmax(0,1fr);gap:7px;max-height:68vh;overflow:auto;padding-right:2px}
 .conversation-record{display:grid;grid-template-columns:minmax(0,1fr) auto 13px;align-items:center;gap:9px;width:100%;padding:12px;border:1px solid var(--ws-line);border-radius:7px;background:var(--surface);text-align:left;cursor:pointer}
+.conversation-record-row{display:grid;grid-template-columns:minmax(0,1fr) 40px;align-items:center;gap:4px}
+.conversation-record-delete{display:grid;place-items:center;width:40px;height:40px;padding:0;border:0;border-radius:8px;background:none;color:var(--muted);cursor:pointer}
+.conversation-record-delete:hover{background:var(--panel);color:#8f4939}
+.conversation-record-delete:disabled{opacity:.45;cursor:default}
+.conversation-delete-notice{margin:0 0 10px;color:var(--muted);font-size:var(--text-xs)}
 .conversation-record:hover,.conversation-record.selected{border-color:var(--brand-line);background:var(--panel)}
 .conversation-record-main{min-width:0;display:flex;flex-direction:column;gap:5px}
 .conversation-record-main>b{overflow:hidden;color:var(--ink);font-size:var(--text-xs);font-weight:600;text-overflow:ellipsis;white-space:nowrap}

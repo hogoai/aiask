@@ -5,9 +5,13 @@ import { formatPartnerResponse, isPartnerResponse, type ConversationMessageKind 
 import { partnerRoleFromStoredId, validatePlannerChange } from "../../../../../lib/ai/contracts";
 import { isProposal } from "../../../../../lib/ai/plan";
 import { accessPreference } from "../../../../../lib/ai/access";
+import { keepConversationWorkbooks } from "../../../../../lib/documents/generated-files";
 import { isSpreadsheetArtifactReference, isSpreadsheetExportSnapshot, isSpreadsheetPreview } from "../../../../../lib/documents/spreadsheet-contracts";
 
 export const runtime = "nodejs";
+export const maxDuration = 60;
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 type RouteContext = { params: Promise<{ id: string }> };
 
@@ -89,6 +93,28 @@ export async function GET(_request: NextRequest, context: RouteContext) {
     console.error("ai.conversation.read.failed", { userId: auth.userId, code: dbError.code ?? null });
     return jsonError(500, "conversation_read_failed", "This AI conversation could not be opened.");
   }
+}
+
+/** Deletes one conversation and its messages. Files, tasks and events made from it stay. */
+export async function DELETE(_request: NextRequest, context: RouteContext) {
+  const auth = await getUserClient();
+  if ("error" in auth) return auth.error;
+  const { id } = await context.params;
+  if (!UUID.test(id)) return jsonError(400, "invalid_conversation", "Choose a valid conversation.");
+  try {
+    await keepConversationWorkbooks(auth.supabase, auth.userId, id);
+  } catch (error) {
+    console.error("ai.conversation.delete.keep_files_failed", { userId: auth.userId, conversationId: id, code: (error as { code?: string })?.code ?? null });
+    return jsonError(503, "conversation_files_not_kept", "The Excel files in this conversation could not be kept in Files, so nothing was deleted. Try again.");
+  }
+  const { data, error } = await auth.supabase.from("ai_conversations").delete()
+    .eq("id", id).eq("user_id", auth.userId).select("id");
+  if (error) {
+    console.error("ai.conversation.delete.failed", { userId: auth.userId, conversationId: id, code: error.code ?? null });
+    return jsonError(503, "conversation_delete_failed", "This conversation could not be deleted. Try again.");
+  }
+  if (!data?.length) return jsonError(404, "conversation_not_found", "This conversation could not be found.");
+  return NextResponse.json({ deleted: true });
 }
 
 export async function POST(request: NextRequest, context: RouteContext) {

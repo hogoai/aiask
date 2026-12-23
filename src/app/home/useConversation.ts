@@ -275,5 +275,14 @@ export function useConversation(owner: string | null) {
     setThread(undefined);
     setFailure(undefined);
   }
-  return { messages, updatePlan, savePlan, send, resume, busy, progress, failure, reset, dismissFailure: () => setFailure(undefined), limit: thread ? 1200 : 4000 };
+  /** Close the open conversation after it was deleted elsewhere in the app. */
+  function forget(id: string) {
+    if (thread?.id !== id) return;
+    request.current?.abort();
+    request.current = null;
+    setBusy(false);
+    setProgress(undefined);
+    reset();
+  }
+  return { messages, updatePlan, savePlan, send, resume, busy, progress, failure, reset, forget, dismissFailure: () => setFailure(undefined), limit: thread ? 1200 : 4000 };
 }

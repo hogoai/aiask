@@ -31,8 +31,16 @@ export async function saveGeneratedSpreadsheet(supabase: Supabase, userId: strin
   // An earlier attempt may have stored the same file and then failed to add its record.
   if (uploadError && !/already exists|duplicate/i.test(uploadError.message)) throw uploadError;
   const labels = spreadsheetLabels(snapshot);
+  const parentId = snapshot.artifact?.parentArtifactId ?? null;
+  if (parentId) {
+    // A new version keeps the name the user gave the previous one.
+    const { data: parent, error: parentError } = await supabase.from("generated_files").select("title,deleted_at")
+      .eq("user_id", userId).eq("id", parentId).maybeSingle();
+    if (parentError) throw parentError;
+    if (parent && !parent.deleted_at) labels.title = parent.title;
+  }
   const { error } = await supabase.from("generated_files").insert({
-    id: input.id, user_id: userId, parent_id: snapshot.artifact?.parentArtifactId ?? null, version: snapshot.artifact?.version ?? 1,
+    id: input.id, user_id: userId, parent_id: parentId, version: snapshot.artifact?.version ?? 1,
     kind: "xlsx", title: labels.title, source_label: labels.source, file_name: snapshot.fileName, byte_size: bytes.byteLength,
     storage_path: storagePath, conversation_id: input.conversationId, created_at: input.createdAt,
   });
@@ -66,11 +74,12 @@ function visibleFiles(rows: StoredRow[]): GeneratedFile[] {
 }
 
 /** Workbooks that exist in a conversation but have no file record, including those made before this feature. */
-async function unsavedWorkbooks(supabase: Supabase, userId: string, rows: StoredRow[]) {
-  const { data, error } = await supabase.from("ai_conversation_messages")
+async function unsavedWorkbooks(supabase: Supabase, userId: string, rows: Array<{ id: string }>, conversationId?: string) {
+  let query = supabase.from("ai_conversation_messages")
     .select("id,artifact_id:metadata->spreadsheetExport->artifact->>id")
-    .eq("user_id", userId).eq("role", "assistant").not("metadata->spreadsheetExport", "is", null)
-    .order("created_at", { ascending: true }).limit(1000);
+    .eq("user_id", userId).eq("role", "assistant").not("metadata->spreadsheetExport", "is", null);
+  if (conversationId) query = query.eq("conversation_id", conversationId);
+  const { data, error } = await query.order("created_at", { ascending: true }).limit(1000);
   if (error) throw error;
   const known = new Set(rows.map(row => row.id));
   return ((data ?? []) as unknown as Array<{ id: string; artifact_id: string | null }>)
@@ -107,6 +116,36 @@ export async function syncGeneratedFiles(supabase: Supabase, userId: string, bat
     }
   }
   return { ...await listGeneratedFiles(supabase, userId), saved };
+}
+
+/** Before a conversation is deleted, keep its workbooks that are not in Files yet. A storage failure stops the deletion. */
+export async function keepConversationWorkbooks(supabase: Supabase, userId: string, conversationId: string) {
+  const missing = await unsavedWorkbooks(supabase, userId, await storedRows(supabase, userId), conversationId);
+  if (!missing.length) return;
+  const { data, error } = await supabase.from("ai_conversation_messages").select("id,conversation_id,created_at,metadata")
+    .eq("user_id", userId).in("id", missing).order("created_at", { ascending: true });
+  if (error) throw error;
+  for (const message of data ?? []) {
+    const snapshot: unknown = message.metadata?.spreadsheetExport;
+    if (!isSpreadsheetExportSnapshot(snapshot) || (snapshot.artifact && snapshot.artifact.ownerId !== userId)) continue;
+    let bytes: Awaited<ReturnType<typeof generateSpreadsheetFile>>;
+    try {
+      bytes = await generateSpreadsheetFile(snapshot);
+      validateSpreadsheetBytes(snapshot, bytes);
+    } catch {
+      // This workbook cannot be downloaded from its conversation either.
+      continue;
+    }
+    await saveGeneratedSpreadsheet(supabase, userId, { id: snapshot.artifact?.id ?? message.id, snapshot, bytes,
+      conversationId, createdAt: message.created_at });
+  }
+}
+
+export async function renameGeneratedFiles(supabase: Supabase, userId: string, ids: string[], title: string) {
+  const { data, error } = await supabase.from("generated_files").update({ title })
+    .eq("user_id", userId).in("id", ids).is("deleted_at", null).select("id");
+  if (error) throw error;
+  return (data ?? []).length;
 }
 
 export async function deleteGeneratedFiles(supabase: Supabase, userId: string, ids: string[]) {
