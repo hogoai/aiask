@@ -154,6 +154,14 @@ test("requests for slides are recognized without taking over reading, reminders 
   for (const q of ["下载刚才的PPT", "Where is my presentation?", "Öffne die Präsentation"]) assert.equal(classifySlidesIntent(q), "retrieve", q);
 });
 
+test("a table on a slide does not turn a presentation into a spreadsheet request", () => {
+  for (const q of ["做一份6页的德语PPT，请用表格列出价格，加上公司徽标", "做一份PPT，把价格整理成表格", "做一个PPT介绍我们的服务，价格以表格形式列出",
+    "把PPT第3页改成表格", "用Word里的内容做一份PPT", "根据这份Word文档做一份PPT，用表格对比价格", "Create a 5-slide presentation and put the prices in a table"])
+    assert.equal(classifySlidesIntent(q), "write", q);
+  for (const q of ["把PPT里的价格整理成Excel表格", "把PPT里的价格整理成表格", "把这份PPT的数据导出为Excel", "Turn the slides into an Excel file"])
+    assert.equal(classifySlidesIntent(q), null, q);
+});
+
 test("the .pptx is complete, reproducible and reads back unchanged", async () => {
   assert.equal(isSlideDeck(deck), true);
   const bytes = await generateSlidesFile(deck, when);
