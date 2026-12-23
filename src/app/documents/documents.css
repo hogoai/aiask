@@ -127,7 +127,7 @@
 .document-local-office-preview{display:flex;flex:1;flex-direction:column;min-height:0;overflow:hidden}
 .document-local-preview-status{display:flex;align-items:center;gap:9px;flex:none;padding:12px 16px;border-bottom:1px solid var(--line);background:var(--brand-soft);color:var(--muted);font-size:var(--text-xs);line-height:1.5}
 .document-local-word-content{flex:1;min-height:0;overflow:auto;background:#eceef1;padding:16px}
-.document-local-word-content .docx-wrapper{max-width:100%;margin:0 auto}
+.document-local-word-content .aiask-docx-preview-wrapper{box-sizing:border-box;width:max-content;min-width:100%;padding:12px;background:transparent}
 .document-sheet-tabs{display:flex;gap:5px;flex:none;overflow-x:auto;padding:8px 12px;border-bottom:1px solid var(--line);background:var(--paper);scrollbar-width:thin}
 .document-sheet-tabs button{flex:none;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:7px 11px;border:1px solid var(--line);border-radius:7px;background:var(--surface);color:var(--muted);font:600 var(--text-xs) var(--sans);cursor:pointer}
 .document-sheet-tabs button.active{border-color:var(--brand-line);background:var(--brand-soft);color:var(--ink)}
@@ -139,6 +139,11 @@
 .document-local-spreadsheet-content tr:nth-child(even){background:var(--paper)}
 .document-preview-note{margin:0;padding:11px 17px;border-bottom:1px solid var(--line);color:var(--muted);font-size:var(--text-xs);line-height:1.6;white-space:pre-wrap}
 .document-preview-modal>p:last-child{padding:24px;color:var(--muted);font-size:var(--text-xs)}
+@media(max-width:900px){
+  .document-local-word-content{padding:8px}
+  .document-local-word-content .aiask-docx-preview-wrapper{width:100%;padding:0}
+  .document-local-word-content .aiask-docx-preview-wrapper>section.aiask-docx-preview{box-sizing:border-box;width:100%!important;min-height:0!important;overflow-x:auto;padding:28px 20px!important}
+}
 @media(max-width:640px){
   .documents-page{padding-top:12px}
   .documents-heading{align-items:flex-start;flex-direction:column;padding:23px 0 19px}

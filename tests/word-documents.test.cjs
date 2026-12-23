@@ -174,6 +174,23 @@ test("the .docx contains every part, restarts numbering and is reproducible", as
   await assert.rejects(validateWordBytes({ ...content, title: "Anderer Titel" }, bytes), /missing part/);
 });
 
+test("a justified paragraph with line breaks never stretches a short line", async () => {
+  const content = { ...letter, blocks: [
+    { type: "paragraph", align: "justify", text: "Sehr geehrte Damen und Herren,\n\nseit Montag ist die **Heizung** defekt.\nBitte helfen Sie." },
+    { type: "paragraph", align: "justify", text: "Vor **fett\nweiter fett** danach" },
+    { type: "paragraph", align: "right", text: "Berlin\n23.12.2026" },
+  ] };
+  const bytes = await generateWordFile(content, "2026-12-23T10:00:00.000Z");
+  await validateWordBytes(content, bytes);
+  const main = await (await JSZip.loadAsync(bytes)).file("word/document.xml").async("string");
+  const paragraphs = main.match(/<w:p>.*?<\/w:p>/gs);
+  assert.equal(paragraphs.length, 5);
+  for (const item of paragraphs) assert.ok(!(item.includes('w:val="both"') && item.includes("<w:br/>")), item);
+  assert.match(paragraphs[0], /^<w:p><w:pPr><w:jc w:val="both"\/><\/w:pPr>/, "a blank line keeps normal paragraph spacing");
+  assert.match(paragraphs[1], /<w:spacing w:after="0"\/><w:jc w:val="both"\/>/, "a single break keeps the lines together");
+  assert.match(paragraphs[4], /w:val="right".*<w:br\/>/);
+});
+
 test("small format variations are accepted without losing text", () => {
   const content = normalizeWordContent({ document: { title: " Plan ", showTitle: true, language: "zh", style: { fontSize: "12pt", font: "<bad>" }, blocks: [
     { type: "heading1", text: "Plan" }, "一段文字", { type: "numbered_list", items: [{ text: "一" }, "二"] }, { type: "unordered_list", items: ["三"] },
@@ -181,6 +198,7 @@ test("small format variations are accepted without losing text", () => {
   assert.deepEqual(content.style, { fontSize: 12 });
   assert.deepEqual(content.blocks, [{ type: "paragraph", text: "一段文字" }, { type: "list", ordered: true, items: ["一", "二"] }, { type: "list", ordered: false, items: ["三"] },
     { type: "table", columns: ["A", "B", ""], rows: [["1", "2", ""], ["x", "y", "多一列"]] }, { type: "paragraph", text: "未知类型" }]);
+  assert.equal(normalizeWordContent({ title: "Beschwerde_Baumarkt__CN.docx", blocks: ["x"] }).title, "Beschwerde Baumarkt CN");
   assert.throws(() => normalizeWordContent({ title: "Leer", blocks: [] }));
   assert.deepEqual(wordPlaceholders({ ...letter, blocks: [{ type: "paragraph", text: "[Name] [1] 【电话】 [Name]" }] }), ["[Name]", "【电话】"]);
   const long = { ...letter, blocks: [{ type: "paragraph", text: "x".repeat(1000) }] };
