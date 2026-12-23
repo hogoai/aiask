@@ -174,6 +174,12 @@ export default function PlannerAIChat({ scope, context, userId, onConfirm, calen
       const promise = fetch("/api/ai/conversations/" + encodeURIComponent(conversationId), { cache: "no-store" })
         .then(async response => {
           const payload: unknown = await response.json();
+          if (response.status === 404) {
+            // The conversation was deleted. Start a new one with the next message.
+            window.sessionStorage.removeItem(storageKey);
+            window.dispatchEvent(new CustomEvent(CONVERSATION_STORAGE_EVENT, { detail: { key: storageKey } }));
+            return [];
+          }
           if (!response.ok) {
             const message = isRecord(payload) && isRecord(payload.error) && typeof payload.error.message === "string"
               ? payload.error.message : "The AI Partner conversation could not be loaded.";
@@ -195,7 +201,7 @@ export default function PlannerAIChat({ scope, context, userId, onConfirm, calen
         setHistorySettledKey(historyRequestKey);
       });
     return () => { active = false; };
-  }, [shouldLoadHistory, historySettledKey, historyRequestKey, historyIdentity, conversationId]);
+  }, [shouldLoadHistory, historySettledKey, historyRequestKey, historyIdentity, conversationId, storageKey]);
   async function runMessageRequest(userMessage: string, messageId: string, retryAction?: RetryAction) {
     let nextRetry: RetryAction | undefined = retryAction;
     const now = new Date();
