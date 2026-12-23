@@ -278,3 +278,89 @@ test("local sort semantics and adjacent translation instructions resolve in Chin
     assert.equal(plans[0].placement, "after-source", prompt);
   }
 });
+
+async function withModelReplies(t, replies, run) {
+  const previous = { key: process.env.DEEPSEEK_API_KEY, base: process.env.DEEPSEEK_BASE_URL };
+  process.env.DEEPSEEK_API_KEY = "synthetic-test-key";
+  process.env.DEEPSEEK_BASE_URL = "https://api.deepseek.com";
+  const systems = [];
+  t.mock.method(global, "fetch", async (_url, init) => {
+    systems.push(JSON.parse(init.body).messages[0].content);
+    const reply = replies[Math.min(systems.length, replies.length) - 1];
+    return Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify(reply) } }] });
+  });
+  try { return await run(systems); } finally {
+    if (previous.key === undefined) delete process.env.DEEPSEEK_API_KEY; else process.env.DEEPSEEK_API_KEY = previous.key;
+    if (previous.base === undefined) delete process.env.DEEPSEEK_BASE_URL; else process.env.DEEPSEEK_BASE_URL = previous.base;
+  }
+}
+const fruitQuestion = "请创建一个 Excel 表格，测试数据：苹果 数量3 单价2；香蕉 数量5 单价1；橙子 数量2 单价4。列为 商品、数量、单价、小计，并加合计行。";
+const fruitColumns = [{ header: "商品", type: "text" }, { header: "数量", type: "number" }, { header: "单价", type: "currency" },
+  { header: "小计", type: "currency", calculation: { operation: "multiply", inputs: ["数量", "单价"] } }];
+// Shape captured from deepseek-flash: object rows, model-computed subtotals and no total flag.
+const fruitReply = { title: "水果清单", sheetName: "水果清单", columns: fruitColumns, rows: [
+  { 商品: "苹果", 数量: 3, 单价: 2, 小计: 6 }, { 商品: "香蕉", 数量: 5, 单价: 1, 小计: 5 }, { 商品: "橙子", 数量: 2, 单价: 4, 小计: 8 }] };
+
+test("the observed DeepSeek object-row reply becomes a complete Chinese workbook", async t => {
+  await withModelReplies(t, [fruitReply], async systems => {
+    const { snapshot, bytes } = await generation.createWorkbookFromRequest(fruitQuestion, requestId, now);
+    assert.equal(systems.length, 1);
+    assert.doesNotMatch(systems[0], /"blankRows":\d/);
+    assert.deepEqual(snapshot.workbook.rows, [["苹果", 3, 2, null], ["香蕉", 5, 1, null], ["橙子", 2, 4, null]]);
+    const sheet = require("xlsx").read(bytes, { type: "buffer", cellFormula: true }).Sheets["水果清单"];
+    assert.deepEqual([sheet.D2.v, sheet.D3.v, sheet.D4.v, sheet.D5.v], [6, 5, 8, 19]);
+    assert.equal(sheet.D5.f, "SUM(D2:D4)");
+    assert.equal(sheet.A5.v, "合计");
+    const preview = exportModule.previewInvoiceExport(snapshot, requestId, bytes);
+    assert.deepEqual(preview.rows[0], ["苹果", "3", "2", "6"]);
+  });
+});
+
+test("asking for a table as the answer format is not a saved-workbook lookup", () => {
+  for (const question of ["Show these made-up items as a markdown table with columns Item, Qty, Price: Apple 3 2.00; Banana 5 1.00",
+    "Show my options in a table"]) {
+    assert.equal(context.referencesPreviousSpreadsheetArtifact(question), false, question);
+    assert.equal(context.classifySpreadsheetIntent(question), null, question);
+  }
+  for (const question of ["Show the latest table", "Open the Excel file", "Find the spreadsheet"])
+    assert.equal(context.referencesPreviousSpreadsheetArtifact(question), true, question);
+});
+
+test("Chinese add-column requests keep exactly the requested header", () => {
+  for (const [question, header] of [
+    ["请在表格里增加一列，列名为审批人", "审批人"], ["增加一列名为审批人", "审批人"], ["增加一列“审批人”", "审批人"],
+    ["添加一列：审批人。", "审批人"], ["新增一列备注，放在最后", "备注"], ["请增加审批人列", "审批人"],
+    ["增加一列预计到货日期", "预计到货日期"], ["增加一列是否付款", "是否付款"], ["增加一列备注到表格最后", "备注"],
+  ]) {
+    const plan = spreadsheetEdit.parseSpreadsheetEditPlan(question);
+    assert.equal(plan?.kind, "add-column", question);
+    assert.equal(plan.header, header, question);
+  }
+});
+
+test("a rejected workbook specification is retried once with the reason", async t => {
+  const short = { ...fruitReply, rows: [["苹果", 3]] };
+  await withModelReplies(t, [short, fruitReply], async systems => {
+    const { snapshot } = await generation.createWorkbookFromRequest(fruitQuestion, requestId, now);
+    assert.equal(systems.length, 2);
+    assert.match(systems[1], /did not match its columns/);
+    assert.equal(snapshot.workbook.rows.length, 3);
+  });
+});
+
+test("rows with values the user never supplied are still rejected", async t => {
+  const invented = { ...fruitReply, rows: [["苹果", 3, 99, null]] };
+  await withModelReplies(t, [invented], async systems => {
+    await assert.rejects(generation.createWorkbookFromRequest(fruitQuestion, requestId, now), /not supplied by the user/);
+    assert.equal(systems.length, 2);
+  });
+});
+
+test("unknown row fields and model-written total rows are never silently accepted", async t => {
+  for (const rows of [[{ 商品: "苹果", 折扣: 3 }], [["苹果", 3, 2, null], ["合计", null, null, 6]]]) {
+    await withModelReplies(t, [{ ...fruitReply, rows }], async () => {
+      await assert.rejects(generation.createWorkbookFromRequest(fruitQuestion, requestId, now), /column header|data row/);
+    });
+    t.mock.restoreAll();
+  }
+});
