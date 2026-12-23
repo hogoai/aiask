@@ -31,6 +31,7 @@
 .ch-actions button { background: white; border: 1px solid var(--edge); flex: 1; min-height: 48px; font-weight: 560; }
 .ch-actions svg, .ch-day svg { color: var(--brand); width: 19px; }
 .ch section { margin: 26px 0; }
+.ch-manage { padding: 6px 0; color: var(--brand); font-size: 13px; font-weight: 600; letter-spacing: 0; }
 .ch h2 { justify-content: space-between; font-size: 17px; font-weight: 650; letter-spacing: -.025em; margin-bottom: 12px; }
 .ch time, .ch small, .ch section p { color: var(--muted); font-size: 12px; font-weight: 450; letter-spacing: normal; }
 .ch-day { padding: 16px 0; border: 1px solid var(--edge); border-radius: 17px; background: white; }

@@ -97,7 +97,7 @@ export default function Overview({ owner, now, notes, resume, busy, discuss }: {
         </Link>)}</div>
     </section>
     {owner && <Insights owner={owner} data={data} now={now} discuss={discuss}/>}
-    <section><h2>Continue working</h2>
+    <section><h2>Continue working{Boolean(recent?.length) && <Link className="ch-manage" href="/workspace?tab=conversations">All conversations</Link>}</h2>
       {!owner || recent === null ? <p>Conversation history unavailable.</p> : !recent ? <p>Loading conversations…</p>
         : !recent.length ? <p>Your recent conversations will appear here.</p>
         : recent.map(item => <button key={item.id} className="ch-recent" disabled={busy} onClick={() => resume(item.id)}>
