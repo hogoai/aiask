@@ -6,9 +6,12 @@ import { DocumentError } from "./visual-source";
 import { documentFieldsMissing, mergeDocumentEvidence, type PersistedDocumentAnalysis } from "./conversation-context";
 import { documentLineItemsNeedReanalysis } from "./financial-consistency";
 import { analyzeDocumentWithVerification } from "./document-verification";
+import { buildInvoiceExport } from "./invoice-export";
 
 type Supabase = Awaited<ReturnType<typeof createClient>>;
 type Analyzer = typeof analyzeDocument;
+/** A second read only starts while the request still has time for it. */
+const SECOND_READ_WITHIN_MS = 25_000;
 
 /** Prepare evidence from the selected private original without requiring an earlier chat analysis. */
 export async function prepareDirectSpreadsheetSource(
@@ -47,8 +50,21 @@ export async function prepareDirectSpreadsheetSource(
   if (error) throw error;
   if (!source || source.user_id !== owner || source.id !== documentId)
     throw new DocumentError(404, "The selected private document is no longer available to this account. Reopen it from Files.");
-  const checked = await analyzeDocumentWithVerification(supabase, owner, documentId, extractionQuestion([]), context, [], false, true,
+  const started = Date.now();
+  const read = (question: string) => analyzeDocumentWithVerification(supabase, owner, documentId, question, context, [], false, true,
     { title: source.title, fileName: source.file_name, now: options.now, analyze: options.analyze ?? analyzeDocument });
+  let checked = await read(extractionQuestion([]));
+  // The model sometimes describes a photographed invoice as a picture and
+  // returns no fields. One more read, told what to look for, usually finds them.
+  if (checked.document && !Object.values(checked.document.fields).some(Boolean) && !checked.document.lineItems.length &&
+      Date.now() - started < SECOND_READ_WITHIN_MS) {
+    const again = await read(extractionQuestion([]) + " A first read returned no fields. If the image shows a printed or written page, it is a document, not a photo: use kind \"document\" and give its fields.")
+      .catch(error => {
+        if (error instanceof DocumentError && [403, 404, 409].includes(error.status)) throw error;
+        return null;
+      });
+    if (again?.document && buildInvoiceExport([again.document])) checked = { ...again, reanalyzed: true };
+  }
   if (!checked.document) throw new DocumentError(502, "The selected document could not be converted into verified spreadsheet fields.");
   return { document: checked.document, reanalyzed: checked.reanalyzed, model: checked.analysis.model, usage: checked.analysis.usage };
 }

@@ -227,6 +227,21 @@ export function buildInvoiceExport(documents: readonly PersistedDocumentAnalysis
     fields, warnings: [...new Set(warnings)].slice(0, 20) };
 }
 
+const leftOutNote = {
+  en: (title: string) => `Not included: "${title}". No invoice or receipt data could be read from it.`,
+  zh: (title: string) => `未包含“${title}”：没有从中读出发票或收据信息。`,
+  de: (title: string) => `Nicht enthalten: „${title}“. Darin waren keine Rechnungs- oder Belegdaten lesbar.`,
+};
+
+/** One workbook from several files. A file without invoice data is named instead of stopping the others. */
+export function buildInvoiceBatch(documents: readonly PersistedDocumentAnalysis[], now = new Date(), language: "en" | "zh" | "de" = "en"): SpreadsheetExportSnapshot | null {
+  const usable = documents.filter(document => buildInvoiceExport([document], now, language));
+  const snapshot = buildInvoiceExport(usable, now, language);
+  if (!snapshot || usable.length === documents.length) return snapshot;
+  const notes = documents.filter(document => !usable.includes(document)).map(document => leftOutNote[language](document.title.slice(0, 120)));
+  return { ...snapshot, warnings: [...notes, ...snapshot.warnings].slice(0, 20) };
+}
+
 export function previewInvoiceExport(snapshot: SpreadsheetExportSnapshot, requestMessageId: string, generatedBytes?: Buffer): SpreadsheetPreview {
   const sizeBytes = (generatedBytes ?? generateSpreadsheetWorkbook(snapshot)).length;
   if (snapshot.kind === "table" && snapshot.table) {
