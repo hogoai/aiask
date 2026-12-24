@@ -192,7 +192,7 @@ export default function Home() {
             {m.wordDocument && <WordDocumentCard document={m.wordDocument}/>}
             {m.dataAnalysis && <AnalysisCard key={m.dataAnalysis.artifact.id} analysis={m.dataAnalysis}/>}
             {m.slideDeck && <SlideDeckCard key={m.slideDeck.artifact.id} deck={m.slideDeck}/>}
-            {m.emailDraft && <EmailDraftCard key={m.emailDraft.draft.id} draft={m.emailDraft} account={account.status === "ready" ? account.email : undefined} update={chat.updateEmail}/>}
+            {m.emailDraft && <EmailDraftCard key={m.emailDraft.draft.id} draft={m.emailDraft} replaced={chat.messages.slice(i + 1).some(later => (later.emailDraft?.draft.version ?? 0) > m.emailDraft!.draft.version)} account={account.status === "ready" ? account.email : undefined} update={chat.updateEmail}/>}
             {m.receipt && <small>{m.receipt}</small>}
             {m.detail && <details><summary>More details</summary><MarkdownContent content={m.detail}/></details>}</div></article>)}
         {chat.busy && <p role="status">{chat.progress ?? "Thinking…"}</p>}
