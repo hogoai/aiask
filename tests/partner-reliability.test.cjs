@@ -26,7 +26,7 @@ const snapshot = (message, prior) => plannerSnapshot(message, "Asia/Shanghai", n
 
 test("capability facts respect authorized coverage and avoid unrelated features", () => {
   const registry = systemCapabilities({ userPreferences: { notificationPermission: "denied" }, verifiedPlannerSources: ["tasks"] });
-  assert.equal(registry.length, 18);
+  assert.equal(registry.length, 19);
   assert.match(registry.find(item => item.name === "Email drafts").description, /never sends/);
   assert.equal(registry.find(item => item.name === "Word documents").inApp, true);
   assert.equal(registry.find(item => item.name === "Spreadsheets").inApp, true);

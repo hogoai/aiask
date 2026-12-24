@@ -13,12 +13,15 @@ export const BOX = {
   leftHeading: { x: 70, y: 136, w: 376, h: 50 }, rightHeading: { x: 514, y: 136, w: 376, h: 50 },
   leftBody: { x: 70, y: 194, w: 376, h: 278 }, rightBody: { x: 514, y: 194, w: 376, h: 278 },
   stats: { x: 48, y: 136, w: 864, h: 280 }, statsText: { x: 48, y: 434, w: 864, h: 50 },
+  chart: { x: 48, y: 122, w: 864, h: 306 }, chartText: { x: 48, y: 438, w: 864, h: 52 }, chartOnly: { x: 48, y: 122, w: 864, h: 362 },
   number: { x: 852, y: 500, w: 60, h: 22 },
 } satisfies Record<string, Box>;
 /** Circles that decorate the slides: x, y, diameter. */
 export const COVER_CIRCLES = [[740, -90, 380], [812, 330, 230]] as const;
 export const CONTENT_CIRCLE = [872, -56, 124] as const;
 export const BULLET_INDENT = 24;
+/** Size of the names and figures in a chart. */
+export const CHART_FONT = 14;
 export const CELL_PADDING = { x: 9, y: 6 };
 /** Space after a list item, as a share of the text size. */
 export const ITEM_GAP = 0.5;
@@ -33,7 +36,7 @@ export const STEP_SPACE = STEP_CIRCLE + 16;
 const SIZES = {
   cover: [48, 44, 40, 36, 32, 28], coverText: [24, 22, 20, 18, 16], title: [34, 32, 28, 24],
   body: [26, 24, 22, 20, 18, 16], card: [26, 24, 22, 20], heading: [24, 22, 20, 18, 16], column: [24, 22, 20, 18, 16, 14], table: [22, 20, 18, 16, 14],
-  value: [80, 72, 64, 56, 48, 40, 32, 28], label: [24, 22, 20, 18, 16], statsText: [16, 14],
+  value: [80, 72, 64, 56, 48, 40, 32, 28], label: [24, 22, 20, 18, 16], statsText: [16, 14], chartText: [20, 18, 16, 14],
 };
 export const DEFAULT_SIZE = { cover: 48, coverText: 24, title: 34, body: 26, heading: 24, column: 24 };
 
@@ -164,6 +167,10 @@ export function fitSlide(slide: Slide): SlideFit {
     const stats = statsFit(slide.stats, slide.text);
     return { ...base, fits: title.fits && stats.fits, titleFits: title.fits, title: title.size, text: stats.text, heading: stats.value, label: stats.label, cards: stats.cards };
   }
+  if (slide.layout === "chart") {
+    const text = inBox(SIZES.chartText, slide.text, BOX.chartText);
+    return { ...base, fits: title.fits && text.fits, titleFits: title.fits, title: title.size, text: text.size };
+  }
   const table = tableFit(slide.columns, slide.rows);
   return { ...base, fits: title.fits && table.fits, titleFits: title.fits, title: title.size, text: table.size, widths: table.widths, heights: table.heights };
 }
@@ -205,6 +212,10 @@ export function splitSlide(slide: Slide): Slide[] | null {
       ?? splitSlide({ layout: "bullets", title: slide.title, ordered: false, ...(slide.notes ? { notes: slide.notes } : {}),
         items: [...slide.stats.map(({ value, label }) => label.trim() ? `**${value.replace(/\*\*/g, "")}** ${label}` : value), ...(slide.text.trim() ? [slide.text] : [])] });
     if (parts?.[0]?.layout === "bullets") return parts;
+  } else if (slide.layout === "chart") {
+    // A long explanation follows on a slide of its own.
+    const rest = splitSlide({ layout: "bullets", title: slide.title, ordered: false, items: slide.text.split("\n").filter(item => item.trim()) });
+    parts = rest && [{ ...slide, text: "" }, ...rest];
   } else if (slide.layout === "table") {
     parts = pages(slide.rows, rows => fitSlide({ ...slide, rows }).fits)?.map(rows => ({ ...slide, rows })) ?? null;
   } else {

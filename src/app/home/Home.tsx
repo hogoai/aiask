@@ -7,6 +7,7 @@ import PlanCard from "./PlanCard";
 import SpreadsheetExportCard from "./SpreadsheetExportCard";
 import WordDocumentCard from "./WordDocumentCard";
 import SlideDeckCard from "./SlideDeckCard";
+import AnalysisCard from "./AnalysisCard";
 import EmailDraftCard from "./EmailDraftCard";
 import { spreadsheetUIEnabled } from "../../lib/ai/experimental-features";
 import Link from "next/link";
@@ -189,6 +190,7 @@ export default function Home() {
               save={() => void chat.savePlan(m.plan!, tasks)}/>}
             {spreadsheetUIEnabled() && m.spreadsheetPreview && m.spreadsheetConversationId && <SpreadsheetExportCard preview={m.spreadsheetPreview} conversationId={m.spreadsheetConversationId}/>}
             {m.wordDocument && <WordDocumentCard document={m.wordDocument}/>}
+            {m.dataAnalysis && <AnalysisCard key={m.dataAnalysis.artifact.id} analysis={m.dataAnalysis}/>}
             {m.slideDeck && <SlideDeckCard key={m.slideDeck.artifact.id} deck={m.slideDeck}/>}
             {m.emailDraft && <EmailDraftCard key={m.emailDraft.draft.id} draft={m.emailDraft} account={account.status === "ready" ? account.email : undefined} update={chat.updateEmail}/>}
             {m.receipt && <small>{m.receipt}</small>}

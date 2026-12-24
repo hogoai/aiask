@@ -126,7 +126,7 @@ export async function answerWordRequest(input: {
   }
   const wordAt = messages.findIndex(message => message.role === "assistant" && isWordSnapshot(message.metadata?.wordDocument));
   // Slides keep their design only in PowerPoint, so they are not rewritten as a plain PDF without saying so.
-  const latest = messages.find(message => message.metadata?.slideDeck || message.metadata?.wordDocument || message.metadata?.emailDraft || message.metadata?.spreadsheetPreview);
+  const latest = messages.find(message => message.metadata?.dataAnalysis || message.metadata?.slideDeck || message.metadata?.wordDocument || message.metadata?.emailDraft || message.metadata?.spreadsheetPreview);
   if (input.format === "pdf" && latest?.metadata?.slideDeck && question.length <= 80 && (requestsExport(question) || /ppt|powerpoint|幻灯片|演示文稿|\b(?:slides?|presentation|deck|folien|präsentation)\b/iu.test(question)))
     return local(slidesToPdf[language]);
   const candidate = wordAt < 0 ? undefined : messages[wordAt].metadata?.wordDocument;
@@ -134,7 +134,7 @@ export async function answerWordRequest(input: {
   // "Export it as PDF" means the email when that was written after the document.
   const exportsEmail = Boolean(requestsExport(question)) && newer.some(message => message.metadata?.emailDraft);
   const previous = !exportsEmail && isWordSnapshot(candidate) && candidate.artifact.ownerId === userId ? candidate : undefined;
-  if (!intent && (!previous || newer.some(message => message.metadata?.spreadsheetPreview || message.metadata?.emailDraft || message.metadata?.slideDeck))) return null;
+  if (!intent && (!previous || newer.some(message => message.metadata?.dataAnalysis || message.metadata?.spreadsheetPreview || message.metadata?.emailDraft || message.metadata?.slideDeck))) return null;
   const build = async (content: WordContent, format: DocumentFormat, requirements: WordRequirement[], sourceDocumentIds: string[], parent?: WordSnapshot["artifact"]) => {
     const createdAt = input.now.toISOString();
     const version = (parent?.version ?? 0) + 1;

@@ -160,6 +160,15 @@
 .ch-email textarea { min-height: 220px; max-height: 480px; field-sizing: content; resize: vertical; }
 .ch-email .ch-email-link { min-height: 32px; margin: 2px 0 0; padding: 0; border: 0; background: none; color: var(--brand-strong); font-size: 12px; overflow-wrap: anywhere; }
 .ch-email .ch-email-warn { color: #825421; font-size: 12px; overflow-wrap: anywhere; }
+.ch-analysis figure { margin: 0; padding: 12px 0; border-top: 1px solid var(--edge); }
+.ch-analysis header + figure { padding-top: 2px; border-top: 0; }
+.ch-analysis figcaption { display: grid; gap: 2px; margin-bottom: 8px; }
+.ch-analysis figcaption strong { color: var(--ink); font-size: 14px; }
+.ch-analysis figcaption span { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+.ch-analysis-chart { width: 100%; }
+.ch-analysis details { margin-top: 8px; }
+.ch-analysis summary { color: var(--muted); font-size: 12px; cursor: pointer; }
+.ch-analysis table { min-width: 0; }
 .ch-email .ch-word-actions a { display: inline-flex; align-items: center; gap: 6px; min-height: 38px; padding: 0 12px; border: 1px solid var(--edge); border-radius: 12px; background: var(--brand-faint); font-weight: 600; text-decoration: none; }
 .ch-email .ch-word-actions .ch-email-primary { background: var(--brand); border-color: var(--brand); color: #fff; }
 .ch-email > .ch-export-note { margin: 10px 0 0; }

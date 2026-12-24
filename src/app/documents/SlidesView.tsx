@@ -3,7 +3,8 @@
 import { useState, type CSSProperties, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { SLIDE_COLORS, type Slide, type SlideDeck } from "../../lib/documents/slides-contracts";
-import { BOX, BULLET_INDENT, CARD_PADDING, CELL_PADDING, CONTENT_CIRCLE, COVER_CIRCLES, SLIDE_WIDTH, STEP_CIRCLE, STEP_SPACE, fitSlide, lineHeight, type Box } from "../../lib/documents/slides-layout";
+import { BOX, BULLET_INDENT, CARD_PADDING, CELL_PADDING, CHART_FONT, CONTENT_CIRCLE, COVER_CIRCLES, SLIDE_WIDTH, STEP_CIRCLE, STEP_SPACE, fitSlide, lineHeight, type Box } from "../../lib/documents/slides-layout";
+import ChartView from "./ChartView";
 import { rightAlignedColumns } from "../../lib/documents/table-layout";
 import { wordRuns } from "../../lib/documents/word-contracts";
 import styles from "./slides-view.module.css";
@@ -26,7 +27,7 @@ function List({ box, size, gap, color, items, ordered, start = 1 }: { box: Box; 
 const circle = ([x, y, w]: readonly [number, number, number], background: string, key: number) =>
   <span key={key} className={styles.circle} aria-hidden="true" style={{ ...place({ x, y, w, h: w }), background }}/>;
 
-function SlidePage({ slide, color, number }: { slide: Slide; color: SlideDeck["color"]; number: number }) {
+function SlidePage({ slide, color, language, number }: { slide: Slide; color: SlideDeck["color"]; language: string; number: number }) {
   const [dark, main, tint, soft] = SLIDE_COLORS[color].map(value => `#${value}`);
   const fit = fitSlide(slide);
   if (slide.layout === "cover" || slide.layout === "closing") return <div className={styles.slide} style={{ background: dark }}>
@@ -47,6 +48,10 @@ function SlidePage({ slide, color, number }: { slide: Slide; color: SlideDeck["c
         <strong style={{ color: main, fontSize: at(fit.heading), lineHeight: lineHeight(stat.value) }}>{stat.value.replace(/\*\*/g, "")}</strong>
         <div style={{ fontSize: at(fit.label ?? 16), lineHeight: lineHeight(stat.label) }}><Runs text={stat.label}/></div></div>)}
       {slide.text.trim() && <Text box={BOX.statsText} size={fit.text} color="#22302c">{slide.text}</Text>}
+    </>}
+    {slide.layout === "chart" && <>
+      <div style={{ position: "absolute", ...place(slide.text.trim() ? BOX.chart : BOX.chartOnly) }}><ChartView chart={slide.chart} width={BOX.chart.w} height={slide.text.trim() ? BOX.chart.h : BOX.chartOnly.h} font={CHART_FONT} color={color} language={language} label={slide.title}/></div>
+      {slide.text.trim() && <Text box={BOX.chartText} size={fit.text} color="#22302c" align="center">{slide.text}</Text>}
     </>}
     {slide.layout === "bullets" && !fit.cards.length && <List box={BOX.body} gap={fit.gap} size={fit.text} color={main} items={slide.items} ordered={slide.ordered} start={slide.start}/>}
     {slide.layout === "columns" && (["left", "right"] as const).map(side => <div key={side}>
@@ -78,7 +83,7 @@ export default function SlidesView({ deck }: { deck: SlideDeck }) {
   const go = (step: number) => setIndex(current => Math.min(total - 1, Math.max(0, current + step)));
   return <div className={styles.view} role="group" aria-roledescription="slide preview" aria-label={deck.title} tabIndex={0}
     onKeyDown={event => { if (event.key === "ArrowRight" || event.key === "ArrowLeft") { event.preventDefault(); go(event.key === "ArrowRight" ? 1 : -1); } }}>
-    <div className={styles.frame} lang={deck.language}><SlidePage slide={slide} color={deck.color} number={index + 1}/></div>
+    <div className={styles.frame} lang={deck.language}><SlidePage slide={slide} color={deck.color} language={deck.language} number={index + 1}/></div>
     <div className={styles.pager}>
       <button type="button" onClick={() => go(-1)} disabled={index === 0} aria-label="Previous slide"><ChevronLeft size={18}/></button>
       <span role="status">Slide {index + 1} of {total}</span>
