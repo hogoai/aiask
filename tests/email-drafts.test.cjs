@@ -78,7 +78,8 @@ Module._load = function (request, ...args) {
 const { POST } = require("../src/app/api/ai/run/route.ts");
 const { PATCH } = require("../src/app/api/ai/conversations/[id]/email/route.ts");
 const { wordPlaceholders } = require("../src/lib/documents/word-contracts.ts");
-const { classifyEmailIntent, emailRecipients, isEmailSnapshot, mailLink, textPlaceholders } = require("../src/lib/email/email-contracts.ts");
+const { mailboxOf, classifyEmailIntent, emailRecipients, isEmailSnapshot, mailLink, textPlaceholders } = require("../src/lib/email/email-contracts.ts");
+const { buildEmailFile, headerText, emailFileName } = require("../src/lib/email/email-file.ts");
 const { normalizeEmail } = require("../src/lib/email/email-generation.ts");
 Module._load = load;
 if (loader) require.extensions[".ts"] = loader;
@@ -191,6 +192,7 @@ test("Invented statements are removed and unfinished parts are named", async t =
   assert.equal(result.emailDraft.content.body, email.body);
   assert.match(result.answer, /Nicht erledigt:\n- PDF anhängen: Anhänge/);
   assert.match(result.answer, /Telefonat und Frist/);
+  assert.match(result.answer, /Attach a file/);
 });
 
 test("A failed check keeps the draft and says so, and paragraphs survive a removal", async t => {
@@ -216,4 +218,38 @@ test("An email can be turned into a PDF and does not replace an older document",
   const pdf = await (await send("Als PDF exportieren", first.conversationId)).json();
   assert.equal(pdf.wordDocument?.format, "pdf", JSON.stringify(pdf));
   assert.ok(JSON.stringify(calls[0].input.conversation).includes("Fotos des neuen Modells"));
+});
+
+test("Each address leads to its own mailbox", () => {
+  for (const [address, kind, url] of [["a@gmx.de", "gmx", "https://www.gmx.net/"], ["a@gmx.at", "gmx", "https://www.gmx.at/"], ["A@WEB.DE", "webde", "https://web.de/"],
+    ["a@hotmail.com", "outlook"], ["a@outlook.de", "outlook"], ["a@live.co.uk", "outlook"], ["a@googlemail.com", "gmail"]]) {
+    assert.equal(mailboxOf(address).kind, kind, address);
+    assert.equal(mailboxOf(address).url, url, address);
+  }
+  for (const address of ["a@firma.de", "a@notgmx.de", "a@gmx.de.example.com", "a@web.de.example", "", "gmx.de"]) assert.equal(mailboxOf(address), null, address);
+  const link = new URL(mailLink("outlook", { ...email, to: "x@example.com", subject: "A & B", body: "Zeile 1\nZeile 2" }, "").url);
+  assert.equal(link.origin, "https://outlook.live.com");
+  assert.deepEqual(["to", "subject", "body"].map(key => link.searchParams.get(key)), ["x@example.com", "A & B", "Zeile 1\nZeile 2"]);
+});
+
+test("A draft file carries text and attachments unchanged and no foreign header", () => {
+  const bytes = Uint8Array.from({ length: 70_000 }, (_, index) => index * 7 % 256);
+  const subject = "Bewerbung für die Stelle 🙂 " + "关于德国展会的演示文稿".repeat(4);
+  const body = "Hallo <Anna> & Co,\n\n中文 ÄÖÜ\n.\nEnde";
+  const made = buildEmailFile({ ...email, to: "Anna <anna@example.com>; b@example.com", cc: "kaputt@", subject, body }, "me@gmx.de\r\nBcc: x@example.com",
+    [{ name: "Präsentation 展会 (1).pptx", type: "application/vnd.openxmlformats-officedocument.presentationml.presentation", bytes }, { name: 'a"\r\nX: y.pdf', type: "application/pdf", bytes: bytes.slice(0, 5) }], "test");
+  assert.ok(made.startsWith("X-Unsent: 1\r\nTo: anna@example.com,\r\n b@example.com\r\nSubject: "));
+  assert.ok(!/^(?:Bcc|Cc|From|X):/m.test(made), "no injected or empty header");
+  assert.ok(/^[\x20-\x7e\r\n]*$/.test(made) && !/[^\r]\n/.test(made) && made.split("\r\n").every(line => line.length <= 200));
+  const decode = part => Buffer.from(part, "base64");
+  const heading = /Subject: ([^]*?)\r\nMIME/.exec(made)[1];
+  assert.equal(heading.split("\r\n ").map(part => decode(/^=\?UTF-8\?B\?(.+)\?=$/.exec(part)[1]).toString()).join(""), subject);
+  assert.ok(heading.split("\r\n ").every(part => part.length <= 75 && !decode(part.slice(10, -2)).toString().includes("\ufffd")));
+  const parts = made.split(/--aiask-(?:mixed|text)-test(?:--)?\r\n/).filter(part => part.includes("base64")).map(part => decode(part.split("\r\n\r\n")[1]));
+  assert.equal(parts[0].toString(), body.replace(/\n/g, "\r\n"));
+  assert.match(parts[1].toString(), /Hallo &lt;Anna&gt; &amp; Co,<br>/);
+  assert.ok(parts[2].equals(Buffer.from(bytes)) && parts[3].equals(Buffer.from(bytes.slice(0, 5))));
+  assert.ok(made.includes("filename*=UTF-8''Pr%C3%A4sentation%20%E5%B1%95%E4%BC%9A%20%281%29.pptx"));
+  assert.equal(headerText("Plain subject"), "Plain subject");
+  assert.equal(emailFileName("Re: A/B?"), "Re- A-B-.eml");
 });
