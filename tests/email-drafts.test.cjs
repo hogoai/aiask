@@ -80,6 +80,7 @@ const { PATCH } = require("../src/app/api/ai/conversations/[id]/email/route.ts")
 const { wordPlaceholders } = require("../src/lib/documents/word-contracts.ts");
 const { mailboxOf, classifyEmailIntent, emailRecipients, isEmailSnapshot, mailLink, textPlaceholders } = require("../src/lib/email/email-contracts.ts");
 const { buildEmailFile, headerText, emailFileName } = require("../src/lib/email/email-file.ts");
+const { chosenFileIds, rememberFileIds } = require("../src/lib/email/attachment-choices.ts");
 const { normalizeEmail } = require("../src/lib/email/email-generation.ts");
 Module._load = load;
 if (loader) require.extensions[".ts"] = loader;
@@ -252,4 +253,27 @@ test("A draft file carries text and attachments unchanged and no foreign header"
   assert.ok(made.includes("filename*=UTF-8''Pr%C3%A4sentation%20%E5%B1%95%E4%BC%9A%20%281%29.pptx"));
   assert.equal(headerText("Plain subject"), "Plain subject");
   assert.equal(emailFileName("Re: A/B?"), "Re- A-B-.eml");
+});
+
+test("Attachments survive a reload and move on to the next version", t => {
+  const before = globalThis.window, stored = new Map();
+  t.after(() => { globalThis.window = before; });
+  globalThis.window = { localStorage: { getItem: key => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, value) } };
+  const draft = (id, version, conversationId = "c1") => ({ id, version, conversationId });
+  assert.deepEqual(chosenFileIds(draft("d1", 1)), []);
+  rememberFileIds(draft("d1", 1), ["f1"]);
+  assert.deepEqual(chosenFileIds(draft("d1", 1)), ["f1"]);
+  assert.deepEqual(chosenFileIds(draft("d2", 2)), ["f1"], "a new version takes them over");
+  assert.deepEqual(chosenFileIds(draft("x1", 2, "c2")), [], "another conversation does not");
+  rememberFileIds(draft("d2", 2), []);
+  rememberFileIds(draft("d1", 1), ["f1", "f2"]);
+  assert.deepEqual(chosenFileIds(draft("d2", 2)), [], "a removed file stays removed");
+  assert.deepEqual(chosenFileIds(draft("d3", 3)), [], "the version just before counts, not the last one changed");
+  for (let index = 0; index < 60; index++) rememberFileIds(draft("n" + index, 1, "n" + index), ["f"]);
+  assert.equal(JSON.parse([...stored.values()][0]).length, 40);
+  stored.set([...stored.keys()][0], '[{"draftId":1},null]');
+  assert.deepEqual(chosenFileIds(draft("d1", 1)), []);
+  globalThis.window = { localStorage: { getItem() { throw new Error("blocked"); }, setItem() { throw new Error("blocked"); } } };
+  rememberFileIds(draft("d9", 1, "c9"), ["f9"]);
+  assert.deepEqual(chosenFileIds(draft("d9", 1, "c9")), ["f9"], "works without storage");
 });

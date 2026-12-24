@@ -432,7 +432,8 @@ test("orders without a verb are understood, remarks about a file are not", () =>
     "5min Vortrag über Arbeitslosenversicherung Fach Wirtschaft\nVortrag in ppt oder pdf und stichpunkte für vortragen\nCoole Pixel Design",
     "PPT zum Thema Klimawandel, 8 Folien", "一份关于新能源汽车的PPT，8页", "PPT：关于德国展会", "A 5 minute talk about bees as slides"])
     assert.equal(classifySlidesIntent(order), "write", order);
-  for (const remark of ["Der Vortrag über Bienen ist als PPT im Anhang", "I have a talk about bees as slides", "这份关于展会的PPT讲了什么", "总结关于展会的PPT", "Ich habe den Vortrag als PPT bekommen", "Wie lang ist die PPT über Bienen?"])
+  assert.equal(classifySlidesIntent("5min Vortrag über Leihräder als PPT, 5 Folien, mit einem Ja/Nein-Ablaufdiagramm: Ist das Rad beschädigt?"), "write");
+  for (const remark of ["Ist der Vortrag als PPT da: ja oder nein?", "Der Vortrag über Bienen ist als PPT im Anhang", "I have a talk about bees as slides", "这份关于展会的PPT讲了什么", "总结关于展会的PPT", "Ich habe den Vortrag als PPT bekommen", "Wie lang ist die PPT über Bienen?"])
     assert.notEqual(classifySlidesIntent(remark), "write", remark);
 });
 
