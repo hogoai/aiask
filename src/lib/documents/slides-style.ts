@@ -198,17 +198,17 @@ function hills() {
     { kind: "path" as const, name: "Earth", box: { x: 0, y: 510, w: 960, h: 30 }, d: "M0 0L960 0L960 30L0 30Z", fill: "soft" as const }];
 }
 
-/** Decoration of a cover or closing slide, or of the slides between them. */
+/** Decoration of a cover or closing slide, or of the slides between them. On a cover it stays clear of coverBoxes. */
 export function decoration(style: SlideStyle, cover: boolean): SceneItem[] {
   if (style === "classic") return [];
   if (style === "modern") return cover
-    ? [dot("Circle 1", 640, 40, 460, "main"), dot("Circle 2", 596, 64, 96, "a1"), dot("Circle 3", 838, 388, 190, "a2"), dot("Circle 4", 640, 418, 64, "a3"), dot("Ring", 566, 330, 44, undefined, "soft", 5)]
+    ? [dot("Circle 1", 640, 40, 460, "main"), dot("Circle 2", 612, 64, 96, "a1"), dot("Circle 3", 838, 388, 190, "a2"), dot("Circle 4", 640, 418, 64, "a3"), dot("Ring", 566, 464, 44, undefined, "soft", 5)]
     : [dot("Dot 1", 876, 28, 36, "main"), dot("Dot 2", 852, 58, 18, "a1"), dot("Dot 3", 908, 70, 12, "a2")];
   if (style === "playful") return cover
     ? [dot("Shape 1", 650, 60, 420, "soft"), dot("Shape 2", 846, -60, 190, "a1"), dot("Shape 3", 604, 420, 170, "a2"), dot("Shape 4", 876, 430, 130, "a3"), dot("Shape 5", 590, 60, 40, "a4"), dot("Shape 6", 30, 480, 26, "a1"), dot("Shape 7", 84, 40, 18, "a3"), dot("Shape 8", 470, 486, 16, "soft")]
     : [dot("Shape 1", 874, -46, 140, "a1"), dot("Shape 2", 846, 60, 26, "a2"), dot("Shape 3", -44, 492, 92, "a3"), dot("Shape 4", 60, 508, 16, "main")];
   if (style === "dark") return cover
-    ? [dot("Glow", 640, 90, 360, "surface"), dot("Ring 1", 600, 50, 440, undefined, "soft", 1.5), dot("Ring 2", 670, 120, 300, undefined, "main", 3), dot("Ring 3", 556, 6, 528, undefined, "surface", 1.5), dot("Point 1", 652, 92, 18, "a1"), dot("Point 2", 912, 392, 24, "a2"), dot("Point 3", 616, 330, 12, "a3")]
+    ? [dot("Glow", 640, 90, 360, "surface"), dot("Ring 1", 625, 75, 390, undefined, "soft", 1.5), dot("Ring 2", 670, 120, 300, undefined, "main", 3), dot("Ring 3", 612, 62, 416, undefined, "surface", 1.5), dot("Point 1", 664, 114, 18, "a1"), dot("Point 2", 912, 392, 24, "a2"), dot("Point 3", 616, 330, 12, "a3")]
     : [dot("Ring 1", 850, -70, 180, undefined, "soft", 1.5), dot("Ring 2", 880, -40, 120, undefined, "main", 2), dot("Point 1", 852, 48, 12, "a1"), dot("Point 2", 926, 98, 8, "a2")];
   if (style === "elegant") return cover
     ? [{ kind: "path", name: "Frame", box: { x: 24, y: 24, w: 912, h: 492 }, d: "M0 0L912 0L912 492L0 492Z", line: "soft", width: 1 }, dot("Medallion", 664, 158, 224, undefined, "soft", 1), dot("Medallion inside", 676, 170, 200, "main")]
