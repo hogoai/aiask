@@ -282,6 +282,13 @@ test("every kind of chart is drawn completely, also in a narrow place", () => {
       else assert.ok(mark.text && Number.isFinite(mark.x) && mark.x >= -1 && mark.x <= width + 1 && mark.y >= 0 && mark.y <= height, `${name} ${width} ${JSON.stringify(mark)}`);
     if (name === "rose") for (const figure of ["120,5", "30"]) assert.ok(marks.some(mark => mark.kind === "text" && `${mark.text} ${mark.rest ?? ""}`.includes(figure)), `${width} ${figure}`);
   }
+  // The shares in a doughnut fit inside its ring.
+  for (const width of [240, 360, 600]) {
+    const { marks } = drawChart({ type: "doughnut", categories: ["A", "B", "C"], series: [{ name: "x", values: [53.2, 38, 8.8] }], unit: "" }, { width, height: chartHeight(charts.doughnut, width, 14), font: 14, colors: ["#111111", "#222222", "#333333"], language: "en" });
+    const [, radius, hole] = marks.find(mark => mark.kind === "path").d.match(/A([\d.]+),.*?L.*?A([\d.]+),/).map(Number);
+    if (marks.some(mark => mark.text === "53.2%")) assert.ok(radius - hole >= 14 * 0.6 * "53.2%".length, `${width}: ${radius} ${hole}`);
+    else assert.ok(marks.some(mark => mark.text === "A" && mark.rest === "53.2%"), String(width));
+  }
   // The area of a petal shows its value: a quarter of the value has half the radius.
   const petals = drawChart({ type: "rose", categories: ["A", "B", "C"], series: [{ name: "x", values: [100, 25, 100] }], unit: "" }, { width: 600, height: 300, font: 12, colors: ["#111111", "#222222", "#333333"], language: "en" }).marks.filter(mark => mark.kind === "path");
   const radius = mark => { const points = [...mark.d.matchAll(/(-?[\d.]+),(-?[\d.]+)/g)].map(match => [Number(match[1]), Number(match[2])]); return Math.hypot(points[1][0] - points[0][0], points[1][1] - points[0][1]); };
