@@ -78,7 +78,7 @@ Module._load = function (request, ...args) {
 const { POST } = require("../src/app/api/ai/run/route.ts");
 const { PATCH } = require("../src/app/api/ai/conversations/[id]/email/route.ts");
 const { wordPlaceholders } = require("../src/lib/documents/word-contracts.ts");
-const { mailboxOf, classifyEmailIntent, emailRecipients, isEmailSnapshot, mailLink, textPlaceholders } = require("../src/lib/email/email-contracts.ts");
+const { attachedKinds, sendsFile, mailboxOf, classifyEmailIntent, emailRecipients, isEmailSnapshot, mailLink, textPlaceholders } = require("../src/lib/email/email-contracts.ts");
 const { buildEmailFile, headerText, emailFileName } = require("../src/lib/email/email-file.ts");
 const { chosenFileIds, rememberFileIds } = require("../src/lib/email/attachment-choices.ts");
 const { normalizeEmail } = require("../src/lib/email/email-generation.ts");
@@ -255,6 +255,42 @@ test("A draft file carries text and attachments unchanged and no foreign header"
   assert.equal(emailFileName("Re: A/B?"), "Re- A-B-.eml");
 });
 
+test("Sending a finished file is an email, making one is not", () => {
+  for (const q of ["把这个PPT作为附件 发给老师：teacher@schule.de", "把刚生成的PPT发给 a@b.de", "请把这份PDF发给我的老师", "把它转发到 a@b.de", "Send this presentation to anna@example.com", "Please send the PDF to my teacher",
+    "Schick die Präsentation an anna@example.com", "Sende das Dokument an meinen Lehrer"]) { assert.ok(sendsFile(q), q); assert.equal(classifyEmailIntent(q), "write", q); }
+  for (const q of ["做一个PPT发给老师 a@b.de", "把PPT发给我", "把这份文件翻译成英文发给 a@b.de", "提醒我明天把PPT发给 a@b.de", "怎么把PPT发给老师", "我昨天把PPT发给了 a@b.de", "把这份文件的发票号找出来", "PPT发给谁比较好",
+    "Create a PDF and send it to a@b.de", "Send me the PDF", "Schick mir die Präsentation", "What did I send to a@b.de?", "发票总额是多少", "anna@mail.com 是谁"]) assert.ok(!sendsFile(q), q);
+  for (const [q, kinds] of [["把这个PPT作为附件发给 a@b.de", ["pptx"]], ["写封邮件，附件为刚生成的PPT和Word", ["pptx", "docx"]], ["把它转发到 a@b.de", ["any"]], ["写封邮件给房东，附上照片", []], ["写封邮件，不要附件，介绍这个PPT", []],
+    ["Write an email and attach the PDF", ["pdf"]], ["写一封邮件介绍这个PPT", []], ["Schreib eine E-Mail mit dem Excel im Anhang", ["xlsx"]]]) assert.deepEqual(attachedKinds(q), kinds, q);
+});
+
+test("A file made in the conversation is attached to the draft that sends it", async t => {
+  const calls = model(t, { action: "create", email }, clean);
+  const { conversationId } = await (await send("写一封德语邮件给媒体部门")).json();
+  assert.equal(calls.length, 2);
+  const made = (title, version) => {
+    const id = crypto.randomUUID(), createdAt = new Date(clock += 1000).toISOString();
+    db.ai_conversation_messages.push({ id: crypto.randomUUID(), user_id: owner, conversation_id: conversationId, role: "assistant", status: "completed", content: "Fertig", created_at: createdAt, metadata: { slideDeck: {
+      version: 1, content: { title, language: "zh", color: "blue", slides: [{ layout: "cover", title, text: "" }] }, requirements: [], fileName: title + ".pptx", sourceDocumentIds: [],
+      artifact: { id, ownerId: owner, conversationId, requestMessageId: crypto.randomUUID(), version, createdAt } } } });
+    return id;
+  };
+  made("旧资料", 1);
+  const newest = made("数学资料", 1);
+  t.mock.restoreAll();
+  const next = model(t, { action: "create", email: { ...email, to: "teacher@schule.de", subject: "数学资料", language: "zh", body: "老师您好：\n\n附件是数学资料。\n\n[您的姓名]" } }, clean);
+  const sent = await (await send("把这个PPT作为附件 发给老师：teacher@schule.de", conversationId)).json();
+  assert.ok(isEmailSnapshot(sent.emailDraft), JSON.stringify(sent));
+  assert.deepEqual([sent.emailDraft.draft.fileIds, sent.emailDraft.draft.newFileIds], [[newest], [newest]]);
+  assert.equal(sent.emailDraft.content.to, "teacher@schule.de");
+  assert.deepEqual(next[0].input.attachments, ["数学资料.pptx"]);
+  assert.match(sent.answer, /附件：已在下面的卡片里选好“数学资料”（PowerPoint）/);
+  t.mock.restoreAll();
+  model(t, { action: "revise", email: { ...sent.emailDraft.content, body: "尊敬的老师：\n\n附件是数学资料。\n\n[您的姓名]" } }, clean);
+  const revised = await (await send("语气再正式一点", conversationId)).json();
+  assert.deepEqual([revised.emailDraft.draft.fileIds, revised.emailDraft.draft.newFileIds], [[newest], undefined], "a new version keeps the file");
+});
+
 test("Attachments survive a reload and move on to the next version", t => {
   const before = globalThis.window, stored = new Map();
   t.after(() => { globalThis.window = before; });
@@ -269,6 +305,9 @@ test("Attachments survive a reload and move on to the next version", t => {
   rememberFileIds(draft("d1", 1), ["f1", "f2"]);
   assert.deepEqual(chosenFileIds(draft("d2", 2)), [], "a removed file stays removed");
   assert.deepEqual(chosenFileIds(draft("d3", 3)), [], "the version just before counts, not the last one changed");
+  assert.deepEqual(chosenFileIds({ ...draft("s1", 1, "c3"), fileIds: ["f7"], newFileIds: ["f7"] }), ["f7"], "files named by the server are there from the start");
+  assert.deepEqual(chosenFileIds({ ...draft("d3", 3), fileIds: ["f1"] }), [], "the server does not bring a removed file back");
+  assert.deepEqual(chosenFileIds({ ...draft("d3", 3), fileIds: ["f1", "f8"], newFileIds: ["f8"] }), ["f8"], "a file asked for now is added");
   for (let index = 0; index < 60; index++) rememberFileIds(draft("n" + index, 1, "n" + index), ["f"]);
   assert.equal(JSON.parse([...stored.values()][0]).length, 40);
   stored.set([...stored.keys()][0], '[{"draftId":1},null]');
