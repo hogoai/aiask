@@ -82,7 +82,7 @@ const files = require("../src/lib/documents/generated-files.ts");
 const { classifySlidesIntent, isSlideDeck, isSlideSnapshot } = require("../src/lib/documents/slides-contracts.ts");
 const { fitSlide, splitSlide } = require("../src/lib/documents/slides-layout.ts");
 const { generateSlidesFile, readSlidesFile, validateSlidesBytes } = require("../src/lib/documents/slides-file.ts");
-const { normalizeDeck, removeFromDeck } = require("../src/lib/documents/slides-generation.ts");
+const { enliven, normalizeDeck, removeFromDeck } = require("../src/lib/documents/slides-generation.ts");
 const slidesRequest = require("../src/lib/documents/slides-request.ts");
 Module._load = load;
 if (loader) require.extensions[".ts"] = loader;
@@ -346,4 +346,83 @@ test("a Chinese request is not answered with a German presentation", async t => 
   const named = await (await send("用德语做一份关于销售的 PPT")).json();
   assert.equal(named.slideDeck.content.slides[1].title, "Der Umsatz steigt");
   assert.equal(more.length, 2);
+});
+
+const styled = [
+  { layout: "cover", title: "Größe & Übung", text: "Fach Wirtschaft", icon: "heart" },
+  { layout: "cards", title: "Drei Begriffe", items: [{ title: "Pflicht", text: "Fast alle sind versichert", icon: "shield" }, { title: "Gesetz", text: "SGB III", icon: "book-open" }, { title: "Träger", text: "" }], notes: "Langsam sprechen" },
+  { layout: "process", title: "Wer hat Anspruch?", start: 2, items: [{ title: "Gemeldet?", text: "persönlich", otherwise: "Erst melden" }, { title: "Geld", text: "jeden Monat" }] },
+  { layout: "process", title: "Drei Schritte", items: [{ title: "Melden", text: "früh", icon: "calendar" }, { title: "Antrag", text: "" }, { title: "Suchen", text: "aktiv" }] },
+  { layout: "timeline", title: "Geschichte", items: [{ label: "1927", title: "Gesetz", text: "Start" }, { label: "1998", title: "SGB III", text: "" }] },
+  { layout: "compare", title: "Zwei Wege", left: "ALG I", right: "Grundsicherung", rows: [{ label: "Geld aus", left: "Beiträgen", right: "Steuern" }, { label: "Dauer", left: "begrenzt", right: "unbegrenzt" }] },
+  { layout: "stats", title: "Zahlen", stats: [{ value: "2,6 %", label: "vom Lohn" }, { value: "39 €", label: "Anteil" }], text: "Beispiel" },
+  { layout: "columns", title: "Beide Seiten", left: { heading: "Pro", items: ["A"] }, right: { heading: "Contra", items: ["B"] } },
+  { layout: "closing", title: "Danke!", text: "", icon: "trophy" },
+];
+
+test("every look keeps the content of the new layouts in the file", async () => {
+  for (const style of ["modern", "playful", "dark", "elegant", "pixel"]) {
+    const content = { title: "Vortrag", language: "de", color: "blue", style, slides: styled };
+    assert.ok(isSlideDeck(content));
+    assert.ok(styled.every(slide => splitSlide(slide, style)?.length === 1), style);
+    const bytes = await generateSlidesFile(content, "2026-12-24T10:00:00.000Z");
+    await validateSlidesBytes(content, bytes);
+    const back = await readSlidesFile(bytes);
+    assert.equal(back.style, style);
+    assert.equal(back.color, "blue");
+    assert.deepEqual(back.slides, styled, style);
+  }
+});
+
+test("a presentation without a style looks as before", async () => {
+  const content = { title: "Alt", language: "de", color: "green", slides: [{ layout: "cover", title: "Alt", text: "" }, { layout: "bullets", title: "Punkte", ordered: false, items: ["Eins", "Zwei"] }] };
+  const zip = await JSZip.loadAsync(await generateSlidesFile(content, "2026-12-24T10:00:00.000Z"));
+  assert.match(await zip.file("ppt/theme/theme1.xml").async("string"), /name="AIASK green"/);
+  assert.equal((await readSlidesFile(await generateSlidesFile(content, "2026-12-24T10:00:00.000Z"))).style, undefined);
+});
+
+test("diagrams that are too long continue on another slide", () => {
+  const steps = Array.from({ length: 12 }, (_, index) => ({ title: `Schritt ${index + 1}`, text: "Eine kurze Erklärung zu diesem Schritt" }));
+  const parts = splitSlide({ layout: "process", title: "Ablauf", items: steps }, "modern");
+  assert.ok(parts.length > 1);
+  assert.deepEqual(parts.flatMap(part => part.items), steps);
+  assert.equal(parts[1].start, parts[0].items.length + 1);
+  const long = "Ein sehr langer Satz mit vielen Worten. ".repeat(14).trim();
+  const list = splitSlide({ layout: "cards", title: "Lang", items: [{ title: "Eins", text: long }, { title: "Zwei", text: long }, { title: "Drei", text: long }] }, "modern");
+  assert.ok(list.every(part => fitSlide(part, "modern").fits));
+  assert.ok(JSON.stringify(list).includes("Drei"));
+});
+
+test("answers of the model become valid diagrams", () => {
+  const value = { title: "T", language: "de", style: "PIXEL", color: "blue", slides: [{ layout: "cover", title: "T", text: "", icon: "no-such-icon" },
+    { layout: "cards", title: "Karten", items: [{ icon: "Shield", title: "**Pflicht**", text: "x" }, "**Gesetz:** SGB III"] },
+    { layout: "timeline", title: "Ohne Datum", items: [{ title: "A", text: "" }, { title: "B", text: "" }] },
+    { layout: "compare", title: "V", left: { heading: "L" }, right: "R", rows: [["Preis", "1", "2"]] }] };
+  const result = normalizeDeck(value, new Map(), [], "modern");
+  assert.equal(result.style, "pixel");
+  assert.equal(result.slides[0].icon, undefined);
+  assert.deepEqual(result.slides[1].items, [{ title: "Pflicht", text: "x", icon: "shield" }, { title: "Gesetz", text: "SGB III" }]);
+  assert.equal(result.slides[2].layout, "process");
+  assert.deepEqual(result.slides[3].rows, [{ label: "Preis", left: "1", right: "2" }]);
+  assert.equal(normalizeDeck({ ...value, style: "none" }, new Map(), [], "modern").style, "modern");
+  assert.equal("style" in normalizeDeck({ ...value, style: undefined }), false);
+});
+
+test("only the first list of key phrases stays a list", () => {
+  const points = title => ({ layout: "bullets", title, ordered: false, items: ["**Eins:** a", "**Zwei:** b", "**Drei:** c"] });
+  const result = enliven({ title: "T", language: "de", color: "blue", style: "modern", slides: [points("A"), points("B"), { ...points("C"), items: ["Eins", "Zwei", "Drei"] }] });
+  assert.deepEqual(result.slides.map(slide => slide.layout), ["bullets", "cards", "bullets"]);
+  assert.deepEqual(result.slides[1].items[0], { title: "Eins", text: "a" });
+});
+
+test("a new presentation gets a look, a changed one keeps its own, and changeable facts are named", async t => {
+  const plain = { ...deck, style: undefined };
+  const calls = model(t, { action: "create", deck: plain, verify: ["Beitragssatz 2,6 % (Stand 2026)"] }, { requirements: [met("PPT")], unsupported: [] },
+    { action: "revise", deck: plain }, { requirements: [met("PPT")], unsupported: [] });
+  const created = await (await send("做一份德语PPT")).json();
+  assert.equal(created.slideDeck.content.style, "modern");
+  assert.match(created.answer, /使用前请核对[\s\S]*2,6 %/);
+  const revised = await (await send("把标题改短一点", created.conversationId)).json();
+  assert.equal(revised.slideDeck.content.style, "modern");
+  assert.equal(calls[2].input.previousDeck.style, "modern");
 });
