@@ -1,31 +1,13 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
 import { BarChart3 } from "lucide-react";
 import type { AnalysisSnapshot } from "../../lib/analysis/analysis-contracts";
-import { exactFigure, isRound, type Chart } from "../../lib/analysis/chart-contracts";
-import ChartView from "../documents/ChartView";
+import { exactFigure, isRound } from "../../lib/analysis/chart-contracts";
+import { SizedChart } from "../documents/ChartView";
 
 const words = {
   zh: { data: "查看图中数据", share: "占比", name: "项目" }, de: { data: "Daten im Diagramm", share: "Anteil", name: "Eintrag" }, en: { data: "Data in this chart", share: "Share", name: "Entry" },
 };
-
-/** Drawn at its real width, so that the text stays readable on a phone. */
-function SizedChart({ chart, language, label }: { chart: Chart; language: string; label: string }) {
-  const box = useRef<HTMLDivElement>(null);
-  const [width, setWidth] = useState(0);
-  useEffect(() => {
-    if (!box.current) return;
-    const observer = new ResizeObserver(([entry]) => setWidth(Math.round(entry.contentRect.width)));
-    observer.observe(box.current);
-    return () => observer.disconnect();
-  }, []);
-  const several = chart.series.length > 1;
-  const height = chart.type === "bar" ? Math.max(120, chart.categories.length * (several ? 14 + chart.series.length * 15 : 32) + (several ? 60 : 10))
-    : isRound(chart.type) ? Math.max(180, Math.min(260, width * 0.42)) : Math.max(220, Math.min(320, width * 0.5));
-  return <div ref={box} className="ch-analysis-chart" style={{ height }}>
-    {width > 0 && <ChartView chart={chart} width={width} height={height} font={12} color="green" language={language} label={label} interactive/>}</div>;
-}
 
 export default function AnalysisCard({ analysis }: { analysis: AnalysisSnapshot }) {
   const { language } = analysis;

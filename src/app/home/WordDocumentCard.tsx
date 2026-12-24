@@ -3,15 +3,17 @@
 import { useState, type ReactNode } from "react";
 import Link from "next/link";
 import { Download, FileText } from "lucide-react";
+import { SizedChart } from "../documents/ChartView";
 import { wordFormat, wordRuns, type WordBlock, type WordSnapshot } from "../../lib/documents/word-contracts";
 
 function Runs({ text }: { text: string }): ReactNode {
   return wordRuns(text).map((run, index) => run.bold ? <strong key={index}>{run.text}</strong> : <span key={index}>{run.text}</span>);
 }
 
-function Block({ block }: { block: WordBlock }) {
+function Block({ block, language }: { block: WordBlock; language: string }) {
   if (block.type === "pagebreak") return <hr aria-label="Page break"/>;
   if (block.type === "heading") return <p className={"ch-word-h" + block.level}>{block.text}</p>;
+  if (block.type === "chart") return <div className="ch-word-chart"><p className="ch-word-h3">{block.title}</p><SizedChart chart={block.chart} language={language} label={block.title}/></div>;
   if (block.type === "paragraph") return <p style={block.align ? { textAlign: block.align } : undefined}><Runs text={block.text}/></p>;
   if (block.type === "list") {
     const items = block.items.map((item, index) => <li key={index}><Runs text={item}/></li>);
@@ -57,7 +59,7 @@ export default function WordDocumentCard({ document: snapshot }: { document: Wor
     <header><FileText size={18}/><strong>{content.title}</strong><span>{label}{artifact.version > 1 ? ` · Version ${artifact.version}` : ""}</span></header>
     <div className="ch-word-page" lang={content.language} tabIndex={0} role="region" aria-label="Document preview">
       {content.showTitle && <p className="ch-word-title">{content.title}</p>}
-      {content.blocks.map((block, index) => <Block key={index} block={block}/>)}
+      {content.blocks.map((block, index) => <Block key={index} block={block} language={content.language}/>)}
     </div>
     {error && <p role="alert">{error}</p>}
     <div className="ch-word-actions">

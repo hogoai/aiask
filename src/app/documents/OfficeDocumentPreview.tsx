@@ -1,7 +1,10 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { LoaderCircle } from "lucide-react";
+import type { Chart } from "../../lib/analysis/chart-contracts";
+import { SizedChart } from "./ChartView";
 
 const PREVIEW_MAX_ROWS = 100;
 const PREVIEW_MAX_COLUMNS = 30;
@@ -35,6 +38,7 @@ export default function OfficeDocumentPreview({ file, fileName, mimeType, onFail
   const [activeSheet, setActiveSheet] = useState(0);
   const [renderedSheet, setRenderedSheet] = useState<RenderedSheet | null>(null);
   const [wordReady, setWordReady] = useState(false);
+  const [charts, setCharts] = useState<Array<{ title: string; chart: Chart; place: Element }>>([]);
   const [stage, setStage] = useState("preparing");
   const largeFile = file.size > 5 * 1024 * 1024;
 
@@ -65,6 +69,16 @@ export default function OfficeDocumentPreview({ file, fileName, mimeType, onFail
             useBase64URL: true,
             renderAltChunks: false,
           });
+          // The Word renderer leaves charts out. Those that AIASK made are drawn in their places.
+          const places = [...wordElement.querySelectorAll("p")].filter(item => item.classList.contains("aiask-docx-preview_chart"));
+          if (active && places.length) {
+            const { readWordCharts } = await import("../../lib/documents/chart-shapes");
+            const found = await file.arrayBuffer().then(readWordCharts).catch(() => []);
+            if (active && found.length === places.length) {
+              places.forEach(place => place.replaceChildren());
+              setCharts(found.map((item, index) => ({ ...item, place: places[index] })));
+            }
+          }
           if (active) setWordReady(true);
           return;
         }
@@ -86,6 +100,7 @@ export default function OfficeDocumentPreview({ file, fileName, mimeType, onFail
     void readOrRender();
     return () => {
       active = false;
+      setCharts([]);
       workbookRef.current = null;
       sheetJsRef.current = null;
       wordElement?.replaceChildren();
@@ -164,7 +179,7 @@ export default function OfficeDocumentPreview({ file, fileName, mimeType, onFail
   return <div className="document-local-office-preview">
     {loading && <div className="document-local-preview-status" role="status"><LoaderCircle className="documents-spinner" size={17}/><span>{largeFile ? `Large file over 5 MB. ${loadingMessage}` : loadingMessage}</span></div>}
     {isWord
-      ? <div ref={wordContainer} className="document-local-word-content" />
+      ? <><div ref={wordContainer} className="document-local-word-content" />{charts.map(({ title, chart, place }, index) => createPortal(<SizedChart chart={chart} language="" label={title}/>, place, String(index)))}</>
       : <>
         {sheetNames.length > 0 && <div className="document-sheet-tabs" role="tablist" aria-label="Workbook worksheets">
           {sheetNames.map((name, index) => <button

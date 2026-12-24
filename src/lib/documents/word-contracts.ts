@@ -1,11 +1,13 @@
 // Shared by the server and the browser. A Word or PDF document is saved as this
 // plain structure in its conversation; the file is generated from it.
+import { chartRows, isChart, type Chart } from "../analysis/chart-contracts";
 
 export type WordBlock =
   | { type: "heading"; level: 1 | 2 | 3; text: string }
   | { type: "paragraph"; text: string; align?: "left" | "center" | "right" | "justify" }
   | { type: "list"; ordered: boolean; items: string[] }
   | { type: "table"; columns: string[]; rows: string[][] }
+  | { type: "chart"; title: string; chart: Chart }
   | { type: "pagebreak" };
 
 export type WordStyle = { font?: string; fontSize?: number; lineSpacing?: number; pageNumbers?: boolean };
@@ -44,6 +46,7 @@ function isWordBlock(value: unknown): value is WordBlock {
     (value.align === undefined || ["left", "center", "right", "justify"].includes(value.align as string));
   if (value.type === "list") return typeof value.ordered === "boolean" && Array.isArray(value.items) &&
     value.items.length > 0 && value.items.length <= 200 && value.items.every(item => text(item, MAX_TEXT));
+  if (value.type === "chart") return text(value.title, 200) && isChart(value.chart);
   if (value.type !== "table" || !Array.isArray(value.columns) || !Array.isArray(value.rows)) return false;
   const { columns, rows } = value;
   return columns.length > 0 && columns.length <= 12 && columns.every(cell => text(cell, 200, true)) && rows.length <= 300 &&
@@ -54,11 +57,11 @@ export function wordBlockTexts(block: WordBlock): string[] {
   if (block.type === "pagebreak") return [];
   if (block.type === "list") return block.items;
   if (block.type === "table") return [...block.columns, ...block.rows.flat()];
-  return [block.text];
+  return [block.type === "chart" ? block.title : block.text];
 }
 
 export function wordPlainText(content: WordContent) {
-  return [...(content.showTitle ? [content.title] : []), ...content.blocks.flatMap(wordBlockTexts)].join("\n").replace(/\*\*/g, "");
+  return [...(content.showTitle ? [content.title] : []), ...content.blocks.flatMap(block => [...wordBlockTexts(block), ...(block.type === "chart" ? chartRows(block.chart) : [])])].join("\n").replace(/\*\*/g, "");
 }
 
 export function isWordContent(value: unknown): value is WordContent {
@@ -112,7 +115,7 @@ export function classifyWordIntent(message: string): WordIntent | null {
   const q = message.normalize("NFKC").trim().replace(/[^\s，。,]+\.docx?\b/gi, " ");
   const han = /\p{Script=Han}/u.test(q);
   const target = /(?:成|为|到|用|\bto|\binto|\bas|\bals|\bin|\bzu)\s*(?:an?\s+|eine?n?\s+|一份|一个|个)?(?:ms\s+|microsoft\s+)?(?:word\b|docx\b)/iu.test(q);
-  const named = target || /\bdocx\b|\b(?:ms|microsoft)[ -]?word\b|\bword[ -]?(?:documents?|docs?|files?|dokumente?n?s?|dateien?|datei|format|version|template|vorlage)\b/i.test(q) ||
+  const named = target || /\bdocx\b|\b(?:ms|microsoft)[ -]?word\b|\bword[ -]?(?:documents?|docs?|files?|dokumente?n?s?|dateien?|datei|format|version|template|vorlage|reports?|berichte?n?)\b/i.test(q) ||
     (han && /\bword\b/i.test(q));
   if (!named || /\bin a word\b|\bin other words\b/i.test(q)) return null;
   // "Turn this Word file into Excel" asks for the other format.
@@ -149,6 +152,7 @@ export function classifyPdfIntent(message: string): Exclude<WordIntent, "retriev
   const target = !received && new RegExp(into + article + String.raw`pdf\b`, "iu").test(q);
   const created = /(?:生成|创建|制作|做|写|导出|保存|输出|要|来|给我)\s*(?:一份|一个|一封|个|份)?\s*(?:(?!这|那|该|此|上传|我的|总结|摘要|看|读)[^，。,\s]){0,12}pdf(?!\s*(?:里|中|内|上|的?(?:总结|摘要|概要|内容|重点|翻译|分析|意思)))/iu.test(q) ||
     /\b(?:create|make|write|generate|draft|prepare|produce|export|save|build|erstell\w*|schreib\w*|mach\w*|generier\w*|exportier\w*)\s+(?:(?!of\b|from\b|about\b|this\b|that\b|the\b|my\b|your\b|to\b|von\b|aus\b|über\b|zu[mr]?\b|diese[nmrs]?\b|da[sz]\b|de[nmr]\b|die\b|mein\w*\b)[\p{L}-]+\s+){0,4}pdfs?\b/iu.test(q) ||
+    /(?:生成|创建|制作|做|导出|输出|要|来|给我)[^，。,]{0,6}[带含][^，。,]{0,8}图[^，。,]{0,6}pdf|\b(?:eine[nmr]?|an?)\s+pdf[ -]?(?:bericht|report)\b/iu.test(q) ||
     /\bpdf[ -]?(?:格式|版本|版|形式|format|version|datei)/iu.test(q) && !/(?:这|那|该|此)[^，。]{0,4}pdf|\b(?:this|the|my|diese[nmrs]?|die|meine)\s+pdf/iu.test(q);
   return (target || created) && !(received && !created) && PDF_WRITING.test(q) || (target && q.length <= 40) ? "write" : null;
 }

@@ -7,7 +7,10 @@ import { loadPersistentDocumentContext, trustedDocumentContextText } from "./per
 import { analyzeParts, readPrivateSource } from "./vision";
 import { generatedFileDownloadName } from "./generated-file-types";
 import { generateDocumentFile } from "./document-file";
+import { addUsage } from "./slides-generation";
 import { writeWordDocument } from "./word-generation";
+import { classifyAnalysisIntent, mentionsChart } from "../analysis/analysis-contracts";
+import { chartsForFile } from "../analysis/analysis-request";
 import { emailPlainText, isEmailSnapshot } from "../email/email-contracts";
 import { deckPlainText, isSlideSnapshot } from "./slides-contracts";
 import { isWordSnapshot, requestsCurrentFile, requestsExport, wordFormat, wordPlaceholders, type DocumentFormat, type WordContent, type WordIntent, type WordRequirement, type WordSnapshot } from "./word-contracts";
@@ -30,15 +33,15 @@ export type WordReply = {
 };
 
 const capability = {
-  zh: "可以。告诉我用途、语言和主要内容，并在要求里写上“Word”，例如：“写一封德语投诉信，附上中文对照，语气正式，做成 Word”。\n\n生成后可以预览和下载，也可以在同一个对话里继续修改。文档会自动保存到 Files 的 Created by AIASK。\n\n支持标题、段落、列表、表格、分页和页码；暂不支持图片、徽标和目录。",
-  de: "Ja. Nenne Zweck, Sprache und Inhalt und erwähne „Word“, zum Beispiel: „Schreib eine förmliche Reklamation auf Deutsch mit englischer Übersetzung als Word-Dokument.“\n\nDu kannst das Dokument ansehen, herunterladen und im selben Gespräch weiter ändern. Es wird automatisch in Files unter Created by AIASK gespeichert.\n\nMöglich sind Überschriften, Absätze, Listen, Tabellen, Seitenumbrüche und Seitenzahlen. Bilder, Logos und Inhaltsverzeichnisse gibt es noch nicht.",
-  en: "Yes. Tell me the purpose, language and main content, and mention Word, for example: “Write a formal complaint letter in German with an English translation as a Word document.”\n\nYou can preview and download it, and keep changing it in the same conversation. It is saved automatically in Files under Created by AIASK.\n\nHeadings, paragraphs, lists, tables, page breaks and page numbers are supported. Images, logos and tables of contents are not available yet.",
+  zh: "可以。告诉我用途、语言和主要内容，并在要求里写上“Word”，例如：“写一封德语投诉信，附上中文对照，语气正式，做成 Word”。\n\n生成后可以预览和下载，也可以在同一个对话里继续修改。文档会自动保存到 Files 的 Created by AIASK。\n\n支持标题、段落、列表、表格、图表、分页和页码。图表需要数据：先在对话里分析数据，再说“把图表做成 Word 报告”；下载后可以改图表数据，只有玫瑰图是用图形画成的。暂不支持图片、徽标和目录。",
+  de: "Ja. Nenne Zweck, Sprache und Inhalt und erwähne „Word“, zum Beispiel: „Schreib eine förmliche Reklamation auf Deutsch mit englischer Übersetzung als Word-Dokument.“\n\nDu kannst das Dokument ansehen, herunterladen und im selben Gespräch weiter ändern. Es wird automatisch in Files unter Created by AIASK gespeichert.\n\nMöglich sind Überschriften, Absätze, Listen, Tabellen, Diagramme aus deinen Daten, Seitenumbrüche und Seitenzahlen. Bilder, Logos und Inhaltsverzeichnisse gibt es noch nicht.",
+  en: "Yes. Tell me the purpose, language and main content, and mention Word, for example: “Write a formal complaint letter in German with an English translation as a Word document.”\n\nYou can preview and download it, and keep changing it in the same conversation. It is saved automatically in Files under Created by AIASK.\n\nHeadings, paragraphs, lists, tables, charts from your data, page breaks and page numbers are supported. Images, logos and tables of contents are not available yet.",
 };
 
 const pdfCapability = {
-  zh: "可以。告诉我用途、语言和主要内容，并在要求里写上“PDF”，例如：“写一封德语投诉信，附上中文对照，做成 PDF”。\n\n对话里已经有 Word 文档时，说“导出成 PDF”即可，内容不会改动。之后也可以在同一个对话里继续修改。文件会自动保存到 Files 的 Created by AIASK。\n\n支持标题、段落、列表、表格、分页和页码；暂不支持图片、徽标、目录和表单，也不能直接修改你上传的 PDF。",
-  de: "Ja. Nenne Zweck, Sprache und Inhalt und erwähne „PDF“, zum Beispiel: „Schreib eine förmliche Reklamation auf Deutsch mit englischer Übersetzung als PDF.“\n\nGibt es im Gespräch schon ein Word-Dokument, genügt „Als PDF exportieren“. Der Inhalt bleibt gleich. Du kannst es im selben Gespräch weiter ändern. Es wird automatisch in Files unter Created by AIASK gespeichert.\n\nMöglich sind Überschriften, Absätze, Listen, Tabellen, Seitenumbrüche und Seitenzahlen. Bilder, Logos, Inhaltsverzeichnisse und Formulare gibt es noch nicht. Hochgeladene PDFs kann ich nicht direkt bearbeiten.",
-  en: "Yes. Tell me the purpose, language and main content, and mention PDF, for example: “Write a formal complaint letter in German with an English translation as a PDF.”\n\nIf the conversation already has a Word document, say “export it as PDF”. The content stays the same. You can keep changing it in the same conversation. It is saved automatically in Files under Created by AIASK.\n\nHeadings, paragraphs, lists, tables, page breaks and page numbers are supported. Images, logos, tables of contents and forms are not available yet, and I cannot edit a PDF you uploaded.",
+  zh: "可以。告诉我用途、语言和主要内容，并在要求里写上“PDF”，例如：“写一封德语投诉信，附上中文对照，做成 PDF”。\n\n对话里已经有 Word 文档时，说“导出成 PDF”即可，内容不会改动。之后也可以在同一个对话里继续修改。文件会自动保存到 Files 的 Created by AIASK。\n\n支持标题、段落、列表、表格、图表、分页和页码；图表需要数据，可以先在对话里分析，再说“把图表做成 PDF 报告”。暂不支持图片、徽标、目录和表单，也不能直接修改你上传的 PDF。",
+  de: "Ja. Nenne Zweck, Sprache und Inhalt und erwähne „PDF“, zum Beispiel: „Schreib eine förmliche Reklamation auf Deutsch mit englischer Übersetzung als PDF.“\n\nGibt es im Gespräch schon ein Word-Dokument, genügt „Als PDF exportieren“. Der Inhalt bleibt gleich. Du kannst es im selben Gespräch weiter ändern. Es wird automatisch in Files unter Created by AIASK gespeichert.\n\nMöglich sind Überschriften, Absätze, Listen, Tabellen, Diagramme aus deinen Daten, Seitenumbrüche und Seitenzahlen. Bilder, Logos, Inhaltsverzeichnisse und Formulare gibt es noch nicht. Hochgeladene PDFs kann ich nicht direkt bearbeiten.",
+  en: "Yes. Tell me the purpose, language and main content, and mention PDF, for example: “Write a formal complaint letter in German with an English translation as a PDF.”\n\nIf the conversation already has a Word document, say “export it as PDF”. The content stays the same. You can keep changing it in the same conversation. It is saved automatically in Files under Created by AIASK.\n\nHeadings, paragraphs, lists, tables, charts from your data, page breaks and page numbers are supported. Images, logos, tables of contents and forms are not available yet, and I cannot edit a PDF you uploaded.",
 };
 const names: Record<DocumentFormat, string> = { docx: "Word", pdf: "PDF" };
 
@@ -201,13 +204,23 @@ export async function answerWordRequest(input: {
   const deadline = input.startedAt + 74_000;
   if (deadline - Date.now() < 12_000) throw new AIProviderError("The request took too long.", 504);
   const format = input.format ?? (previous ? wordFormat(previous) : "docx");
-  const result = await writeWordDocument(question, { previous: previous?.content, conversation, evidence, currentDate: input.currentDate },
+  // Charts belong in the document when the message names them, or when it turns an analysis or slides with charts into one.
+  const wantsChart = mentionsChart(question) || classifyAnalysisIntent(question) !== null;
+  const shown = latest?.metadata;
+  const chartsShown = Boolean(shown?.dataAnalysis) || (isSlideSnapshot(shown?.slideDeck) && shown.slideDeck.content.slides.some(slide => slide.layout === "chart"));
+  const analysis = wantsChart || chartsShown ? await chartsForFile({ ...input, access }, messages, wantsChart, { document: previous?.content }) : null;
+  const result = await writeWordDocument(question, { previous: previous?.content, conversation, evidence, currentDate: input.currentDate,
+    ...(analysis ? { charts: analysis.charts, chartsRequired: analysis.fresh || (!previous && chartsShown) } : {}) },
     { explicit: intent === "write", deadline, signal: input.signal, format });
   if (!result) return null;
+  if (analysis) for (const source of analysis.sources) if (!sources.some(item => item.id === source.id)) sources.push(source);
 
   // A document in another format is a separate file in Files, not a new version of the first.
   const revised = result.action === "revise" ? previous : undefined;
   const { snapshot, bytes } = await build(result.content, format, result.requirements,
-    [...(revised?.sourceDocumentIds ?? []), ...sources.map(source => source.id)], revised && wordFormat(revised) === format ? revised.artifact : undefined);
-  return { answer: wordAnswer(snapshot, language, result), model: result.model, usage: result.usage, snapshot, bytes, sourceDocuments: sources };
+    [...(revised?.sourceDocumentIds ?? []), ...sources.map(source => source.id), ...(analysis?.sourceDocumentIds ?? [])], revised && wordFormat(revised) === format ? revised.artifact : undefined);
+  // What the calculation left out belongs to the charts really shown.
+  const about = analysis?.fresh && snapshot.content.blocks.some(block => block.type === "chart") ? analysis.notes : [];
+  const answer = wordAnswer(snapshot, language, result) + (about.length ? `\n\n${{ zh: "数据说明：", de: "Zu den Daten:", en: "About the data:" }[language]}\n${about.map(note => `- ${note.replace(/[*`~]/g, "")}`).join("\n")}` : "");
+  return { answer, model: result.model, usage: analysis ? addUsage(result.usage, analysis.usage) : result.usage, snapshot, bytes, sourceDocuments: sources };
 }

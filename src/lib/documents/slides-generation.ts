@@ -1,9 +1,11 @@
 import "server-only";
 import type { ModelUsage } from "../ai/contracts";
 import { AIProviderError, DeepSeekChatError, requestDeepSeekChatJson } from "../ai/openai";
-import { MAX_SLIDES, MAX_SLIDE_COLUMNS, SLIDE_COLORS, chartRows, deckPlainText, isSlideDeck, slideTexts, type Slide, type SlideColor, type SlideColumn, type SlideDeck, type SlideStat } from "./slides-contracts";
+import { MAX_SLIDES, MAX_SLIDE_COLUMNS, SLIDE_COLORS, deckPlainText, isSlideDeck, slideTexts, type Slide, type SlideColor, type SlideColumn, type SlideDeck, type SlideStat } from "./slides-contracts";
 import { splitSlide } from "./slides-layout";
-import { CHART_TYPES, chartKey, isChart, type Chart, type ChartType } from "../analysis/chart-contracts";
+import { percentageChecker, shareLines } from "./slides-percentages";
+import { spreadsheetLanguage } from "./conversation-context";
+import { chartRows, CHART_TYPES, chartKey, isChart, type Chart, type ChartType } from "../analysis/chart-contracts";
 import type { AnalysisChart } from "../analysis/compute";
 import { numbersIn } from "../analysis/table-data";
 import type { WordRequirement } from "./word-contracts";
@@ -18,8 +20,8 @@ export type SlidesSource = {
   charts?: AnalysisChart[]; chartsRequired?: boolean;
 };
 /** The model only names a chart. Its figures come from here. */
-type ChartEntry = { chart: Chart; title?: string; findings: string[] };
-type ChartList = Map<string, ChartEntry>;
+export type ChartEntry = { chart: Chart; title?: string; findings: string[]; shares?: string[] };
+export type ChartList = Map<string, ChartEntry>;
 export type SlidesResult = {
   action: "create" | "revise"; content: SlideDeck; requirements: WordRequirement[]; model: string; usage: ModelUsage;
   /** Taken out because the user had not mentioned it. */
@@ -43,11 +45,11 @@ const strings = (value: unknown) => (Array.isArray(value) ? value : typeof value
   .map(item => item.replace(/^(?:[•‣▪◦–-]\s+)+/, "")).filter(Boolean);
 const side = (value: unknown): SlideColumn => record(value) ? { heading: line(value.heading ?? value.title), items: strings(value.items ?? value.text) } : { heading: "", items: strings(value) };
 
-const unknownNumber = (text: string, { chart, findings, title }: ChartEntry) => {
-  const known = numbersIn([...findings, title ?? "", ...chart.categories, ...chart.series.map(item => item.name), ...chartRows(chart)].join(" \n "));
+export const unknownNumber = (text: string, { chart, findings, shares = [], title }: ChartEntry) => {
+  const known = numbersIn([...findings, ...shares, title ?? "", ...chart.categories, ...chart.series.map(item => item.name), ...chartRows(chart)].join(" \n "));
   return [...numbersIn(text)].some(number => !known.has(number));
 };
-function chartSlide(entry: ChartEntry, source: Record<string, unknown> = {}): Slide {
+export function chartSlide(entry: ChartEntry, source: Record<string, unknown> = {}): Extract<Slide, { layout: "chart" }> {
   const type = string(source.chartType).toLowerCase() as ChartType;
   const changed = { ...entry.chart, type };
   const chart = CHART_TYPES.includes(type) && isChart(changed) ? changed : entry.chart;
@@ -136,9 +138,10 @@ export function normalizeDeck(value: unknown, charts: ChartList = new Map(), req
 }
 
 /** Change every text of a deck. Entries left empty disappear; null when a slide would lose its title or all of its content. */
-function editDeck(deck: SlideDeck, edit: (text: string) => string): SlideDeck | null {
-  const list = (items: string[]) => items.map(edit).filter(item => item.trim());
+function editDeck(deck: SlideDeck, change: (text: string, slide: Slide) => string): SlideDeck | null {
   const slides = deck.slides.map((item): Slide => {
+    const edit = (text: string) => change(text, item);
+    const list = (items: string[]) => items.map(edit).filter(entry => entry.trim());
     const base = { ...item, title: edit(item.title), ...(item.notes ? { notes: edit(item.notes) } : {}) };
     if (!base.notes?.trim()) delete base.notes;
     if (base.layout === "cover" || base.layout === "closing") return { ...base, text: edit(base.text) };
@@ -167,6 +170,19 @@ export function removeFromDeck(deck: SlideDeck, statements: UnsupportedStatement
   return { content, removed: [...new Set(removed)], unconfirmed: [...new Set(unconfirmed)] };
 }
 
+/** Compare the percentages on slides and in notes with the calculated ones. The text of a chart slide was checked before. */
+export function checkPercentages(deck: SlideDeck, charts: Array<{ chart: Chart; findings: string[] }>, given: string, earlier = "") {
+  const check = percentageChecker(charts, given, earlier);
+  const unknown = new Set<string>();
+  const content = editDeck(deck, (text, item) => {
+    if (item.layout === "chart" && text !== item.notes) return text;
+    const checked = check(text, [...slideTexts(item), item.notes ?? ""].join("\n"));
+    checked.unknown.forEach(entry => unknown.add(entry));
+    return checked.text;
+  });
+  return { content: content ?? deck, unknown: [...unknown].slice(0, 8) };
+}
+
 const COLORS = Object.keys(SLIDE_COLORS).join("|");
 const WRITE = [
   "You prepare Microsoft PowerPoint presentations for AIASK. Return exactly one JSON object and nothing else:",
@@ -191,8 +207,8 @@ const REVISE = [
 ].join(" ");
 const CHARTS = [
   'charts holds finished charts calculated from the user\'s data. Show one with {"layout":"chart","title":"...","chart":"chart1","text":"..."}: chart is only its id. Never return figures for a chart, and never use an id that is not supplied. Each chart is used at most once.',
-  "title says what the chart shows. text is one or two short sentences based on its findings. Use only figures that are in the findings, copied exactly, and never calculate or estimate new ones. Do not repeat the figures of a chart in a table or stats slide unless the request asks for it.",
-  "Chart slides in previousDeck carry an id in the same way. Keep them unless the request changes them. If the request asks for another kind of chart with the same data, add \"chartType\":\"column|bar|line|pie|doughnut\".",
+  "title says what the chart shows. text is one or two short sentences based on its findings. shares holds the part of each entry in the total. Everywhere in the deck, also in lists, the closing slide and notes, use only figures from findings and shares, copied exactly, and never calculate, round or estimate new ones. Do not repeat the figures of a chart in a table or stats slide unless the request asks for it.",
+  "Chart slides in previousDeck carry an id in the same way. Keep them unless the request changes them. If the request asks for another kind of chart with the same data, add \"chartType\":\"column|bar|line|pie|doughnut|stacked|combo|rose\"; stacked and combo need several series, in combo the last series is the line, and rose needs one series with 3 to 12 entries.",
 ].join(" ");
 const REQUIRED = "The presentation is about these charts: use every one of them, together with their most important findings.";
 const NO_CHARTS = "There is no chart data, so never use a chart layout. Show supplied figures in a table or stats.";
@@ -202,7 +218,7 @@ const CHECK = [
   'You check a finished PowerPoint presentation against the user\'s request. Return exactly one JSON object: {"requirements":[{"text":"...","met":true,"note":""}],"unsupported":[{"quote":"...","replacement":"...","about":"..."}]}.',
   "List each separate thing the request asks for, at most 10, as a short phrase in the language of the request: topic, language, tone, number of slides, structure, tables, translation, facts to include, notes, colour, other files or actions. Do not add wishes the user did not state.",
   "Judge only what is really in the deck. slideCount is its exact number of slides. met is false when something is missing, incomplete, or only partly done. For false, note says briefly, in the language of the request, what is missing. For true, note is empty.",
-  "The file format PowerPoint is satisfied. The deck can contain a cover, lists, two columns, tables, slides with large key figures, native column, bar, line, pie and doughnut charts (slides with layout chart; figures holds their data), a closing slide, bold text, speaker notes, slide numbers and one of the colours green, blue, red, purple, orange or gray. It cannot contain images, logos, icons, rose, stacked, radar or scatter charts, diagrams, animations, transitions, videos, links, a chosen font or a company template, and no email, reminder or other file was made: such requests are not met. A table with the same data does not count as a chart, and another kind of chart does not count as the requested kind.",
+  "The file format PowerPoint is satisfied. The deck can contain a cover, lists, two columns, tables, slides with large key figures, column, bar, line, pie, doughnut, stacked, combination and rose charts (slides with layout chart; figures holds their data), a closing slide, bold text, speaker notes, slide numbers and one of the colours green, blue, red, purple, orange or gray. It cannot contain images, logos, icons, radar or scatter charts, diagrams, animations, transitions, videos, links, a chosen font or a company template, and no email, reminder or other file was made: such requests are not met. A table with the same data does not count as a chart, and another kind of chart does not count as the requested kind.",
   "A placeholder in square brackets for a detail the user did not supply is correct and is not a failure.",
   "If previousDeck is supplied, the request changes that version. Compare both, and add one entry with met false if other content was lost or altered without being asked.",
   "unsupported lists, at most 8, statements about the user, their company, other people, results or plans that neither the request, the conversation, sourceText nor previousDeck says or clearly implies: invented figures, dates, names, prices, customers, quotes, sources, promises or achievements, and exact statistics without a source.",
@@ -235,7 +251,7 @@ export async function writeSlides(request: string, source: SlidesSource, options
   const material = { request: request.slice(0, 4000), currentDate: source.currentDate,
     ...(source.conversation?.length ? { conversation: source.conversation } : {}), ...(source.evidence ? { sourceText: source.evidence } : {}) };
   const list: ChartList = new Map();
-  source.charts?.forEach((item, index) => list.set(`chart${index + 1}`, { chart: item.chart, title: item.title, findings: item.findings }));
+  source.charts?.forEach((item, index) => list.set(`chart${index + 1}`, { chart: item.chart, title: item.title, findings: item.findings, shares: shareLines(item, spreadsheetLanguage(request)) }));
   const required = source.chartsRequired ? [...list.keys()] : [];
   /** The deck as the model sees it: charts are named, and their figures are only for reading. */
   const outline = (deck: SlideDeck) => ({ ...deck, slides: deck.slides.map(item => {
@@ -247,7 +263,7 @@ export async function writeSlides(request: string, source: SlidesSource, options
     return { ...item, chart: id, chartType: item.chart.type, figures: chartRows(item.chart).slice(0, 40) };
   }) });
   if (source.previous) outline(source.previous);
-  const charts = source.charts?.length ? source.charts.map((item, index) => ({ id: `chart${index + 1}`, title: item.title, description: item.description, type: item.chart.type, findings: item.findings })) : undefined;
+  const charts = source.charts?.length ? source.charts.map((item, index) => ({ id: `chart${index + 1}`, title: item.title, description: item.description, type: item.chart.type, findings: item.findings, shares: list.get(`chart${index + 1}`)!.shares })) : undefined;
   const system = [WRITE, list.size ? CHARTS : NO_CHARTS, ...(required.length ? [REQUIRED] : []), ...(source.previous ? [REVISE] : []), ...(options.explicit ? [] : [OTHER])].join(" ");
   const write = (previous: SlideDeck | undefined, extra: Record<string, unknown> = {}, correction = "") => requestDeepSeekChatJson({
     subject: "presentation", task: "document", disableThinking: true, signal: limit(55_000), system: system + correction,
@@ -342,6 +358,12 @@ export async function writeSlides(request: string, source: SlidesSource, options
       if (options.signal?.aborted) throw error;
       console.warn("ai.slides.repair_failed", { code: error instanceof DeepSeekChatError ? error.providerCode ?? null : "invalid" });
     }
+  }
+  if (list.size) {
+    const given = [request, source.evidence ?? "", ...(source.conversation ?? []).map(item => item.content)].join("\n");
+    const checked = checkPercentages(content, [...list.values()], given, base ? deckPlainText(base) : "");
+    content = checked.content;
+    unconfirmed = [...new Set([...unconfirmed, ...checked.unknown])];
   }
   return { action, content, requirements: requirements ?? [], removed: [...removed], unconfirmed, model: first.model, usage };
 }

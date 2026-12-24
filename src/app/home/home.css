@@ -149,6 +149,7 @@
 .ch-word-table { overflow-x: auto; margin: 0 0 12px; }
 .ch-word-table table { width: 100%; }
 .ch-word-table :is(th, td) { white-space: pre-line; max-width: none; min-width: 90px; }
+.ch-word-chart { margin: 0 0 14px; line-height: 1.35; }
 .ch-word-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-top: 10px; }
 .ch-word-actions button { padding: 0 12px; min-height: 38px; border: 1px solid var(--edge); background: var(--brand-faint); font-size: 12px; font-weight: 600; }
 .ch-word-actions button:disabled { opacity: .65; }

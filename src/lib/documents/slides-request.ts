@@ -12,7 +12,7 @@ import { deckPlaceholders, isSlideSnapshot, type SlideSnapshot } from "./slides-
 import { WordRequestError, checkedAnswer } from "./word-request";
 import { isWordSnapshot, requestsCurrentFile, wordPlainText, type WordIntent } from "./word-contracts";
 import { classifyAnalysisIntent, mentionsChart } from "../analysis/analysis-contracts";
-import { chartsForSlides } from "../analysis/analysis-request";
+import { chartsForFile } from "../analysis/analysis-request";
 import { emailPlainText, isEmailSnapshot } from "../email/email-contracts";
 
 type Supabase = Awaited<ReturnType<typeof createClient>>;
@@ -28,9 +28,9 @@ export type SlidesReply = {
 };
 
 const capability = {
-  zh: "可以。告诉我主题、给谁看、语言和大概页数，并在要求里写上“PPT”，例如：“做一份 8 页的德语 PPT，向客户介绍我们的服务，蓝色，附演讲备注”。\n\n生成后可以逐页预览和下载，也可以在同一个对话里继续修改，例如“第 3 页改成表格”。文件会自动保存到 Files 的 Created by AIASK。\n\n支持封面、要点、两栏、表格、大数字和结尾页，柱状图、条形图、折线图、饼图和环形图（下载后可以改数据），六种颜色，以及演讲备注。图表需要数据：在 Files 里选中一份 Excel，或者把数据写进要求。\n\n暂不支持图片、徽标、动画和公司模板，也不支持玫瑰图和堆叠图。",
-  de: "Ja. Nenne Thema, Publikum, Sprache und ungefähre Folienzahl und erwähne „PowerPoint“, zum Beispiel: „Erstelle eine PowerPoint-Präsentation mit 8 Folien, die Kunden unsere Leistungen vorstellt, in Blau und mit Sprechernotizen.“\n\nDu kannst die Folien ansehen, herunterladen und im selben Gespräch weiter ändern, etwa „Mach aus Folie 3 eine Tabelle“. Die Datei wird automatisch in Files unter Created by AIASK gespeichert.\n\nMöglich sind Titelfolie, Listen, zwei Spalten, Tabellen, große Kennzahlen und Abschlussfolie, bearbeitbare Säulen-, Balken-, Linien-, Kreis- und Ringdiagramme aus deinen Daten, sechs Farben und Sprechernotizen. Bilder, Logos, Animationen und Firmenvorlagen gibt es noch nicht.",
-  en: "Yes. Tell me the topic, audience, language and rough number of slides, and mention PowerPoint, for example: “Create an 8-slide PowerPoint that introduces our services to customers, in blue, with speaker notes.”\n\nYou can preview and download the slides, and keep changing them in the same conversation, such as “turn slide 3 into a table”. The file is saved automatically in Files under Created by AIASK.\n\nCover, lists, two columns, tables, large key figures, a closing slide, editable column, bar, line, pie and doughnut charts from your data, six colours and speaker notes are supported. Images, logos, animations and company templates are not available yet.",
+  zh: "可以。告诉我主题、给谁看、语言和大概页数，并在要求里写上“PPT”，例如：“做一份 8 页的德语 PPT，向客户介绍我们的服务，蓝色，附演讲备注”。\n\n生成后可以逐页预览和下载，也可以在同一个对话里继续修改，例如“第 3 页改成表格”。文件会自动保存到 Files 的 Created by AIASK。\n\n支持封面、要点、两栏、表格、大数字和结尾页，柱状图、条形图、折线图、饼图、环形图、堆叠柱状图和组合图（下载后可以改数据），玫瑰图（由图形组成，改数据要在这里重新生成），六种颜色，以及演讲备注。图表需要数据：在 Files 里选中一份 Excel，或者把数据写进要求。\n\n暂不支持图片、徽标、动画和公司模板。",
+  de: "Ja. Nenne Thema, Publikum, Sprache und ungefähre Folienzahl und erwähne „PowerPoint“, zum Beispiel: „Erstelle eine PowerPoint-Präsentation mit 8 Folien, die Kunden unsere Leistungen vorstellt, in Blau und mit Sprechernotizen.“\n\nDu kannst die Folien ansehen, herunterladen und im selben Gespräch weiter ändern, etwa „Mach aus Folie 3 eine Tabelle“. Die Datei wird automatisch in Files unter Created by AIASK gespeichert.\n\nMöglich sind Titelfolie, Listen, zwei Spalten, Tabellen, große Kennzahlen und Abschlussfolie, bearbeitbare Säulen-, Balken-, Linien-, Kreis-, Ring-, Stapel- und Kombidiagramme sowie Rosendiagramme aus deinen Daten, sechs Farben und Sprechernotizen. Bilder, Logos, Animationen und Firmenvorlagen gibt es noch nicht.",
+  en: "Yes. Tell me the topic, audience, language and rough number of slides, and mention PowerPoint, for example: “Create an 8-slide PowerPoint that introduces our services to customers, in blue, with speaker notes.”\n\nYou can preview and download the slides, and keep changing them in the same conversation, such as “turn slide 3 into a table”. The file is saved automatically in Files under Created by AIASK.\n\nCover, lists, two columns, tables, large key figures, a closing slide, editable column, bar, line, pie, doughnut, stacked and combination charts and rose charts from your data, six colours and speaker notes are supported. Images, logos, animations and company templates are not available yet.",
 };
 const notFound = {
   zh: "这个对话里还没有 PowerPoint。以前生成的文件在 Files 的 Created by AIASK 里，可以预览、下载，也可以点 Continue in chat 继续修改。",
@@ -106,7 +106,7 @@ export async function answerSlidesRequest(input: {
   const deadline = input.startedAt + 74_000;
   if (deadline - Date.now() < 12_000) throw new AIProviderError("The request took too long.", 504);
   const wanted = mentionsChart(question) || classifyAnalysisIntent(question) !== null;
-  const analysis = await chartsForSlides({ ...input, access }, messages, wanted, previous?.content);
+  const analysis = await chartsForFile({ ...input, access }, messages, wanted, { deck: previous?.content });
   const result = await writeSlides(question, { previous: previous?.content, conversation, evidence, currentDate: input.currentDate,
     ...(analysis ? { charts: analysis.charts, chartsRequired: analysis.fresh || (!previous && Boolean(newest?.metadata?.dataAnalysis)) } : {}) },
     { explicit: intent === "write", deadline, signal: input.signal });

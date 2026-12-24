@@ -1,6 +1,6 @@
 // Shared by the server and the browser. A presentation is saved as this plain
 // structure in its conversation; the .pptx is generated from it.
-import { isChart, type Chart } from "../analysis/chart-contracts";
+import { chartRows, isChart, type Chart } from "../analysis/chart-contracts";
 import type { WordArtifact, WordIntent, WordRequirement } from "./word-contracts";
 
 export type SlideColumn = { heading: string; items: string[] };
@@ -99,10 +99,6 @@ export function slideTexts(slide: Slide): string[] {
   if (slide.layout === "chart") return [slide.title, slide.text];
   return [slide.title, ...slide.columns, ...slide.rows.flat()];
 }
-
-/** The figures of a chart as text, one line for each category. */
-export const chartRows = ({ categories, series, unit }: Chart) => categories.map((name, index) =>
-  `${name}: ${series.map(item => `${series.length > 1 ? `${item.name} ` : ""}${item.values[index] ?? "–"}${item.values[index] === null ? "" : unit}`).join(", ")}`);
 
 export function deckPlainText(deck: SlideDeck) {
   return deck.slides.map((slide, index) => [`${index + 1}. ${slide.title}`, ...slideTexts(slide).slice(1), ...(slide.layout === "chart" ? chartRows(slide.chart) : []), ...(slide.notes ? [slide.notes] : [])]

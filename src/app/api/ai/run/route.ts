@@ -19,8 +19,8 @@ import { answerWordRequest, WordRequestError } from "../../../../lib/documents/w
 import { classifyPdfIntent, classifyWordIntent } from "../../../../lib/documents/word-contracts";
 import { classifySlidesIntent } from "../../../../lib/documents/slides-contracts";
 import { answerSlidesRequest } from "../../../../lib/documents/slides-request";
-import { classifyAnalysisIntent } from "../../../../lib/analysis/analysis-contracts";
-import { answerAnalysisRequest } from "../../../../lib/analysis/analysis-request";
+import { classifyAnalysisIntent, restylesChart } from "../../../../lib/analysis/analysis-contracts";
+import { answerAnalysisRequest, newestFileHasChart } from "../../../../lib/analysis/analysis-request";
 import { answerEmailRequest } from "../../../../lib/email/email-request";
 import { classifyEmailIntent, emailPlainText, isEmailSnapshot } from "../../../../lib/email/email-contracts";
 import type { SpreadsheetArtifactReference, SpreadsheetExportSnapshot, SpreadsheetPreview } from "../../../../lib/documents/spreadsheet-contracts";
@@ -640,8 +640,12 @@ export async function POST(request: NextRequest) {
 
   const startedAt = Date.now();
   try {
+    // "Make the chart a line chart" changes the file that shows it, and is no new analysis.
+    const inFile = analysisIntent === "analyse" && Boolean(requestedConversationId) && !original && restylesChart(question)
+      && await newestFileHasChart({ supabase, userId, conversationId, continued: true });
+    const analyses = inFile ? null : analysisIntent;
     // Without a named format, only a conversation that already has a document or an email can continue it.
-    const continues = Boolean(wordChat && requestedConversationId && !original && !introduction && !analysisIntent &&
+    const continues = Boolean(wordChat && requestedConversationId && !original && !introduction && !analyses &&
       calculateArithmeticQuestion(question) === null && !/\b(?:excel|xlsx|spreadsheet|workbook|arbeitsmappe)\b|工作簿/iu.test(question));
     const emailReply = emailIntent || (continues && !wordIntent && !slidesIntent)
       ? await answerEmailRequest({ supabase, userId, question, intent: emailIntent, conversationId, continued: Boolean(requestedConversationId),
@@ -693,8 +697,8 @@ export async function POST(request: NextRequest) {
         conversationId, userMessageId, saved, ...(sourceDocuments.length ? { documentContext: { documents: sourceDocuments } } : {}),
       }, { headers: { "Cache-Control": "no-store" } });
     }
-    const analysisReply = analysisIntent || (continues && !wordIntent && !slidesIntent && !emailIntent)
-      ? await answerAnalysisRequest({ supabase, userId, question, intent: analysisIntent, conversationId, continued: Boolean(requestedConversationId),
+    const analysisReply = analyses || (continues && !wordIntent && !slidesIntent && !emailIntent)
+      ? await answerAnalysisRequest({ supabase, userId, question, intent: analyses, conversationId, continued: Boolean(requestedConversationId),
         requestMessageId: userMessageId, access: access === true, ...(original ? { original } : {}), now, currentDate: clock.date, startedAt, signal: request.signal })
       : null;
     if (analysisReply) {

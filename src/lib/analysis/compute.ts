@@ -1,6 +1,6 @@
 // Every figure and every sentence with a figure is made here. The model only
 // chooses what to calculate.
-import { CHART_TYPES, MAX_CHART_CATEGORIES, MAX_CHART_SERIES, MAX_SLICES, exactFigure, isChart, isRound, type Chart, type ChartType } from "./chart-contracts";
+import { CHART_TYPES, MAX_CHART_CATEGORIES, MAX_CHART_SERIES, MAX_PETALS, MAX_SLICES, MIN_PETALS, exactFigure, isChart, isRound, type Chart, type ChartType } from "./chart-contracts";
 import { parsePeriod, type Column, type DataTable, type Issue, type Period } from "./table-data";
 
 export type Language = "en" | "zh" | "de";
@@ -162,6 +162,8 @@ function runChart(table: DataTable, plan: ChartPlan, rows: number[], language: L
   const all = [...new Set([...cells.values()].flatMap(line => [...line.keys()]))];
   let keys = time ? everyPeriod(all, time.grain) : all;
   let names = [...cells.keys()];
+  // Several measures keep the order of the plan: in a combination chart the last one is the line.
+  if (measures.length > 1) names = measures.map(column => column.name).filter(name => cells.has(name));
   const label = (key: string) => (time ? periodLabel(key, language) : key).slice(0, 80);
   let type = plan.chart;
   let shownUnit = unit;
@@ -193,7 +195,7 @@ function runChart(table: DataTable, plan: ChartPlan, rows: number[], language: L
     keys = plan.sort === "asc" ? ranked.reverse() : ranked;
     series = [{ name: pick(language, "增长率", "Wachstum", "Growth"), values: keys.map(key => growth.get(key)!) }];
     shownUnit = "%";
-    if (isRound(type) || type === "line") type = "bar";
+    if (type !== "column") type = "bar";
   } else {
     // Too many series: the largest stay, the rest is added up where that is meaningful.
     const size = (name: string) => keys.reduce((sum, key) => sum + Math.abs(read(name, key) ?? 0), 0);
@@ -214,11 +216,16 @@ function runChart(table: DataTable, plan: ChartPlan, rows: number[], language: L
       names = kept;
     }
     const sums = new Map(keys.map(key => [key, names.reduce((sum, name) => sum + (read(name, key) ?? 0), 0)]));
+    // Actual and target, or income and expenses, are not parts of one total.
+    const separate = measures.length > 1 && names.length > 1 && type !== "stacked";
     const whole = round([...sums.values()].reduce((sum, amount) => sum + amount, 0));
     const single = names.length === 1;
     const share = (amount: number) => whole > 0 && [...sums.values()].every(item => item >= 0) && additive ? exactFigure(amount / whole * 100, "%", language) : "";
     const withShare = (key: string) => { const part = single ? share(sums.get(key)!) : ""; return `${label(key)}${pick(language, "（", " (", " (")}${figure(sums.get(key)!)}${part ? pick(language, `，占 ${part}`, `, ${part}`, `, ${part}`) : ""}${pick(language, "）", ")", ")")}`; };
-    if (additive && !(show === "growth")) findings.push(pick(language, `${measure}合计 ${figure(whole)}`, `${measure} insgesamt: ${figure(whole)}`, `Total ${measure}: ${figure(whole)}`));
+    if (additive && show !== "growth" && separate) for (const name of names) {
+      const amount = figure(round(keys.reduce((sum, key) => sum + (read(name, key) ?? 0), 0)));
+      findings.push(pick(language, `${name}合计 ${amount}`, `${name} insgesamt: ${amount}`, `Total ${name}: ${amount}`));
+    } else if (additive && show !== "growth") findings.push(pick(language, `${measure}合计 ${figure(whole)}`, `${measure} insgesamt: ${figure(whole)}`, `Total ${measure}: ${figure(whole)}`));
     const present = keys.filter(key => names.some(name => read(name, key) !== null));
     const ranked = [...present].sort((a, b) => sums.get(b)! - sums.get(a)!);
     if (time) {
@@ -234,11 +241,11 @@ function runChart(table: DataTable, plan: ChartPlan, rows: number[], language: L
         findings.push((single ? "" : name + pick(language, "：", ": ", ": ")) + pick(language, `从${label(first)}的 ${figure(start)} 到${label(last)}的 ${figure(end)}，变化 ${change}`, `von ${figure(start)} (${label(first)}) auf ${figure(end)} (${label(last)}), Veränderung ${change}`, `from ${figure(start)} (${label(first)}) to ${figure(end)} (${label(last)}), a change of ${change}`));
       }
     }
-    if ((single || additive) && ranked.length > 1 && show !== "growth" && sums.get(ranked[0]) !== sums.get(ranked[ranked.length - 1])) {
+    if ((single || additive) && !separate && ranked.length > 1 && show !== "growth" && sums.get(ranked[0]) !== sums.get(ranked[ranked.length - 1])) {
       findings.push(pick(language, "最高：", "Höchster Wert: ", "Highest: ") + withShare(ranked[0]) + (ranked.length > 2 ? pick(language, "；最低：", "; niedrigster Wert: ", "; lowest: ") + withShare(ranked[ranked.length - 1]) : ""));
       if (!time && single && ranked.length > 4 && share(1)) findings.push(pick(language, `前三项（${ranked.slice(0, 3).map(label).join("、")}）合计占 `, `Die ersten drei (${ranked.slice(0, 3).map(label).join(", ")}) machen zusammen aus: `, `The top three (${ranked.slice(0, 3).map(label).join(", ")}) together make up `) + share(ranked.slice(0, 3).reduce((sum, key) => sum + sums.get(key)!, 0)));
     }
-    if (!single && !time && additive) {
+    if (!single && !time && additive && !separate) {
       const best = [...names].filter(name => name !== other).sort((a, b) => size(b) - size(a))[0];
       findings.push(pick(language, `合计最高的是${best}：`, `Insgesamt am höchsten ist ${best}: `, `Highest in total is ${best}: `) + figure(keys.reduce((sum, key) => sum + (read(best, key) ?? 0), 0)));
     }
@@ -254,13 +261,28 @@ function runChart(table: DataTable, plan: ChartPlan, rows: number[], language: L
       type = time ? "column" : "bar";
       note(pick(language, "饼图和环形图只能表示一个整体的各部分（不能有负数、平均值或多个系列），已改用柱状图或条形图。", "Kreisdiagramme zeigen nur Teile eines Ganzen. Deshalb wird hier ein Säulen- oder Balkendiagramm verwendet.", "Pie charts only show parts of one whole, so a bar or column chart is used here."));
     }
+    if (type === "stacked" && (single || !additive || show === "growth" || names.some(name => keys.some(key => (read(name, key) ?? 0) < 0)))) {
+      type = "column";
+      note(pick(language, "堆叠图需要多个可以相加的系列（不能有负数、平均值或增长率），已改用普通柱状图。", "Ein Stapeldiagramm braucht mehrere Reihen, die sich addieren lassen. Deshalb wird hier ein einfaches Säulendiagramm verwendet.", "A stacked chart needs several series that can be added up, so a plain column chart is used here."));
+    }
+    if (type === "rose" && (!single || show === "growth" || present.length < MIN_PETALS || !present.some(key => sums.get(key)! > 0) || present.some(key => sums.get(key)! < 0))) {
+      type = time ? "column" : "bar";
+      note(pick(language, "玫瑰图需要一个系列、至少 3 项，并且不能有负数，已改用柱状图或条形图。", "Ein Rosendiagramm braucht eine Reihe mit mindestens 3 Einträgen ohne negative Werte. Deshalb wird hier ein Säulen- oder Balkendiagramm verwendet.", "A rose chart needs one series with at least 3 entries and no negative values, so a bar or column chart is used here."));
+    }
+    if (type === "combo" && (split || show === "growth")) {
+      type = "column";
+      note(pick(language, "组合图需要两个单位相同的数值列，已改用普通柱状图。", "Ein Kombidiagramm braucht zwei Zahlenspalten mit derselben Einheit. Deshalb wird hier ein Säulendiagramm verwendet.", "A combination chart needs two number columns with the same unit, so a column chart is used here."));
+    }
     let gathered: number | undefined;
-    const limit = isRound(type) ? MAX_SLICES : Math.min(plan.top ?? MAX_CHART_CATEGORIES, time ? MAX_CHART_CATEGORIES : 20);
+    // A rose shows the small rest as one petal, unless the petals are periods or cannot be added up.
+    const gathers = isRound(type) || (type === "rose" && additive && !time && !plan.top);
+    const most = isRound(type) ? MAX_SLICES : type === "rose" ? MAX_PETALS : time ? MAX_CHART_CATEGORIES : type === "stacked" || type === "combo" ? 12 : 20;
+    const limit = isRound(type) ? most : Math.min(plan.top ?? MAX_CHART_CATEGORIES, most);
     if (isRound(type)) keys = keys.filter(key => sums.get(key)! > 0);
     if (keys.length > limit) {
       const count = keys.length;
-      const keep = time ? keys.slice(-limit) : (plan.sort === "none" && !isRound(type) ? ranked.slice(0, limit) : keys.slice(0, limit));
-      if (isRound(type)) {
+      const keep = time ? keys.slice(-limit) : (plan.sort === "none" && !gathers ? ranked.slice(0, limit) : keys.slice(0, limit));
+      if (gathers) {
         const large = [...keys].sort((a, b) => sums.get(b)! - sums.get(a)!).slice(0, limit - 1);
         keys = keys.filter(key => large.includes(key));
         gathered = round(whole - keys.reduce((sum, key) => sum + sums.get(key)!, 0));
@@ -291,6 +313,13 @@ function runChart(table: DataTable, plan: ChartPlan, rows: number[], language: L
       shownUnit = "%";
       if (isRound(type)) type = "column";
     } else series = names.map(name => ({ name, values: keys.map(key => read(name, key)) }));
+    if (type === "combo" && series.length === 1) {
+      const known = series[0].values.filter((amount): amount is number => amount !== null);
+      const average = round(known.reduce((sum, amount) => sum + amount, 0) / known.length);
+      const name = pick(language, "平均值", "Durchschnitt", "Average");
+      series.push({ name, values: keys.map(() => average) });
+      findings.push(`${name}${pick(language, "：", ": ", ": ")}${figure(average)}`);
+    }
     if (gathered !== undefined) { keys = [...keys, other]; series[0].values.push(gathered); }
   }
 
@@ -341,6 +370,7 @@ export function runPlan(table: DataTable, plan: AnalysisPlan, language: Language
 
 const text = (item: unknown, limit = 200) => typeof item === "string" ? item.replace(/\s+/g, " ").trim().slice(0, limit) : typeof item === "number" ? String(item) : "";
 const one = <T extends string>(item: unknown, allowed: readonly T[], fallback: T) => allowed.includes(item as T) ? item as T : fallback;
+const TYPE_NAMES: Record<string, ChartType> = { combination: "combo", mixed: "combo", nightingale: "rose", "stacked column": "stacked", "stacked bar": "stacked", donut: "doughnut" };
 const object = (item: unknown): item is Record<string, unknown> => typeof item === "object" && item !== null && !Array.isArray(item);
 /** Accept small variations in the model's plan. */
 export function normalizePlan(source: unknown): AnalysisPlan {
@@ -351,7 +381,7 @@ export function normalizePlan(source: unknown): AnalysisPlan {
     const measures = (Array.isArray(item.measures) ? item.measures : [item.measure]).map(entry => text(entry)).filter(Boolean).slice(0, MAX_CHART_SERIES);
     const top = typeof item.top === "number" && Number.isSafeInteger(item.top) && item.top > 0 ? Math.min(item.top, MAX_CHART_CATEGORIES) : undefined;
     const period = GRAINS.find(grain => grain === item.period);
-    return { title: text(item.title, 120) || measures.join(" / ") || groupBy, chart: one(item.chart, CHART_TYPES, "column"), groupBy, measures,
+    return { title: text(item.title, 120) || measures.join(" / ") || groupBy, chart: one(TYPE_NAMES[text(item.chart).toLowerCase()] ?? item.chart, CHART_TYPES, "column"), groupBy, measures,
       ...(period ? { period } : {}), ...(text(item.series) ? { series: text(item.series) } : {}), ...(text(item.times) ? { times: text(item.times) } : {}), ...(text(item.over) ? { over: text(item.over) } : {}),
       aggregate: one(item.aggregate, ["sum", "average", "count", "min", "max"] as const, measures.length ? "sum" : "count"), show: one(item.show, ["value", "share", "growth"] as const, "value"),
       sort: one(item.sort, ["none", "desc", "asc"] as const, "none"), ...(top ? { top } : {}),
