@@ -1,6 +1,8 @@
 import JSZip from "jszip";
 import { SLIDE_COLORS, isSlideDeck, slideTexts, type Slide, type SlideColor, type SlideDeck, type SlideLayout } from "./slides-contracts";
-import { BOX, BULLET_INDENT, CARD_PADDING, CELL_PADDING, CONTENT_CIRCLE, COVER_CIRCLES, DEFAULT_SIZE, ITEM_GAP, SLIDE_HEIGHT, SLIDE_WIDTH, STEP_CIRCLE, STEP_SPACE, fitSlide, type Box, type SlideFit } from "./slides-layout";
+import { CHART_ACCENTS, chartKey } from "../analysis/chart-contracts";
+import { chartWorkbook, chartXml, readChartXml } from "./slides-chart";
+import { BOX, BULLET_INDENT, CARD_PADDING, CELL_PADDING, CHART_FONT, CONTENT_CIRCLE, COVER_CIRCLES, DEFAULT_SIZE, ITEM_GAP, SLIDE_HEIGHT, SLIDE_WIDTH, STEP_CIRCLE, STEP_SPACE, fitSlide, type Box, type SlideFit } from "./slides-layout";
 import { rightAlignedColumns } from "./table-layout";
 import { wordRuns } from "./word-contracts";
 
@@ -8,8 +10,8 @@ const HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
 const NS = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"';
 const TYPES = "application/vnd.openxmlformats-officedocument.presentationml.";
 const RELS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
-const LAYOUTS: SlideLayout[] = ["cover", "bullets", "columns", "table", "closing", "stats"];
-const LAYOUT_NAMES: Record<SlideLayout, string> = { cover: "Cover", bullets: "Title and list", columns: "Two columns", table: "Title and table", closing: "Closing", stats: "Title only" };
+const LAYOUTS: SlideLayout[] = ["cover", "bullets", "columns", "table", "closing", "stats", "chart"];
+const LAYOUT_NAMES: Record<SlideLayout, string> = { cover: "Cover", bullets: "Title and list", columns: "Two columns", table: "Title and table", closing: "Closing", stats: "Title only", chart: "Title and chart" };
 const GROUP = '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>';
 const BODY = '<a:bodyPr lIns="0" tIns="0" rIns="0" bIns="0"';
 
@@ -68,7 +70,7 @@ function background(fill: string) {
 
 function layoutXml(layout: SlideLayout) {
   const dark = layout === "cover" || layout === "closing";
-  const type = { cover: "title", bullets: "obj", columns: "twoTxTwoObj", table: "titleOnly", closing: "", stats: "titleOnly" }[layout];
+  const type = { cover: "title", bullets: "obj", columns: "twoTxTwoObj", table: "titleOnly", closing: "", stats: "titleOnly", chart: "titleOnly" }[layout];
   const parts = dark ? [
     circle(10, COVER_CIRCLES[0], color("accent1")), circle(11, COVER_CIRCLES[1], color("accent2")),
     prompt(2, "Title", 'type="ctrTitle"', BOX.coverTitle, "b", level(DEFAULT_SIZE.cover, "bg1", true)),
@@ -105,7 +107,7 @@ function themeXml(name: SlideColor) {
   const effect = "<a:effectStyle><a:effectLst/></a:effectStyle>";
   return `${HEAD}<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="AIASK ${name}"><a:themeElements><a:clrScheme name="AIASK ${name}">${
     plain("dk1", "22302C")}${plain("lt1", "FFFFFF")}${plain("dk2", dark)}${plain("lt2", tint)}${plain("accent1", main)}${plain("accent2", soft)}${
-    plain("accent3", "C58B2A")}${plain("accent4", "4C6A92")}${plain("accent5", "8A5A83")}${plain("accent6", "7A8A3C")}${plain("hlink", main)}${plain("folHlink", dark)}</a:clrScheme><a:fontScheme name="AIASK"><a:majorFont>${fonts}</a:majorFont><a:minorFont>${fonts}</a:minorFont></a:fontScheme><a:fmtScheme name="AIASK"><a:fillStyleLst>${fill.repeat(3)}</a:fillStyleLst><a:lnStyleLst>${line.repeat(3)}</a:lnStyleLst><a:effectStyleLst>${effect.repeat(3)}</a:effectStyleLst><a:bgFillStyleLst>${fill.repeat(3)}</a:bgFillStyleLst></a:fmtScheme></a:themeElements></a:theme>`;
+    CHART_ACCENTS[name].map((value, index) => plain(`accent${index + 3}`, value)).join("")}${plain("hlink", main)}${plain("folHlink", dark)}</a:clrScheme><a:fontScheme name="AIASK"><a:majorFont>${fonts}</a:majorFont><a:minorFont>${fonts}</a:minorFont></a:fontScheme><a:fmtScheme name="AIASK"><a:fillStyleLst>${fill.repeat(3)}</a:fillStyleLst><a:lnStyleLst>${line.repeat(3)}</a:lnStyleLst><a:effectStyleLst>${effect.repeat(3)}</a:effectStyleLst><a:bgFillStyleLst>${fill.repeat(3)}</a:bgFillStyleLst></a:fmtScheme></a:themeElements></a:theme>`;
 }
 
 function table(slide: Extract<Slide, { layout: "table" }>, fit: SlideFit, language: string) {
@@ -122,6 +124,8 @@ function table(slide: Extract<Slide, { layout: "table" }>, fit: SlideFit, langua
   return `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="3" name="Table" descr="${xml(slide.title).replace(/\s+/g, " ")}"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr>${transform(box, "p")}<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr${headed ? ' firstRow="1"' : ""} bandRow="1"/><a:tblGrid>${
     fit.widths.map(width => `<a:gridCol w="${emu(width)}"/>`).join("")}</a:tblGrid>${rows.join("")}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>`;
 }
+
+const chartFrame = (title: string, box: Box) => `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="3" name="Chart" descr="${xml(title).replace(/\s+/g, " ")}"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr>${transform(box, "p")}<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="rId2"/></a:graphicData></a:graphic></p:graphicFrame>`;
 
 function slideXml(slide: Slide, language: string) {
   const fit = fitSlide(slide);
@@ -149,6 +153,11 @@ function slideXml(slide: Slide, language: string) {
       if (slide.text.trim()) parts.push(card(40, "Text", "rect", BOX.statsText, "<a:noFill/>", { left: 0, right: 0 }, paragraph(slide.text, language, { size: fit.text, color: "tx1", paragraph: '<a:pPr algn="l"/>' }), "t"));
     } else if (slide.layout === "bullets") parts.push(filled(3, "List", 'idx="1"', listed(slide.items, fit.text, DEFAULT_SIZE.body, slide.ordered, slide.start)));
     else if (slide.layout === "table") parts.push(table(slide, fit, language));
+    else if (slide.layout === "chart") {
+      const text = slide.text.trim();
+      parts.push(chartFrame(slide.title, text ? BOX.chart : BOX.chartOnly));
+      if (text) parts.push(card(4, "Text", "rect", BOX.chartText, "<a:noFill/>", { left: 0, right: 0 }, paragraph(slide.text, language, { size: fit.text, color: "tx1", paragraph: '<a:pPr algn="l"/>' })));
+    }
     else {
       const heading = (value: string) => paragraph(plain(value), language, at(fit.heading, DEFAULT_SIZE.heading));
       parts.push(filled(3, "Left heading", 'type="body" idx="1"', heading(slide.left.heading)), filled(4, "Left list", 'sz="half" idx="2"', listed(slide.left.items, fit.text, DEFAULT_SIZE.column)),
@@ -174,10 +183,12 @@ export async function generateSlidesFile(deck: SlideDeck, createdAt: string) {
   const relations = (path: string, targets: Array<[string, string]>) => add(path, `${HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${
     targets.map(([type, target], index) => `<Relationship Id="rId${index + 1}" Type="${type.startsWith("http") ? type : RELS + type}" Target="${target}"/>`).join("")}</Relationships>`);
   const noted = deck.slides.flatMap((slide, index) => slide.notes?.trim() ? [index + 1] : []);
+  const charts = deck.slides.flatMap((slide, index) => slide.layout === "chart" ? [index + 1] : []);
   const count = deck.slides.length;
   const override = (path: string, type: string) => `<Override PartName="/${path}" ContentType="${type.includes("/") ? type : TYPES + type}+xml"/>`;
   const theme = "application/vnd.openxmlformats-officedocument.theme";
-  add("[Content_Types].xml", `${HEAD}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>${[
+  add("[Content_Types].xml", `${HEAD}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>${charts.length ? '<Default Extension="xlsx" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"/>' : ""}${[
+    ...charts.map(index => override(`ppt/charts/chart${index}.xml`, "application/vnd.openxmlformats-officedocument.drawingml.chart")),
     override("ppt/presentation.xml", "presentation.main"), override("ppt/slideMasters/slideMaster1.xml", "slideMaster"), override("ppt/theme/theme1.xml", theme),
     ...LAYOUTS.map((_, index) => override(`ppt/slideLayouts/slideLayout${index + 1}.xml`, "slideLayout")),
     ...deck.slides.map((_, index) => override(`ppt/slides/slide${index + 1}.xml`, "slide")),
@@ -205,11 +216,18 @@ export async function generateSlidesFile(deck: SlideDeck, createdAt: string) {
     add("ppt/notesMasters/notesMaster1.xml", `${HEAD}<p:notesMaster ${NS}><p:cSld>${background("bg1")}<p:spTree>${GROUP}${notesPlaceholders('<a:p><a:r><a:rPr lang="en-US"/><a:t>Notes</a:t></a:r></a:p>')}</p:spTree></p:cSld>${COLOR_MAP}<p:notesStyle><a:lvl1pPr><a:defRPr sz="1200">${color("tx1")}<a:latin typeface="+mn-lt"/><a:ea typeface="+mn-ea"/></a:defRPr></a:lvl1pPr></p:notesStyle></p:notesMaster>`);
     relations("ppt/notesMasters/_rels/notesMaster1.xml.rels", [["theme", "../theme/theme2.xml"]]);
   }
+  for (const id of charts) {
+    const slide = deck.slides[id - 1];
+    if (slide.layout !== "chart") continue;
+    add(`ppt/charts/chart${id}.xml`, chartXml(slide.chart, language, CHART_FONT));
+    relations(`ppt/charts/_rels/chart${id}.xml.rels`, [["package", `../embeddings/chart${id}.xlsx`]]);
+    zip.file(`ppt/embeddings/chart${id}.xlsx`, await chartWorkbook(slide.chart, date), { date, createFolders: false });
+  }
   deck.slides.forEach((slide, index) => {
     const id = index + 1;
     const notes = slide.notes?.trim();
     add(`ppt/slides/slide${id}.xml`, slideXml(slide, language));
-    relations(`ppt/slides/_rels/slide${id}.xml.rels`, [["slideLayout", `../slideLayouts/slideLayout${LAYOUTS.indexOf(slide.layout === "bullets" && fitSlide(slide).cards.length ? "stats" : slide.layout) + 1}.xml`], ...(notes ? [["notesSlide", `../notesSlides/notesSlide${id}.xml`] as [string, string]] : [])]);
+    relations(`ppt/slides/_rels/slide${id}.xml.rels`, [["slideLayout", `../slideLayouts/slideLayout${LAYOUTS.indexOf(slide.layout === "bullets" && fitSlide(slide).cards.length ? "stats" : slide.layout) + 1}.xml`], ...(slide.layout === "chart" ? [["chart", `../charts/chart${id}.xml`] as [string, string]] : []), ...(notes ? [["notesSlide", `../notesSlides/notesSlide${id}.xml`] as [string, string]] : [])]);
     if (!notes) return;
     add(`ppt/notesSlides/notesSlide${id}.xml`, `${HEAD}<p:notes ${NS}><p:cSld><p:spTree>${GROUP}${notesPlaceholders(notes.replace(/\*\*/g, "").split("\n").map(line => paragraph(line, language)).join(""))}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:notes>`);
     relations(`ppt/notesSlides/_rels/notesSlide${id}.xml.rels`, [["notesMaster", "../notesMasters/notesMaster1.xml"], ["slide", `../slides/slide${id}.xml`]]);
@@ -251,7 +269,8 @@ export async function readSlidesFile(bytes: Uint8Array | ArrayBuffer): Promise<S
         return value ? [{ value, label: named(name, true).slice(1).join("\n") }] : [];
       }).flat();
       slides.push({ layout, title, stats, text: named("Text", true).join("\n"), ...extra });
-    } else if (layout === "columns") {
+    } else if (layout === "chart") slides.push({ layout, title, chart: readChartXml(await part(`ppt/charts/chart${id}.xml`)), text: named("Text", true).join("\n"), ...extra });
+    else if (layout === "columns") {
       const side = (name: string) => ({ heading: named(`${name} heading`).join("\n"), items: named(`${name} list`, true) });
       slides.push({ layout, title, left: side("Left"), right: side("Right"), ...extra });
     } else if (layout === "table") {
@@ -270,7 +289,7 @@ export async function readSlidesFile(bytes: Uint8Array | ArrayBuffer): Promise<S
 export async function validateSlidesBytes(deck: SlideDeck, bytes: Uint8Array) {
   if (bytes.length < 500 || bytes.length > 10 * 1024 * 1024 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) throw new Error("The presentation could not be validated.");
   const actual = await readSlidesFile(bytes);
-  const plain = (slides: Slide[]) => slides.map(slide => [slide.layout, ...(slide.layout === "bullets" ? [slide.ordered, slide.start ?? 1] : []), ...slideTexts(slide), slide.notes ?? ""]
+  const plain = (slides: Slide[]) => slides.map(slide => [slide.layout, ...(slide.layout === "bullets" ? [slide.ordered, slide.start ?? 1] : []), ...(slide.layout === "chart" ? [slide.chart.type, chartKey(slide.chart)] : []), ...slideTexts(slide), slide.notes ?? ""]
     .map(value => clean(String(value)).replace(/\*\*|\s+/g, "")).join("\n"));
   const [expected, found] = [plain(deck.slides), plain(actual.slides)];
   if (expected.length !== found.length || expected.some((slide, index) => slide !== found[index])) throw new Error("The presentation is missing part of its content.");
