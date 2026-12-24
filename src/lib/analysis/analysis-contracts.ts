@@ -69,6 +69,6 @@ export function classifyAnalysisIntent(message: string): AnalysisIntent | null {
   if (/第\s*[\d一二三四五六七八九十]+\s*[页张]|\b(?:slide|folie)\s*\d/iu.test(q)) return null;
   // A chart inside another kind of file is handled, or declined, there.
   if (/(?:成|为|到|用|在)\s*(?:一份|一个|个)?\s*(?:excel|xlsx)|\b(?:in|to|into|as|als)\s+(?:an?\s+|eine?[nmr]?\s+)?(?:excel|xlsx|spreadsheet)\b/iu.test(q)) return null;
-  if (chart) return /画|绘|做|生成|制作|创建|用|换|改|变|展示|显示|看|转|来|要|加|分析|统计|呈现|比较|对比|\b(?:draw|make|create|show|plot|as|with|into|to|a|need|want|use|change|turn|compare|analy[sz]e|generate|mach\w*|erstell\w*|zeig\w*|zeichne\w*|als|mit|ein\w*|vergleich\w*|stell\w*)\b/iu.test(q) || q.length <= 12 ? "analyse" : null;
+  if (chart) return /演示(?!文稿|文档)|示范|示例|样例|举个?例|画|绘|做|生成|制作|创建|用|换|改|变|展示|显示|看|转|来|要|加|分析|统计|呈现|比较|对比|\b(?:draw|make|create|show|plot|as|with|into|to|a|need|want|use|change|turn|compare|analy[sz]e|generate|mach\w*|erstell\w*|zeig\w*|zeichne\w*|als|mit|ein\w*|vergleich\w*|stell\w*)\b/iu.test(q) || q.length <= 12 ? "analyse" : null;
   return "analyse";
 }

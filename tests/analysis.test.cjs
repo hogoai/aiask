@@ -343,7 +343,7 @@ test("a table on a slide becomes a chart, and later changes keep its figures", a
 });
 
 test("charts are recognized in everyday wording, with figures in the sentence", () => {
-  for (const q of ["给我演示一个数字柱状图", "A B C D 分别 拥有 90 80 75 48， 请生成一个柱状比较图", "改成横向条形图 并生成直观图", "A 90，B 80，画个图", "苹果 3 个，梨 5 个，做一张对比图", "用柱状的图显示", "Visualize A 90 and B 80"])
+  for (const q of ["给我演示一个数字柱状图", "麻烦你给我演示一个简单的数字柱状图吧", "请给我一个带有虚构数字的柱状图示例", "A B C D 分别 拥有 90 80 75 48， 请生成一个柱状比较图", "改成横向条形图 并生成直观图", "A 90，B 80，画个图", "苹果 3 个，梨 5 个，做一张对比图", "用柱状的图显示", "Visualize A 90 and B 80"])
     assert.equal(classifyAnalysisIntent(q), "analyse", q);
   for (const q of ["做一张对比图", "画个图", "画一个流程图，3个步骤，2个分支", "把这两张照片做成对比图", "画一张 2026 年的地图"]) assert.equal(classifyAnalysisIntent(q), null, q);
   for (const [q, count] of [["A 90 B 80 C 75", 3], ["2026年1月到3月，前10名，画柱状图", 0], ["1月 100，2月 200", 2], ["2024: 300, 2025: 500", 2], ["做5页PPT，3张图", 0], ["只看大于50的", 0]]) assert.equal(sentenceFigures(q), count, q);
