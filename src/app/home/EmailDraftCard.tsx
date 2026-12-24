@@ -6,17 +6,15 @@ import { emailRecipients, isEmailAddress, mailboxOf, mailLink, MAX_EMAIL_BODY, M
 import { dropQueuedEmailEdit, queueEmailEdit, saveEmailEdit } from "../../lib/email/email-client";
 import { buildEmailFile, emailFileName } from "../../lib/email/email-file";
 import { saveToDevice } from "../../lib/documents/save-to-device";
+import { chosenFileIds, rememberFileIds } from "../../lib/email/attachment-choices";
+import { loadGeneratedFiles, openGeneratedFile } from "../../lib/documents/generated-files-client";
 import EmailAttachments, { type AttachedFile } from "./EmailAttachments";
 
 // Another sender stays selected until the page is reloaded. It is not stored.
 const chosenSender = new Map<string, string>();
-// So do the attachments of a draft. A new version of the same email takes them over.
-const chosenFiles = new Map<string, AttachedFile[]>();
-const latestFiles = new Map<string, { version: number; files: AttachedFile[] }>();
-function startingFiles({ id, conversationId, version }: EmailSnapshot["draft"]) {
-  const earlier = latestFiles.get(conversationId);
-  return chosenFiles.get(id) ?? (earlier && earlier.version === version - 1 ? earlier.files : []);
-}
+// Attached files that are already in this browser. After a reload they are fetched again.
+const openedFiles = new Map<string, File>();
+const alreadyOpen = (ids: string[]): AttachedFile[] => ids.flatMap(id => { const file = openedFiles.get(id); return file ? [{ id, file }] : []; });
 /** Phones hand text and files to a mail app together. On a computer the choice of apps is too uncertain. */
 function canShare(files: File[]) {
   try { return window.matchMedia("(pointer: coarse)").matches && Boolean(navigator.canShare?.({ files })); } catch { return false; }
@@ -36,13 +34,14 @@ function copySelection(text: string) {
   }
 }
 
-export default function EmailDraftCard({ draft: snapshot, account, update }: {
-  draft: EmailSnapshot; account?: string; update: (id: string, content: EmailContent) => void;
+export default function EmailDraftCard({ draft: snapshot, account, replaced = false, update }: {
+  draft: EmailSnapshot; account?: string; replaced?: boolean; update: (id: string, content: EmailContent) => void;
 }) {
   const { content, draft } = snapshot;
   const [sender, setSender] = useState(() => chosenSender.get(draft.ownerId) ?? account ?? "");
   const [showCc, setShowCc] = useState(Boolean(content.cc));
-  const [files, setFiles] = useState(() => startingFiles(draft));
+  const [files, setFiles] = useState(() => alreadyOpen(chosenFileIds(draft)));
+  const [restore, setRestore] = useState<"" | "busy" | "failed">(() => chosenFileIds(draft).some(id => !openedFiles.has(id)) ? "busy" : "");
   const [notice, setNotice] = useState("");
   const [noApp, setNoApp] = useState(false);
   const [state, setState] = useState<"" | "waiting" | "saved" | "failed">("");
@@ -73,6 +72,23 @@ export default function EmailDraftCard({ draft: snapshot, account, update }: {
     };
   }, []);
 
+  useEffect(() => {
+    if (restore !== "busy") return;
+    let current = true;
+    void (async () => {
+      try {
+        const ids = chosenFileIds(draft), missing = ids.filter(id => !openedFiles.has(id));
+        const known = (await loadGeneratedFiles(draft.ownerId)).files;
+        const found = await Promise.all(missing.flatMap(id => known.filter(file => file.id === id)).map(async file => ({ id: file.id, file: await openGeneratedFile(file) })));
+        found.forEach(item => openedFiles.set(item.id, item.file));
+        if (!current) return;
+        setFiles(alreadyOpen(ids));
+        setRestore(found.length === missing.length ? "" : "failed");
+      } catch { if (current) setRestore("failed"); }
+    })();
+    return () => { current = false; };
+  }, [restore, draft]);
+
   function change(part: Partial<EmailContent>) {
     const next = { ...latest.current, ...part };
     latest.current = next;
@@ -87,12 +103,11 @@ export default function EmailDraftCard({ draft: snapshot, account, update }: {
   }
   function changeFiles(change: (current: AttachedFile[]) => AttachedFile[]) {
     setNotice("");
-    setFiles(current => {
-      const next = change(current);
-      chosenFiles.set(draft.id, next);
-      latestFiles.set(draft.conversationId, { version: draft.version, files: next });
-      return next;
-    });
+    setRestore("");
+    const next = change(files);
+    next.forEach(item => openedFiles.set(item.id, item.file));
+    rememberFileIds(draft, next.map(item => item.id));
+    setFiles(next);
   }
   async function share() {
     try {
@@ -160,6 +175,7 @@ export default function EmailDraftCard({ draft: snapshot, account, update }: {
 
   return <section className="ch-export ch-email" aria-label={`Email draft ${content.subject}`}>
     <header><Mail size={18}/><strong>Email draft</strong><span>{draft.version > 1 ? `Version ${draft.version} · ` : ""}Not sent</span></header>
+    {replaced && <p className="ch-email-warn">A newer version of this email is further down. Changes and attachments made here are not added to it.</p>}
     <label><span>To</span><input type="text" inputMode="email" autoComplete="off" value={content.to} maxLength={MAX_EMAIL_RECIPIENTS} placeholder="name@example.com"
       onChange={event => change({ to: event.target.value })}/></label>
     {showCc ? <label><span>Cc</span><input type="text" inputMode="email" autoComplete="off" value={content.cc} maxLength={MAX_EMAIL_RECIPIENTS}
@@ -173,7 +189,9 @@ export default function EmailDraftCard({ draft: snapshot, account, update }: {
       onChange={event => { setSender(event.target.value); chosenSender.set(draft.ownerId, event.target.value); }}/></label>
     {account && from !== account && <button type="button" className="ch-email-link"
       onClick={() => { setSender(account); chosenSender.delete(draft.ownerId); }}>Use {account}</button>}
-    <EmailAttachments ownerId={draft.ownerId} conversationId={draft.conversationId} items={files} change={changeFiles}/>
+    {restore === "busy" ? <p className="ch-export-note" role="status">Loading your attachments…</p>
+      : <EmailAttachments ownerId={draft.ownerId} conversationId={draft.conversationId} items={files} change={changeFiles}/>}
+    {restore === "failed" && <p className="ch-email-warn" role="alert">An attachment chosen earlier could not be loaded. Attach it again.</p>}
     {from && !isEmailAddress(from) && <p className="ch-email-warn">The sender address looks incomplete.</p>}
     {invalid.length > 0 && <p className="ch-email-warn">Not a complete email address: {invalid.join(", ")}</p>}
     {missing.length > 0 && <p className="ch-email-warn">Fill in before sending: {missing.join(", ")}</p>}

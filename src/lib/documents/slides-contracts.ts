@@ -174,7 +174,9 @@ export function classifySlidesIntent(message: string): WordIntent | null {
   // An order without a verb: "5 min Vortrag über X als PPT", "PPT zum Thema X", "关于 X 的 PPT，8 页".
   const talk = /\b(?:vortrag|referat|talk|speech|lecture|pitch|homework|hausaufgabe)\b|演讲|汇报|报告|作业|课件/iu;
   const topic = /(?:^|\s)(?:über|zum thema|thema|about|topic)\s|关于|主题|介绍/iu;
-  const ordered = !/\b(?:habe|hatte|hab|have|had|got|ist|sind|war|is|are|was|liegt|bekommen|received|attached|anbei|hier)\b|已经|收到|附件|这份|这个|那份|那个|上传|我有|总结|summar|zusammenfass|翻译|\?|？/iu.test(q) &&
+  // A colon introduces what belongs on the slides, which may well be a question.
+  const head = q.split(/[:：]/)[0], frame = new RegExp(NOUN, "iu").test(head) ? head : q;
+  const ordered = !/\b(?:habe|hatte|hab|have|had|got|ist|sind|war|is|are|was|liegt|bekommen|received|attached|anbei|hier)\b|已经|收到|附件|这份|这个|那份|那个|上传|我有|总结|summar|zusammenfass|翻译|\?|？/iu.test(frame) &&
     ((target && (talk.test(q) || topic.test(q))) || new RegExp(String.raw`^(?:\d+\s*(?:页|张|seitige|slide)?\s*)?(?:eine?\s+|an?\s+|一份|一个)?` + NOUN + String.raw`\s*(?:[:：，,]\s*)?(?:über|zum thema|zu|about|on|关于|主题)`, "iu").test(q) ||
       new RegExp(String.raw`^(?:一份|一个)?关于[^，。；！？\n]{1,60}` + NOUN + ABOUT, "iu").test(q));
   if ((write || ordered) && !/^(?:下载|打开|找到?|download|open|find|show|lade|öffne|zeig\w*)/iu.test(q)) return "write";
