@@ -31,8 +31,8 @@ const Draft = createContext<ReturnType<typeof useDraft> | null>(null);
 function useDraft(owner: string | null) {
   const chat = useConversation(owner);
   const [text, setText] = useState("");
-  const [source, setSource] = useState<Source>();
-  return { chat, text, setText, source, setSource };
+  const [sources, setSources] = useState<Source[]>([]);
+  return { chat, text, setText, sources, setSources };
 }
 export function useHomeDraft() {
   const draft = useContext(Draft);
@@ -58,9 +58,9 @@ function Session({ children }: { children: ReactNode }) {
   const home = path === "/home";
   function reset() {
     if (draft.chat.busy) return false;
-    if ((draft.text.trim() || draft.source || draft.chat.failure) && !window.confirm("Discard your draft or unsaved reply and start a new conversation?")) return false;
+    if ((draft.text.trim() || draft.sources.length > 0 || draft.chat.failure) && !window.confirm("Discard your draft or unsaved reply and start a new conversation?")) return false;
     draft.setText("");
-    draft.setSource(undefined);
+    draft.setSources([]);
     draft.chat.reset();
     return true;
   }
