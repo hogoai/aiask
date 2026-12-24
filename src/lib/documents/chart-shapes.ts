@@ -29,9 +29,9 @@ export const groupTransform = (w: number, h: number, x = 0, y = 0) =>
   `<a:xfrm><a:off x="${emu(x)}" y="${emu(y)}"/><a:ext cx="${emu(w)}" cy="${emu(h)}"/><a:chOff x="0" y="0"/><a:chExt cx="${emu(w)}" cy="${emu(h)}"/></a:xfrm>`;
 
 /** The marks of a rose as shapes of one group, for PowerPoint or Word. The colours follow the theme only through the palette. */
-export function roseShapes(chart: Chart, options: { width: number; height: number; font: number; color: SlideColor; language: string; format: "pptx" | "docx" }) {
+export function roseShapes(chart: Chart, options: { width: number; height: number; font: number; color: SlideColor; colors?: string[]; language: string; format: "pptx" | "docx" }) {
   const { font, format, language } = options;
-  const { marks } = drawChart(chart, { ...options, colors: chartColors(options.color) });
+  const { marks } = drawChart(chart, { ...options, colors: options.colors ?? chartColors(options.color) });
   const transform = (x: number, y: number, w: number, h: number) => `<a:xfrm><a:off x="${emu(x)}" y="${emu(y)}"/><a:ext cx="${emu(w)}" cy="${emu(h)}"/></a:xfrm>`;
   const wrap = (id: number, name: string, properties: string, text = "", box = false) => format === "pptx"
     ? `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="${name}"/><p:cNvSpPr${box ? ' txBox="1"' : ""}/><p:nvPr/></p:nvSpPr><p:spPr>${properties}</p:spPr>${text}</p:sp>`

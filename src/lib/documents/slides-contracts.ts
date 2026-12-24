@@ -6,9 +6,25 @@ import type { WordArtifact, WordIntent, WordRequirement } from "./word-contracts
 export type SlideColumn = { heading: string; items: string[] };
 /** One key figure, such as 180 with the label trade fairs per year. */
 export type SlideStat = { value: string; label: string };
+/** One entry of a timeline, a process or a set of cards. */
+export type SlideItem = {
+  title: string; text: string;
+  /** Name of a lucide icon. An unknown one is not drawn. */
+  icon?: string;
+  /** Date or period in a timeline. */
+  label?: string;
+  /** Makes a step of a process a decision: what happens if the answer is no. */
+  otherwise?: string;
+};
+export type SlideRow = { label: string; left: string; right: string };
 export type Slide = { notes?: string } & (
-  | { layout: "cover"; title: string; text: string }
-  | { layout: "closing"; title: string; text: string }
+  | { layout: "cover"; title: string; text: string; icon?: string }
+  | { layout: "closing"; title: string; text: string; icon?: string }
+  | { layout: "timeline"; title: string; items: SlideItem[] }
+  | { layout: "process"; title: string; start?: number; items: SlideItem[] }
+  | { layout: "cards"; title: string; items: SlideItem[] }
+  /** Two sides, compared row by row. */
+  | { layout: "compare"; title: string; left: string; right: string; rows: SlideRow[] }
   /** start is the first number when a numbered list continues from the slide before. */
   | { layout: "bullets"; title: string; ordered: boolean; start?: number; items: string[] }
   | { layout: "columns"; title: string; left: SlideColumn; right: SlideColumn }
@@ -31,7 +47,11 @@ export const SLIDE_COLORS = {
 } as const;
 export type SlideColor = keyof typeof SLIDE_COLORS;
 
-export type SlideDeck = { title: string; language: string; color: SlideColor; slides: Slide[] };
+/** classic is the look of presentations made before there were styles. */
+export const SLIDE_STYLES = ["classic", "modern", "playful", "dark", "elegant", "pixel"] as const;
+export type SlideStyle = (typeof SLIDE_STYLES)[number];
+
+export type SlideDeck = { title: string; language: string; color: SlideColor; style?: SlideStyle; slides: Slide[] };
 export type SlideSnapshot = {
   version: 1; content: SlideDeck; fileName: string; requirements: WordRequirement[];
   sourceDocumentIds: string[]; artifact: WordArtifact;
@@ -52,13 +72,20 @@ function text(value: unknown, limit: number, empty = false): value is string {
   return typeof value === "string" && value.length <= limit && (empty || value.trim().length > 0);
 }
 const items = (value: unknown) => Array.isArray(value) && value.length > 0 && value.length <= 30 && value.every(item => text(item, MAX_SLIDE_TEXT));
+const icon = (value: unknown) => value === undefined || (typeof value === "string" && /^[a-z0-9-]{1,40}$/.test(value));
+const entry = (value: unknown) => record(value) && text(value.title, MAX_SLIDE_TITLE) && text(value.text, MAX_SLIDE_TEXT, true) && icon(value.icon) &&
+  (value.label === undefined || text(value.label, MAX_SLIDE_TITLE)) && (value.otherwise === undefined || text(value.otherwise, MAX_SLIDE_TEXT));
+const starts = (value: unknown) => value === undefined || (Number.isSafeInteger(value) && (value as number) >= 1 && (value as number) <= 999);
 const column = (value: unknown) => record(value) && text(value.heading, MAX_SLIDE_TITLE, true) && items(value.items);
 
 function isSlide(value: unknown): value is Slide {
   if (!record(value) || !text(value.title, MAX_SLIDE_TITLE) || (value.notes !== undefined && !text(value.notes, MAX_SLIDE_NOTES))) return false;
-  if (value.layout === "cover" || value.layout === "closing") return text(value.text, MAX_SLIDE_TEXT, true);
-  if (value.layout === "bullets") return typeof value.ordered === "boolean" && items(value.items) &&
-    (value.start === undefined || (Number.isSafeInteger(value.start) && (value.start as number) >= 1 && (value.start as number) <= 999));
+  if (value.layout === "cover" || value.layout === "closing") return text(value.text, MAX_SLIDE_TEXT, true) && icon(value.icon);
+  if (value.layout === "timeline" || value.layout === "process" || value.layout === "cards") return Array.isArray(value.items) && value.items.length > 0 && value.items.length <= 12 &&
+    value.items.every(entry) && starts(value.start) && (value.layout !== "timeline" || value.items.every(item => text(item.label, MAX_SLIDE_TITLE)));
+  if (value.layout === "compare") return text(value.left, MAX_SLIDE_TITLE) && text(value.right, MAX_SLIDE_TITLE) && Array.isArray(value.rows) && value.rows.length > 0 && value.rows.length <= 12 &&
+    value.rows.every(row => record(row) && text(row.label, MAX_SLIDE_TITLE, true) && text(row.left, MAX_SLIDE_TEXT) && text(row.right, MAX_SLIDE_TEXT));
+  if (value.layout === "bullets") return typeof value.ordered === "boolean" && items(value.items) && starts(value.start);
   if (value.layout === "columns") return column(value.left) && column(value.right);
   if (value.layout === "chart") return text(value.text, MAX_SLIDE_TEXT, true) && isChart(value.chart);
   if (value.layout === "stats") return text(value.text, MAX_SLIDE_TEXT, true) && Array.isArray(value.stats) && value.stats.length > 0 && value.stats.length <= MAX_SLIDE_STATS &&
@@ -72,7 +99,7 @@ function isSlide(value: unknown): value is Slide {
 
 export function isSlideDeck(value: unknown): value is SlideDeck {
   return record(value) && text(value.title, MAX_SLIDE_TITLE) && text(value.language, 20) &&
-    typeof value.color === "string" && Object.hasOwn(SLIDE_COLORS, value.color) &&
+    typeof value.color === "string" && Object.hasOwn(SLIDE_COLORS, value.color) && (value.style === undefined || SLIDE_STYLES.includes(value.style as SlideStyle)) &&
     Array.isArray(value.slides) && value.slides.length > 0 && value.slides.length <= MAX_SLIDES && value.slides.every(isSlide);
 }
 
@@ -97,6 +124,8 @@ export function slideTexts(slide: Slide): string[] {
   if (slide.layout === "columns") return [slide.title, slide.left.heading, ...slide.left.items, slide.right.heading, ...slide.right.items];
   if (slide.layout === "stats") return [slide.title, ...slide.stats.flatMap(stat => [stat.value, stat.label]), slide.text];
   if (slide.layout === "chart") return [slide.title, slide.text];
+  if (slide.layout === "timeline" || slide.layout === "process" || slide.layout === "cards") return [slide.title, ...slide.items.flatMap(item => [...(item.label ? [item.label] : []), item.title, item.text, ...(item.otherwise ? [item.otherwise] : [])])];
+  if (slide.layout === "compare") return [slide.title, slide.left, slide.right, ...slide.rows.flatMap(row => [row.label, row.left, row.right])];
   return [slide.title, ...slide.columns, ...slide.rows.flat()];
 }
 
