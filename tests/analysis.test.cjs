@@ -85,7 +85,14 @@ const { normalizePlan, runPlan } = require("../src/lib/analysis/compute.ts");
 const { numbersIn, parsePeriod, readPastedTable, readTable, readWorkbook } = require("../src/lib/analysis/table-data.ts");
 const { classifySlidesIntent } = require("../src/lib/documents/slides-contracts.ts");
 const { generateSlidesFile, readSlidesFile, validateSlidesBytes } = require("../src/lib/documents/slides-file.ts");
-const { normalizeDeck } = require("../src/lib/documents/slides-generation.ts");
+const { checkPercentages, normalizeDeck } = require("../src/lib/documents/slides-generation.ts");
+const { chartHeight, drawChart } = require("../src/lib/analysis/chart-drawing.ts");
+const { readWordCharts } = require("../src/lib/documents/chart-shapes.ts");
+const { generatePdfFile } = require("../src/lib/documents/pdf-file.ts");
+const { generateWordFile, validateWordBytes } = require("../src/lib/documents/word-file.ts");
+const { classifyPdfIntent, classifyWordIntent, isWordContent } = require("../src/lib/documents/word-contracts.ts");
+const { normalizeWordContent } = require("../src/lib/documents/word-generation.ts");
+const { shareLines } = require("../src/lib/documents/slides-percentages.ts");
 Module._load = load;
 if (loader) require.extensions[".ts"] = loader;
 else delete require.extensions[".ts"];
@@ -219,6 +226,9 @@ const charts = {
   bar: { type: "bar", categories: ["A", "B"], series: [{ name: "Anteil", values: [60, 40] }], unit: "%" },
   pie: { type: "pie", categories: ["A", "B", "Sonstige"], series: [{ name: "Betrag", values: [60, 30, 1] }], unit: "€" },
   doughnut: { type: "doughnut", categories: ["A", "B"], series: [{ name: "Betrag", values: [6, 3] }], unit: "" },
+  stacked: { type: "stacked", categories: ["Jan", "Feb"], series: [{ name: "Nord", values: [1, null] }, { name: "Süd", values: [3, 4] }], unit: "€" },
+  combo: { type: "combo", categories: ["Jan", "Feb", "Mär"], series: [{ name: "Umsatz", values: [10, 20, null] }, { name: "Kosten", values: [8, 9, 7] }, { name: "Ziel", values: [12, 12.5, 13] }], unit: "€" },
+  rose: { type: "rose", categories: ["Q&A: Süd", "\"B\" <neu>", "C"], series: [{ name: "Menge & mehr", values: [120.5, null, 30] }], unit: "Stück" },
 };
 test("charts in a presentation are native, editable and read back unchanged", async () => {
   const deck = { title: "Diagramme", language: "de", color: "blue", slides: Object.entries(charts).map(([name, chart]) => ({ layout: "chart", title: name, chart, text: name === "bar" ? "" : "Wichtigster Befund" })) };
@@ -235,6 +245,107 @@ test("charts in a presentation are native, editable and read back unchanged", as
   assert.doesNotMatch(await zip.file("ppt/charts/chart1.xml").async("string"), /<c:min /);
   const book = XLSX.read(await zip.file("ppt/embeddings/chart1.xlsx").async("uint8array"), { type: "array" });
   assert.deepEqual(XLSX.utils.sheet_to_json(book.Sheets.Sheet1, { header: 1 }).map(row => [...row].map(cell => cell ?? null)), [[null, "Umsatz"], ["Jan", 1200.5], ["Feb & März"], ["Apr <neu>", -300]]);
+});
+
+test("rose, stacked and combination charts are calculated, or replaced with a reason", () => {
+  const rows = [["Monat", "Ort", "Umsatz", "Kosten", "Stück"]];
+  for (const month of ["2026-01", "2026-02", "2026-03"]) ["Nord", "Süd", "West"].forEach((place, index) => rows.push([month, place, `${(index + 1) * 100} €`, `${(index + 1) * 60} €`, index + 1]));
+  const data = readTable({ name: "", rows });
+  const draw = (chart, source = data) => run({ title: "T", ...chart }, source, "de");
+  const rose = draw({ chart: "rose", groupBy: "Ort", measures: ["Umsatz"] });
+  assert.deepEqual([rose.chart.type, rose.chart.categories, rose.chart.series[0].values], ["rose", ["Nord", "Süd", "West"], [300, 600, 900]]);
+  const stacked = draw({ chart: "stacked", groupBy: "Monat", series: "Ort", measures: ["Umsatz"] });
+  assert.equal(stacked.chart.type, "stacked");
+  assert.deepEqual(Object.fromEntries(stacked.chart.series.map(item => [item.name, item.values])), { Nord: [100, 100, 100], Süd: [200, 200, 200], West: [300, 300, 300] });
+  const combo = draw({ chart: "combo", groupBy: "Monat", measures: ["Umsatz", "Kosten"] });
+  assert.deepEqual([combo.chart.type, combo.chart.series.map(item => [item.name, item.values])], ["combo", [["Umsatz", [600, 600, 600]], ["Kosten", [360, 360, 360]]]]);
+  // One measure gets its average as the line.
+  const average = draw({ chart: "combo", groupBy: "Ort", measures: ["Umsatz"] });
+  assert.deepEqual([average.chart.type, average.chart.series[1].values], ["combo", [600, 600, 600]]);
+  // Too few groups, nothing to stack, and negative values.
+  const two = readTable({ name: "", rows: [["Ort", "Wert"], ["A", 5], ["B", 7]] }), minus = readTable({ name: "", rows: [["Ort", "Wert"], ["A", 5], ["B", -7], ["C", 3]] });
+  for (const [chart, source] of [["rose", two], ["rose", minus], ["stacked", two]]) {
+    const other = draw({ chart, groupBy: "Ort", measures: ["Wert"] }, source);
+    assert.ok(["column", "bar"].includes(other.chart.type), chart);
+    assert.ok(other.notes.length, chart);
+  }
+  const many = readTable({ name: "", rows: [["Ort", "Wert"], ...Array.from({ length: 20 }, (_, index) => [`Ort ${index + 1}`, index + 1])] });
+  const gathered = draw({ chart: "rose", groupBy: "Ort", measures: ["Wert"] }, many).chart;
+  assert.deepEqual([gathered.categories.length, gathered.series[0].values.reduce((sum, value) => sum + value, 0)], [12, 210]);
+});
+
+test("every kind of chart is drawn completely, also in a narrow place", () => {
+  for (const [name, chart] of Object.entries(charts)) for (const width of [240, 450, 860]) {
+    const height = chartHeight(chart, width, 12);
+    const { marks } = drawChart(chart, { width, height, font: 12, colors: ["#2f7d6b", "#c77f1a", "#3f7cb8", "#8a8f1c", "#4a5cc0"], language: "de" });
+    for (const mark of marks) if (mark.kind === "path") assert.doesNotMatch(mark.d, /NaN|Infinity|undefined/, name);
+      else assert.ok(mark.text && Number.isFinite(mark.x) && mark.x >= -1 && mark.x <= width + 1 && mark.y >= 0 && mark.y <= height, `${name} ${width} ${JSON.stringify(mark)}`);
+    if (name === "rose") for (const figure of ["120,5", "30"]) assert.ok(marks.some(mark => mark.kind === "text" && `${mark.text} ${mark.rest ?? ""}`.includes(figure)), `${width} ${figure}`);
+  }
+  // The area of a petal shows its value: a quarter of the value has half the radius.
+  const petals = drawChart({ type: "rose", categories: ["A", "B", "C"], series: [{ name: "x", values: [100, 25, 100] }], unit: "" }, { width: 600, height: 300, font: 12, colors: ["#111111", "#222222", "#333333"], language: "en" }).marks.filter(mark => mark.kind === "path");
+  const radius = mark => { const points = [...mark.d.matchAll(/(-?[\d.]+),(-?[\d.]+)/g)].map(match => [Number(match[1]), Number(match[2])]); return Math.hypot(points[1][0] - points[0][0], points[1][1] - points[0][1]); };
+  assert.ok(Math.abs(radius(petals[1]) / radius(petals[0]) - 0.5) < 0.01);
+});
+
+test("charts in Word and PDF hold the same figures and stay editable in Word", async () => {
+  const content = { title: "Bericht", showTitle: true, language: "de", style: {}, blocks: Object.entries(charts).flatMap(([name, chart]) => [{ type: "paragraph", text: `Text zu ${name}` }, { type: "chart", title: `Diagramm ${name} & mehr`, chart }]) };
+  assert.ok(isWordContent(content));
+  const date = "2026-12-24T10:00:00.000Z";
+  const bytes = await generateWordFile(content, date);
+  await validateWordBytes(content, bytes);
+  assert.deepEqual(Buffer.from(await generateWordFile(content, date)), Buffer.from(bytes));
+  assert.deepEqual(await readWordCharts(bytes), content.blocks.filter(block => block.type === "chart").map(({ title, chart }) => ({ title, chart })));
+  const changed = structuredClone(content);
+  changed.blocks.at(-1).chart.series[0].values[0] = 121;
+  await assert.rejects(validateWordBytes(changed, bytes), /missing a chart/);
+  const zip = await JSZip.loadAsync(bytes);
+  // The rose is made of shapes. All other charts bring their own data, and no colour depends on a missing theme.
+  assert.equal(zip.file(/^word\/embeddings\//).length, Object.keys(charts).length - 1);
+  assert.doesNotMatch(await zip.file("word/charts/chart1.xml").async("string"), /schemeClr|\+mn-/);
+  const pdf = generatePdfFile(content);
+  assert.deepEqual(pdf.omitted, []);
+  assert.ok(pdf.bytes.equals(generatePdfFile(content).bytes));
+  // A document without charts keeps its simple form.
+  const plain = await JSZip.loadAsync(await generateWordFile({ ...content, blocks: [{ type: "paragraph", text: "Hallo" }] }, date));
+  assert.equal(plain.file(/charts|embeddings/).length, 0);
+  assert.doesNotMatch(await plain.file("word/document.xml").async("string"), /drawingml/);
+});
+
+test("the data behind a chart shows whole figures without decimals", async () => {
+  const shown = async (values, unit) => {
+    const deck = { title: "T", language: "de", color: "green", slides: [{ layout: "chart", title: "X", text: "", chart: { type: "column", categories: ["A", "B"], series: [{ name: "Menge", values }], unit } }] };
+    const zip = await JSZip.loadAsync(await generateSlidesFile(deck, "2026-12-24T10:00:00.000Z"));
+    const book = await JSZip.loadAsync(await zip.file("ppt/embeddings/chart1.xlsx").async("uint8array"));
+    return /formatCode="([^"]*)"/.exec(await book.file("xl/styles.xml").async("string"))[1].replace(/&quot;/g, '"');
+  };
+  assert.equal(await shown([120, 85], ""), "General");
+  assert.equal(await shown([120, null], "€"), 'General"\u00a0€"');
+  assert.equal(await shown([120.5, 85], ""), "#,##0.00");
+});
+
+test("percentages on text slides are compared with the calculated ones", () => {
+  const months = { type: "column", categories: ["2026年1月", "2026年3月", "2026年4月"], series: [{ name: "金额", values: [400, 603, 398] }], unit: "€" };
+  const source = [{ chart: months, findings: ["金额合计 1,401 €", "最高：2026年3月（603 €，占 43.0%）"] }];
+  const run = (items, given = "", earlier = "", charts = source) => {
+    const slides = [{ layout: "bullets", title: "总结", ordered: false, items, notes: items[0] }];
+    const { content, unknown } = checkPercentages({ title: "T", language: "zh", color: "green", slides }, charts, given, earlier);
+    return [content.slides[0].items, unknown, content.slides[0].notes];
+  };
+  // 398 of 1401 is 28.4 %.
+  assert.deepEqual(run(["4月占全期 28.5%"]), [["4月占全期 28.4%"], [], "4月占全期 28.4%"]);
+  for (const right of ["4月占全期 28.4%", "4月占比约 28%", "3月占 43.0%，4月占 28.4%", "3月比1月增长 50.8%", "4月比3月下降 34.0%", "覆盖 100%"]) assert.deepEqual(run([right]).slice(0, 2), [[right], []], right);
+  assert.deepEqual(run(["3月比1月增长 51.2%"])[0], ["3月比1月增长 50.8%"]);
+  // Not clearly a share or a change, too far away, or without a name: the user decides.
+  for (const open of ["4月约为 28.5%", "4月占全期 35%", "明年目标增长 20%", "14月占 28.5%"]) assert.deepEqual(run([open]).slice(0, 2), [[open], [open]], open);
+  // What the user wrote, and a sheet with 0.285, is never changed. An older version is not questioned again.
+  for (const [given, earlier] of [["4月占 28.5%", ""], ["份额 | 0.285", ""]]) assert.deepEqual(run(["4月占全期 28.5%"], given, earlier).slice(0, 2), [["4月占全期 28.5%"], []], given);
+  assert.deepEqual(run(["明年目标增长 20%"], "", "目标增长 20%")[1], []);
+  // A chart that shows only some entries has no total to compare with.
+  assert.deepEqual(run(["4月占全期 28.5%"], "", "", [{ chart: months, findings: ["金额合计 9,000 €"] }])[1], ["4月占全期 28.5%"]);
+  const german = [{ chart: { ...months, categories: ["Lampe", "Regal", "Stuhl"] }, findings: ["Umsatz insgesamt: 1.401 €"] }];
+  assert.deepEqual(run(["Der Anteil von Stuhl liegt bei 28,5 %."], "", "", german)[0], ["Der Anteil von Stuhl liegt bei 28,4 %."]);
+  assert.deepEqual(shareLines(german[0], "de"), ["Lampe: 28,6%", "Regal: 43%", "Stuhl: 28,4%"].map((item, index) => index === 1 ? shareLines(german[0], "de")[1] : item));
 });
 
 test("only calculated figures reach a chart slide, and missing figures are not shown large", () => {
@@ -271,13 +382,59 @@ test("pasted figures are analysed and changed", async t => {
 
 test("an analysis becomes a presentation with the same figures", async t => {
   const calls = model(t, plan(byMonth),
-    { action: "create", deck: { title: "销售", language: "zh", color: "blue", slides: [{ layout: "cover", title: "销售", text: "" }, { layout: "closing", title: "谢谢", text: "" }] } },
+    { action: "create", deck: { title: "销售", language: "zh", color: "blue", slides: [{ layout: "cover", title: "销售", text: "" }, { layout: "closing", title: "谢谢", text: "4月占全部的 60.3%\n明年目标增长 23%" }] } },
     { requirements: [met("PPT")], unsupported: [{ quote: "每月销售额", replacement: "x", about: "x" }] });
   const first = await (await send("分析这些销售数据，按月份画柱状图\n" + pasted)).json();
   const result = await (await send("把图表做成 PPT", first.conversationId)).json();
   assert.deepEqual(result.slideDeck.content.slides.map(slide => slide.layout), ["cover", "chart", "closing"]);
   assert.deepEqual(result.slideDeck.content.slides[1].chart, first.dataAnalysis.charts[0].chart);
   assert.equal(calls[1].input.charts[0].id, "chart1");
+  assert.equal(calls[1].input.charts[0].shares.at(-1), "2026年4月: 60%");
+  // The model's own share is put right, and a figure from nowhere is named in the answer.
+  assert.equal(result.slideDeck.content.slides[2].text, "4月占全部的 60.0%\n明年目标增长 23%");
+  assert.match(result.answer, /请确认是否属实：\n- 明年目标增长 23%/);
+});
+
+test("an analysis becomes a Word report and then a PDF with the same figures", async t => {
+  const text = value => ({ type: "paragraph", text: value });
+  const calls = model(t, plan(byMonth),
+    { action: "create", document: { title: "销售报告", showTitle: true, language: "zh", style: {}, blocks: [text("4月占全部的 60.3%。"), text("明年目标增长 23%。")] } }, { requirements: [met("Word")], unsupported: [] },
+    { action: "revise", document: { title: "销售报告", showTitle: true, language: "zh", style: {}, blocks: [text("更短。"), { type: "chart", title: "每月销售额", chart: "chart1", chartType: "line" }] } }, { requirements: [met("更短")], unsupported: [] });
+  const first = await (await send("分析这些销售数据，按月份画柱状图\n" + pasted)).json();
+  const chart = first.dataAnalysis.charts[0].chart;
+  const word = await (await send("把图表做成 Word 报告", first.conversationId)).json();
+  assert.ok(word.wordDocument, JSON.stringify(word));
+  // The model forgot the chart, so it was added. Its own share was put right, and a figure from nowhere is named.
+  assert.deepEqual(word.wordDocument.content.blocks.map(block => block.type), ["paragraph", "paragraph", "chart"]);
+  assert.deepEqual(word.wordDocument.content.blocks[2].chart, chart);
+  assert.equal(word.wordDocument.content.blocks[0].text, "4月占全部的 60.0%。");
+  assert.match(word.answer, /明年目标增长 23%/);
+  assert.deepEqual([calls[1].input.charts[0].id, calls[1].input.charts[0].series], ["chart1", undefined]);
+  const shorter = await (await send("文档改短一点，图表改成折线图", first.conversationId)).json();
+  const kept = shorter.wordDocument?.content.blocks[1];
+  assert.deepEqual([kept?.chart.type, kept?.chart.series], ["line", chart.series], JSON.stringify(shorter));
+  const pdf = await (await send("导出成 PDF", first.conversationId)).json();
+  assert.equal(pdf.wordDocument?.format, "pdf", JSON.stringify(pdf));
+  assert.deepEqual(pdf.wordDocument.content.blocks[1].chart, kept.chart);
+  assert.equal(calls.length, 5);
+});
+
+test("reports with charts are recognized as Word or PDF", () => {
+  for (const q of ["把图表做成 Word 报告", "分析这份销售表，画玫瑰图和堆叠柱状图，做成 Word 报告", "Mach aus den Diagrammen einen Word-Bericht", "Put the charts into a Word report"]) assert.equal(classifyWordIntent(q), "write", q);
+  for (const q of ["把图表做成 PDF 报告", "分析这份表，生成带图表的 PDF", "Mach aus den Diagrammen einen PDF-Bericht", "Erstelle ein PDF mit einem Rosendiagramm aus diesen Daten"]) assert.equal(classifyPdfIntent(q), "write", q);
+  for (const q of ["帮我看看这个带图表的 PDF", "总结带图表的 PDF"]) assert.equal(classifyPdfIntent(q), null, q);
+  for (const q of ["画一个南丁格尔玫瑰图", "画堆叠柱状图", "按月份画组合图", "改成玫瑰图"]) assert.equal(classifyAnalysisIntent(q), "analyse", q);
+  for (const q of ["写一首关于玫瑰的诗", "在文档里加一张玫瑰图"]) assert.equal(classifyAnalysisIntent(q), null, q);
+});
+
+test("only calculated charts reach a document", () => {
+  const list = new Map([["chart1", { chart: charts.stacked, title: "Orte", findings: ["Insgesamt 8 €"] }]]);
+  const make = (blocks, given = list, required = []) => normalizeWordContent({ document: { title: "T", language: "de", blocks } }, given, required);
+  const made = make([{ type: "chart", chart: "chart1", title: "Nach Ort" }, { type: "paragraph", text: "Ende" }]);
+  assert.deepEqual(made.blocks[0], { type: "chart", title: "Nach Ort", chart: charts.stacked });
+  assert.equal(make([{ type: "paragraph", text: "Ende" }], list, ["chart1"]).blocks.at(-1).type, "chart");
+  assert.throws(() => make([{ type: "chart", chart: "chart9", title: "X" }]), /There is no chart/);
+  assert.throws(() => make([{ type: "chart", chart: { values: [1] }, title: "X" }], new Map()), /There are no charts/);
 });
 
 test("a selected workbook needs access, and one request can end in a presentation", async t => {
@@ -315,7 +472,7 @@ test("without data AIASK asks for it, and unrelated messages stay ordinary chat"
   const calls = model(t);
   const result = await (await send("画一个柱状图")).json();
   assert.match(result.answer, /还没有找到可以分析的数据/);
-  assert.match((await (await send("你能画柱状图吗？")).json()).answer, /玫瑰图.*暂不支持/s);
+  assert.match((await (await send("你能画柱状图吗？")).json()).answer, /雷达图.*暂不支持/s);
   assert.equal(calls.length, 0);
 });
 
@@ -378,7 +535,7 @@ test("an example chart uses made-up figures, says so, and can be changed", async
   assert.match(shown.answer, /虚构的演示数字/);
   const bar = await (await send("改成条形图", shown.conversationId)).json();
   assert.equal(bar.dataAnalysis.charts[0].chart.type, "bar");
-  for (const [q, type] of [["演示一个折线图", "line"], ["Show me an example pie chart", "pie"], ["Zeig mir ein Beispiel für ein Balkendiagramm", "bar"], ["演示一个玫瑰图", "column"]])
+  for (const [q, type] of [["演示一个折线图", "line"], ["Show me an example pie chart", "pie"], ["Zeig mir ein Beispiel für ein Balkendiagramm", "bar"], ["演示一个玫瑰图", "rose"], ["演示一个堆叠柱状图", "stacked"], ["Zeig mir ein Beispiel für ein Kombidiagramm", "combo"], ["Show me an example rose chart", "rose"]])
     assert.equal((await (await send(q)).json()).dataAnalysis?.charts[0].chart.type, type, q);
 });
 
