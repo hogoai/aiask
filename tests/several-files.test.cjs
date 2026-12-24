@@ -240,6 +240,7 @@ for (const failures of [1, 2]) test("a presentation from three pictures: one rea
   let failed = 0;
   const readings = [];
   let written;
+  const rules = [];
   t.mock.method(console, "info", () => {});
   t.mock.method(console, "warn", () => {});
   t.mock.method(global, "fetch", async (_url, init) => {
@@ -248,9 +249,10 @@ for (const failures of [1, 2]) test("a presentation from three pictures: one rea
       readings.push(picture);
       return picture === second && failed < failures ? (failed++, reply("")) : reply("f(x,y) = (x²+2y²)·e^(−(x²+y²))");
     }
+    rules.push(JSON.parse(init.body).messages[0].content);
     if (!written) {
       written = JSON.parse(JSON.parse(init.body).messages[1].content);
-      return reply({ action: "create", deck: { title: "极值", language: "zh", slides: [{ layout: "cover", title: "函数的极值", text: "学习展示" }, { layout: "bullets", title: "最大值是 2/e", items: ["在 (0,±1) 处取到"] }] }, verify: [] });
+      return reply({ work: "NOT_SHOWN f(0,1) = 2/e", action: "create", deck: { title: "极值", language: "zh", slides: [{ layout: "cover", title: "函数的极值", text: "学习展示" }, { layout: "bullets", title: "最大值是 2/e", items: ["在 (0,±1) 处取到"] }] }, verify: [] });
     }
     return reply({ requirements: [{ text: "PPT", met: true, note: "" }], unsupported: [] });
   });
@@ -260,6 +262,9 @@ for (const failures of [1, 2]) test("a presentation from three pictures: one rea
   if (failures === 1) {
     assert.equal(response.status, 200, JSON.stringify(result));
     assert.equal(result.slideDeck.content.slides.length, 2);
+    assert.doesNotMatch(JSON.stringify(result), /NOT_SHOWN/, "the calculation stays out of the answer and the file");
+    assert.match(rules[0], /then solve it, also when the original shows no solution/);
+    assert.match(rules[1], /every part is solved with steps and results/);
     assert.match(written.sourceText, /File 1 of 3: Blatt 1[\s\S]*File 2 of 3: Blatt 2 ===\nf\(x,y\)[\s\S]*File 3 of 3/);
   } else {
     assert.equal(response.status, 502);

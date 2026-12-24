@@ -60,6 +60,7 @@ const copyRequest = (question: string) => [
   "Copy out the visible text of this original that is needed for the request below, word for word and in its original language, including names, addresses, reference numbers, figures, dates and amounts. Mark unreadable text as unreadable.",
   "Copy formulas symbol for symbol. Look at every coefficient, sign and exponent on its own, and never make similar parts of a formula equal. If a formula does not agree with the results or labels in the same original, look again, and name the disagreement if it remains.",
   "If the original shows a plot, diagram, drawing or photo, also describe what it shows: axes, curves, marked points, labels, values and how they belong together.",
+  "Report only what is there. Do not list what is absent, and do not comment on the background, the layout or the quality of the picture.",
   "Do not carry out the request itself. Request: " + question.slice(0, 1200),
 ].join(" ");
 async function partsText(parts: SourcePart[], question: string) {
