@@ -1,6 +1,6 @@
 /** Which files the user chose for a draft. Only ids are kept, in this browser. */
 export type AttachmentChoice = { draftId: string; conversationId: string; version: number; fileIds: string[] };
-type Draft = { id: string; conversationId: string; version: number };
+type Draft = { id: string; conversationId: string; version: number; fileIds?: string[]; newFileIds?: string[] };
 
 const KEY = "aiask-email-attachments";
 const LIMIT = 40;
@@ -19,13 +19,14 @@ function read() {
   return inMemory;
 }
 
-/** The files of this draft, or else those of the version before it. */
-export function chosenFileIds({ id, conversationId, version }: Draft): string[] {
+/** The files of this draft, or else those of the version before it and the ones the message asked for. */
+export function chosenFileIds({ id, conversationId, version, fileIds = [], newFileIds = [] }: Draft): string[] {
   const choices = read();
   const own = choices.find(item => item.draftId === id);
   if (own) return own.fileIds;
-  return choices.filter(item => item.conversationId === conversationId && item.version < version)
-    .sort((a, b) => b.version - a.version)[0]?.fileIds ?? [];
+  const before = choices.filter(item => item.conversationId === conversationId && item.version < version)
+    .sort((a, b) => b.version - a.version)[0]?.fileIds;
+  return before ? [...new Set([...before, ...newFileIds])] : fileIds;
 }
 
 export function rememberFileIds({ id, conversationId, version }: Draft, fileIds: string[]) {
