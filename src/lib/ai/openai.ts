@@ -42,6 +42,7 @@ function contextForProvider(context: AIASKInput["context"]): Record<string, unkn
   delete safeContext.homePreview;
   delete safeContext.ideaId;
   delete safeContext.selectedDocumentId;
+  delete safeContext.selectedDocumentIds;
   delete safeContext.projectId;
   delete safeContext.workspaceSnapshot;
   delete safeContext.verifiedPlannerSources;

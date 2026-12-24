@@ -92,6 +92,7 @@ export async function buildAuthenticatedAIWorkspaceContext(input: {
   options: AIWorkspaceContextOptions;
   selectedIdeaId?: string;
   selectedDocumentId?: string;
+  selectedDocumentIds?: readonly string[];
 }) {
   let context;
   try {
@@ -130,16 +131,16 @@ export async function buildAuthenticatedAIWorkspaceContext(input: {
     if (!data) throw new AIWorkspaceContextError("missing_reference", 404, "The selected Note or Idea is no longer available in this Workspace.");
   }
 
-  if (input.selectedDocumentId) {
+  for (const id of input.selectedDocumentIds ?? (input.selectedDocumentId ? [input.selectedDocumentId] : [])) {
     const { data, error } = await context.supabase.from("documents")
       .select("id,title,classification,created_at")
-      .eq("id", input.selectedDocumentId).eq("user_id", context.userId).maybeSingle();
+      .eq("id", id).eq("user_id", context.userId).maybeSingle();
     if (error) {
       reportFailure("selected_document", error);
       throw new AIWorkspaceContextError("workspace_unavailable", 503, "The selected document reference could not be verified.");
     }
     if (!data) throw new AIWorkspaceContextError("missing_reference", 404, "The selected document is no longer available to this account.");
-    sources.document = { status: "ready", records: [{
+    sources.document = { status: "ready", records: [...sources.document.records, {
       source: "document",
       recordId: data.id,
       evidence: "selected_reference",
