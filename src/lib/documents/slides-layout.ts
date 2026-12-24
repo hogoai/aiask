@@ -1,13 +1,16 @@
 // Positions and text sizes, in points on a 960 x 540 slide. The .pptx and the
 // preview use the same values, so what the user sees is what the file contains.
-import { MAX_SLIDE_STATS, type Slide, type SlideStat } from "./slides-contracts";
+import { MAX_SLIDE_STATS, type Slide, type SlideStat, type SlideStyle } from "./slides-contracts";
+import { diagram } from "./slides-diagrams";
+import { largest, lineCount, lineHeight, textHeight, wordsFit, type Box, type FontWidth } from "./slides-measure";
+import { HEAD_FONT, coverBoxes } from "./slides-style";
 import { columnWidths } from "./table-layout";
+
+export { lineCount, lineHeight, type Box };
 
 export const SLIDE_WIDTH = 960;
 export const SLIDE_HEIGHT = 540;
-export type Box = { x: number; y: number; w: number; h: number };
 export const BOX = {
-  coverTitle: { x: 64, y: 130, w: 640, h: 170 }, coverText: { x: 64, y: 318, w: 640, h: 120 },
   title: { x: 48, y: 32, w: 800, h: 76 }, body: { x: 48, y: 124, w: 864, h: 356 },
   leftCard: { x: 48, y: 124, w: 420, h: 360 }, rightCard: { x: 492, y: 124, w: 420, h: 360 },
   leftHeading: { x: 70, y: 136, w: 376, h: 50 }, rightHeading: { x: 514, y: 136, w: 376, h: 50 },
@@ -40,36 +43,6 @@ const SIZES = {
 };
 export const DEFAULT_SIZE = { cover: 48, coverText: 24, title: 34, body: 26, heading: 24, column: 24 };
 
-const wide = /[\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\uffef]/;
-/** A deliberately generous character width, as a share of the text size. */
-function characterWidth(character: string) {
-  if (wide.test(character)) return 1;
-  if (/\p{Extended_Pictographic}/u.test(character)) return 1.3;
-  if (/[iljt.,:;'|!()[\] ]/.test(character)) return 0.32;
-  if (/[MWmw@%]/.test(character)) return 0.86;
-  return /[\p{Lu}\d]/u.test(character) ? 0.62 : 0.53;
-}
-
-/** How many lines a text needs. Words wrap whole, Chinese characters one by one. */
-export function lineCount(value: string, width: number, size: number, bold = false) {
-  const scale = size * (bold ? 1.06 : 1);
-  return value.replace(/\*\*/g, "").split("\n").reduce((total, line) => {
-    let lines = 1;
-    let used = 0;
-    for (const token of line.match(/[\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\uffef]|\s+|[^\s\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\uffef]+/gu) ?? []) {
-      const length = [...token].reduce((sum, character) => sum + characterWidth(character), 0) * scale;
-      if (used + length <= width) { used += length; continue; }
-      if (!token.trim()) { lines += 1; used = 0; continue; }
-      // A word longer than the line is broken.
-      const extra = Math.ceil(length / width);
-      lines += used ? extra : extra - 1;
-      used = length - (extra - 1) * width;
-    }
-    return total + lines;
-  }, 0);
-}
-export const lineHeight = (value: string) => wide.test(value) ? 1.36 : 1.24;
-const textHeight = (value: string, width: number, size: number, bold = false) => lineCount(value, width, size, bold) * size * lineHeight(value);
 const linesHeight = (values: string[], width: number, size: number) => values.reduce((sum, value) => sum + textHeight(value, width, size), 0);
 const listHeight = (values: string[], width: number, size: number) => linesHeight(values, width, size) + (values.length - 1) * size * ITEM_GAP;
 /** The space between items that fills the box, within limits. */
@@ -79,11 +52,7 @@ function spread(values: string[], width: number, size: number, height: number, w
   return Math.round(Math.min(widest, Math.max(ITEM_GAP, free)) * 100) / 100;
 }
 
-function largest(sizes: number[], fits: (size: number) => boolean) {
-  const size = sizes.find(fits);
-  return { size: size ?? sizes[sizes.length - 1], fits: size !== undefined };
-}
-const inBox = (sizes: number[], value: string, box: Box, bold = false) => largest(sizes, size => textHeight(value, box.w, size, bold) <= box.h);
+const inBox = (sizes: number[], value: string, box: Box, bold = false, font: FontWidth = 1) => largest(sizes, size => textHeight(value, box.w, size, bold, font) <= box.h);
 
 export type SlideFit = {
   /** False when some text does not fit even at the smallest size. */
@@ -98,17 +67,17 @@ export type SlideFit = {
 };
 
 /** Two to five short items, each in a box of its own, so that the slide is filled. */
-function itemCards(items: string[], ordered: boolean) {
+function itemCards(items: string[], marked: boolean) {
   // A heading between the items belongs to a list.
   if (items.length < 2 || items.length > 5 || items.some(item => /^\*\*[^*]+\*\*$/.test(item.trim()))) return null;
   const space = items.length > 3 ? 12 : 18;
   const height = Math.min(112, Math.floor((BOX.body.h - space * (items.length - 1)) / items.length));
-  const width = BOX.body.w - 2 * CARD_PADDING - (ordered ? STEP_SPACE : 0);
+  const width = BOX.body.w - 2 * CARD_PADDING - (marked ? STEP_SPACE : 0);
   const text = largest(SIZES.card, size => items.every(item => textHeight(item, width, size) <= height - 16));
   return text.fits ? { size: text.size, cards: items.map((_, index): Box => ({ ...BOX.body, y: BOX.body.y + index * (height + space), h: height })) } : null;
 }
 
-function statsFit(stats: SlideStat[], note: string) {
+function statsFit(stats: SlideStat[], note: string, font: FontWidth) {
   const space = 24;
   // Four figures form two rows of two.
   const across = stats.length === 4 ? 2 : stats.length;
@@ -116,9 +85,9 @@ function statsFit(stats: SlideStat[], note: string) {
   const height = stats.length === 4 ? (BOX.stats.h - space) / 2 : BOX.stats.h;
   const inner = width - 2 * CARD_PADDING;
   const room = height - (stats.length === 4 ? 16 : 48);
-  const tall = (stat: SlideStat, size: number, label: number) => textHeight(stat.value, inner, size, true) + textHeight(stat.label || " ", inner, label);
+  const tall = (stat: SlideStat, size: number, label: number) => textHeight(stat.value, inner, size, true, font) + textHeight(stat.label || " ", inner, label);
   // A figure stays on one line whenever a readable size allows it.
-  const valueFor = (smallest: number) => largest(SIZES.value, size => stats.every(stat => lineCount(stat.value, inner, size, true) === 1 && tall(stat, size, smallest) <= room));
+  const valueFor = (smallest: number) => largest(SIZES.value, size => stats.every(stat => lineCount(stat.value, inner, size, true, font) === 1 && tall(stat, size, smallest) <= room));
   const roomy = valueFor(20);
   const value = roomy.fits ? roomy : valueFor(16);
   const label = largest(SIZES.label, size => stats.every(stat => tall(stat, value.size, size) <= room));
@@ -141,16 +110,21 @@ function tableFit(columns: string[], rows: string[][]) {
 }
 
 /** The largest text sizes at which a slide's text stays inside its boxes. */
-export function fitSlide(slide: Slide): SlideFit {
+export function fitSlide(slide: Slide, style: SlideStyle = "classic", language = "en"): SlideFit {
+  const font = HEAD_FONT[style].width;
   const base = { heading: DEFAULT_SIZE.heading, widths: [], heights: [], gap: ITEM_GAP, cards: [] };
   if (slide.layout === "cover" || slide.layout === "closing") {
-    const title = inBox(SIZES.cover, slide.title, BOX.coverTitle, true);
-    const text = inBox(SIZES.coverText, slide.text, BOX.coverText);
+    const box = coverBoxes(style);
+    const whole = largest(SIZES.cover, size => textHeight(slide.title, box.title.w, size, true, font) <= box.title.h && (style === "classic" || wordsFit(slide.title, box.title.w, size, true, font)));
+    const title = whole.fits ? whole : inBox(SIZES.cover, slide.title, box.title, true, font);
+    const text = inBox(SIZES.coverText, slide.text, box.text);
     return { ...base, fits: title.fits && text.fits, titleFits: title.fits, title: title.size, text: text.size };
   }
-  const title = inBox(SIZES.title, slide.title, BOX.title, true);
+  const title = inBox(SIZES.title, slide.title, BOX.title, true, font);
+  if (slide.layout === "timeline" || slide.layout === "process" || slide.layout === "cards" || slide.layout === "compare")
+    return { ...base, fits: title.fits && diagram(slide, style, language).fits, titleFits: title.fits, title: title.size, text: DEFAULT_SIZE.body };
   if (slide.layout === "bullets") {
-    const short = itemCards(slide.items, slide.ordered);
+    const short = itemCards(slide.items, slide.ordered || style !== "classic");
     if (short) return { ...base, fits: title.fits, titleFits: title.fits, title: title.size, text: short.size, cards: short.cards };
     const width = BOX.body.w - BULLET_INDENT;
     const text = largest(SIZES.body, size => listHeight(slide.items, width, size) <= BOX.body.h);
@@ -159,12 +133,12 @@ export function fitSlide(slide: Slide): SlideFit {
   if (slide.layout === "columns") {
     const width = BOX.leftBody.w - BULLET_INDENT;
     const text = largest(SIZES.column, size => [slide.left, slide.right].every(side => listHeight(side.items, width, size) <= BOX.leftBody.h));
-    const heading = largest(SIZES.heading, size => [slide.left, slide.right].every(side => textHeight(side.heading, BOX.leftHeading.w, size, true) <= BOX.leftHeading.h));
+    const heading = largest(SIZES.heading, size => [slide.left, slide.right].every(side => textHeight(side.heading, BOX.leftHeading.w, size, true, font) <= BOX.leftHeading.h));
     return { ...base, fits: title.fits && text.fits && heading.fits, titleFits: title.fits && heading.fits, title: title.size, text: text.size, heading: heading.size,
       gap: Math.min(...[slide.left, slide.right].map(side => spread(side.items, width, text.size, BOX.leftBody.h, WIDEST_COLUMN_GAP))) };
   }
   if (slide.layout === "stats") {
-    const stats = statsFit(slide.stats, slide.text);
+    const stats = statsFit(slide.stats, slide.text, font);
     return { ...base, fits: title.fits && stats.fits, titleFits: title.fits, title: title.size, text: stats.text, heading: stats.value, label: stats.label, cards: stats.cards };
   }
   if (slide.layout === "chart") {
@@ -191,9 +165,10 @@ function pages<T>(values: T[], fits: (part: T[]) => boolean): T[][] | null {
 }
 
 /** Continue a slide with too much text on further slides instead of shrinking or dropping it. Null when that is impossible. */
-export function splitSlide(slide: Slide): Slide[] | null {
-  if (fitSlide(slide).fits) return [slide];
-  if (slide.layout === "cover" || slide.layout === "closing" || !fitSlide(slide).titleFits) return null;
+export function splitSlide(slide: Slide, style: SlideStyle = "classic"): Slide[] | null {
+  const fits = (part: Slide) => fitSlide(part, style);
+  if (fits(slide).fits) return [slide];
+  if (slide.layout === "cover" || slide.layout === "closing" || !fits(slide).titleFits) return null;
   const titled = <T extends Slide>(part: T, index: number): T => {
     const { notes, ...rest } = part;
     return { ...rest, title: index ? `${slide.title} (${index + 1})` : slide.title, ...(index || !notes ? {} : { notes }) } as T;
@@ -201,23 +176,34 @@ export function splitSlide(slide: Slide): Slide[] | null {
   let parts: Slide[] | null = null;
   if (slide.layout === "bullets") {
     let next = slide.start ?? 1;
-    parts = pages(slide.items, items => fitSlide({ ...slide, items }).fits)?.map(items => {
+    parts = pages(slide.items, items => fits({ ...slide, items }).fits)?.map(items => {
       const start = next;
       next += items.length;
       return { ...slide, items, ...(slide.ordered && start > 1 ? { start } : {}) };
     }) ?? null;
   } else if (slide.layout === "stats") {
     // Figures with long texts read better as a list.
-    parts = pages(slide.stats, stats => fitSlide({ ...slide, stats }).fits)?.map(stats => ({ ...slide, stats }))
+    parts = pages(slide.stats, stats => fits({ ...slide, stats }).fits)?.map(stats => ({ ...slide, stats }))
       ?? splitSlide({ layout: "bullets", title: slide.title, ordered: false, ...(slide.notes ? { notes: slide.notes } : {}),
-        items: [...slide.stats.map(({ value, label }) => label.trim() ? `**${value.replace(/\*\*/g, "")}** ${label}` : value), ...(slide.text.trim() ? [slide.text] : [])] });
+        items: [...slide.stats.map(({ value, label }) => label.trim() ? `**${value.replace(/\*\*/g, "")}** ${label}` : value), ...(slide.text.trim() ? [slide.text] : [])] }, style);
     if (parts?.[0]?.layout === "bullets") return parts;
   } else if (slide.layout === "chart") {
     // A long explanation follows on a slide of its own.
-    const rest = splitSlide({ layout: "bullets", title: slide.title, ordered: false, items: slide.text.split("\n").filter(item => item.trim()) });
+    const rest = splitSlide({ layout: "bullets", title: slide.title, ordered: false, items: slide.text.split("\n").filter(item => item.trim()) }, style);
     parts = rest && [{ ...slide, text: "" }, ...rest];
+  } else if (slide.layout === "process") {
+    let next = slide.start ?? 1;
+    parts = pages(slide.items, items => fits({ ...slide, items }).fits)?.map(items => {
+      const start = next;
+      next += items.length;
+      return { ...slide, items, ...(start > 1 ? { start } : {}) };
+    }) ?? null;
+  } else if (slide.layout === "timeline" || slide.layout === "cards") {
+    parts = pages(slide.items, items => fits({ ...slide, items }).fits)?.map(items => ({ ...slide, items })) ?? null;
+  } else if (slide.layout === "compare") {
+    parts = pages(slide.rows, rows => fits({ ...slide, rows }).fits)?.map(rows => ({ ...slide, rows })) ?? null;
   } else if (slide.layout === "table") {
-    parts = pages(slide.rows, rows => fitSlide({ ...slide, rows }).fits)?.map(rows => ({ ...slide, rows })) ?? null;
+    parts = pages(slide.rows, rows => fits({ ...slide, rows }).fits)?.map(rows => ({ ...slide, rows })) ?? null;
   } else {
     const side = (items: string[]) => pages(items, part => listHeight(part, BOX.leftBody.w - BULLET_INDENT, 14) <= BOX.leftBody.h);
     const left = side(slide.left.items);
@@ -229,6 +215,9 @@ export function splitSlide(slide: Slide): Slide[] | null {
       return { layout: "bullets", title: slide.title, ordered: false, items: [...(heading.trim() ? [`**${heading}**`] : []), ...(a ?? b)] };
     });
   }
+  if (!parts && (slide.layout === "timeline" || slide.layout === "process" || slide.layout === "cards")) return splitSlide({ layout: "bullets", title: slide.title, ordered: slide.layout === "process", ...(slide.notes ? { notes: slide.notes } : {}),
+    items: slide.items.map(item => [`**${[item.label, item.title].filter(Boolean).join(" · ").replace(/\*\*/g, "")}**`, item.text, item.otherwise].filter(Boolean).join("\n")) }, style);
+  if (!parts && slide.layout === "compare") return splitSlide({ layout: "table", title: slide.title, columns: ["", slide.left, slide.right], rows: slide.rows.map(row => [row.label, row.left, row.right]), ...(slide.notes ? { notes: slide.notes } : {}) }, style);
   const result = parts?.map(titled) ?? null;
-  return result?.every(part => fitSlide(part).fits) ? result : null;
+  return result?.every(part => fits(part).fits) ? result : null;
 }

@@ -7,12 +7,12 @@ import { SLIDE_COLORS, type SlideColor } from "../../lib/documents/slides-contra
 import styles from "./chart-view.module.css";
 
 /** One chart, drawn from finished figures. Width and height are in the units of the text size. */
-export default function ChartView({ chart, width, height, font, color, language, label, interactive = false }: {
-  chart: Chart; width: number; height: number; font: number; color: SlideColor; language: string; label: string; interactive?: boolean;
+export default function ChartView({ chart, width, height, font, color, colors: chosen, language, label, interactive = false }: {
+  chart: Chart; width: number; height: number; font: number; color: SlideColor; /** Instead of the usual colours of color. */ colors?: string[]; language: string; label: string; interactive?: boolean;
 }) {
   const [active, setActive] = useState<number>();
   const { categories, series, unit } = chart;
-  const { marks, zones, anchors, colors } = drawChart(chart, { width, height, font, language, colors: [SLIDE_COLORS[color][1], ...CHART_ACCENTS[color]].map(value => `#${value}`) });
+  const { marks, zones, anchors, colors } = drawChart(chart, { width, height, font, language, colors: chosen ?? [SLIDE_COLORS[color][1], ...CHART_ACCENTS[color]].map(value => `#${value}`) });
   const svg = <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={label} className={styles.svg} fontSize={font}>
     {marks.map((mark, index) => mark.kind === "path"
       ? <path key={index} d={mark.d} fill={mark.fill ?? "none"} stroke={mark.stroke} strokeWidth={mark.width} strokeLinejoin="round" strokeLinecap={mark.fill ? undefined : "round"}/>
