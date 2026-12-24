@@ -1,0 +1,239 @@
+const assert = require("node:assert/strict");
+const { test, beforeEach } = require("node:test");
+const { readFileSync } = require("node:fs");
+const Module = require("node:module");
+const ts = require("typescript");
+const sharp = require("sharp");
+const XLSX = require("xlsx");
+const { NextRequest } = require("next/server");
+
+const load = Module._load;
+const loader = require.extensions[".ts"];
+const owner = crypto.randomUUID();
+let account = owner;
+let access = true;
+let clock = Date.now();
+let failNextReply = false;
+const db = { documents: [], ai_conversations: [], ai_conversation_messages: [], generated_files: [] };
+const storedFiles = new Map();
+const originals = new Map();
+const reads = [];
+
+function pick(row, key) {
+  const [column, field, ...rest] = key.split(/->>?/);
+  return [field, ...rest].filter(Boolean).reduce((value, name) => value?.[name], row[column]);
+}
+const client = {
+  auth: { getUser: async () => ({ data: { user: { id: account, user_metadata: { aiask_workspace_access_v1: access } } } }) },
+  storage: { from: () => ({ upload: async (path, bytes) => { storedFiles.set(path, Buffer.from(bytes)); return { error: null }; },
+    download: async path => ({ data: new Blob([storedFiles.get(path)]), error: null }) }) },
+  from(table) {
+    const filters = [];
+    let change, ordering, count, selected = "";
+    const commit = () => {
+      let rows = db[table].filter(row => row.user_id === account && filters.every(check => check(row)));
+      if (change) {
+        const { method, record } = change;
+        if (method === "update") rows.forEach(row => Object.assign(row, structuredClone(record)));
+        else {
+          if (method === "upsert" && failNextReply) { failNextReply = false; return { data: null, error: { code: "synthetic" } }; }
+          const existing = method === "upsert" && db[table].find(row => row.reply_to_message_id === record.reply_to_message_id);
+          const created = { id: crypto.randomUUID(), created_at: new Date(clock += 1000).toISOString(), ...structuredClone(record) };
+          if (existing) Object.assign(existing, { ...created, id: existing.id });
+          else db[table].push(created);
+          rows = [existing || created];
+        }
+      }
+      if (ordering) rows = [...rows].sort((a, b) => String(a[ordering.key]).localeCompare(String(b[ordering.key])) * ordering.direction);
+      rows = structuredClone(rows.slice(0, count));
+      const alias = /artifact_id:([^,]+)/.exec(selected)?.[1];
+      return { data: alias ? rows.map(row => ({ ...row, artifact_id: pick(row, alias) ?? null })) : rows, error: null };
+    };
+    return {
+      select(value = "") { selected = value; return this; },
+      insert(record) { change = { method: "insert", record }; return this; },
+      upsert(record) { change = { method: "upsert", record }; return this; },
+      update(record) { change = { method: "update", record }; return this; },
+      eq(key, value) { filters.push(row => pick(row, key) === value); return this; },
+      in(key, values) { filters.push(row => values.includes(row[key])); return this; },
+      not(key) { filters.push(row => pick(row, key) != null); return this; },
+      order(key, { ascending }) { ordering ??= { key, direction: ascending ? 1 : -1 }; return this; },
+      limit(size) { count = size; return this; },
+      then(resolve, reject) { return Promise.resolve().then(commit).then(resolve, reject); },
+      async maybeSingle() { const outcome = commit(); return { ...outcome, data: outcome.data?.[0] ?? null }; },
+      single() { return this.maybeSingle(); },
+    };
+  },
+};
+require.extensions[".ts"] = (mod, path) => mod._compile(ts.transpileModule(readFileSync(path, "utf8"), {
+  compilerOptions: { module: ts.ModuleKind.NodeNext, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
+}).outputText, path);
+Module._load = function (request, ...args) {
+  if (request === "server-only") return {};
+  if (request.endsWith("/supabase/config")) return { isSupabaseConfigured: () => true };
+  if (request.endsWith("/supabase/server")) return { createClient: async () => client };
+  if (request.endsWith("/ai/workspace-context")) return { AIWorkspaceContextError: class extends Error {},
+    buildAuthenticatedAIWorkspaceContext: async () => ({ snapshot: undefined, proactiveEnabled: false, receipt: undefined }) };
+  if (request.endsWith("/vision")) return { ...load.call(this, request, ...args),
+    readPrivateSource: async (_client, _owner, id) => { reads.push({ id }); return originals.get(id); } };
+  return load.call(this, request, ...args);
+};
+const { POST } = require("../src/app/api/ai/run/route.ts");
+const { addAttachments, MAX_ATTACHED_FILES } = require("../src/lib/documents/attachments.ts");
+const { refersToAttached } = require("../src/lib/documents/originals.ts");
+const { fitImages } = require("../src/lib/documents/visual-source.ts");
+const { joinTables } = require("../src/lib/analysis/analysis-request.ts");
+const { parseAIASKRunRequest } = require("../src/lib/ai/contracts.ts");
+Module._load = load;
+if (loader) require.extensions[".ts"] = loader;
+else delete require.extensions[".ts"];
+
+const reply = value => Response.json({ choices: [{ finish_reason: "stop", message: { content: typeof value === "string" ? value : JSON.stringify(value) } }],
+  usage: { prompt_tokens: 10, completion_tokens: 20, total_tokens: 30 } });
+function model(t, ...answers) {
+  const calls = [];
+  t.mock.method(console, "info", () => {});
+  t.mock.method(console, "warn", () => {});
+  t.mock.method(global, "fetch", async (_url, init) => {
+    calls.push(init.body);
+    assert.ok(answers.length, "unexpected model call: " + init.body.slice(0, 300));
+    return reply(answers.shift());
+  });
+  return calls;
+}
+function send(userMessage, conversationId, context) {
+  return POST(new NextRequest("https://example.invalid/api/ai/run", {
+    method: "POST", headers: { "content-type": "application/json", "X-AIASK-Home": "1" },
+    body: JSON.stringify({ requestId: crypto.randomUUID(), userMessage, partnerRole: "guide", expectedUserId: account, ...(context ? { context } : {}),
+      ...(conversationId ? { conversationId, mode: "follow_up", originalIdea: "Start", perspectiveContext: "", history: [{ role: "user", content: userMessage }] } : {}) }),
+  }));
+}
+function store(title, text, extra = {}) {
+  const id = crypto.randomUUID();
+  db.documents.push({ id, user_id: owner, title, mime_type: extra.type ?? "application/pdf" });
+  originals.set(id, { parts: [{ label: "Page 1/1", text }], sourceBytes: extra.bytes ?? Buffer.from(text) });
+  return id;
+}
+const together = ids => ({ selectedDocumentId: ids[0], readOriginal: true, selectedDocumentIds: ids });
+
+beforeEach(() => {
+  process.env.DEEPSEEK_API_KEY = "fixture";
+  account = owner; access = true; failNextReply = false;
+  for (const rows of Object.values(db)) rows.length = 0;
+  storedFiles.clear(); originals.clear(); reads.length = 0;
+});
+
+test("photos and files are added one after another, without repeats and up to the limit", () => {
+  const photo = time => new File(["x"], "image.jpg", { type: "image/jpeg", lastModified: time });
+  let { list } = addAttachments([], [photo(1)]);
+  ({ list } = addAttachments(list, [photo(2)]));
+  assert.deepEqual(list.map(file => file.name), ["image.jpg", "image (2).jpg"]);
+  assert.equal(addAttachments(list, [photo(2)]).list.length, 2, "the renamed photo is recognized");
+  assert.equal(addAttachments([{ id: "a" }], [{ id: "a" }]).list.length, 1);
+  const full = addAttachments(list, [3, 4, 5, 6, 7, 8].map(photo));
+  assert.deepEqual([full.list.length, full.left], [MAX_ATTACHED_FILES, 2]);
+});
+
+test("the request accepts a short list of different private files only", () => {
+  const ids = Array.from({ length: 7 }, () => crypto.randomUUID());
+  const check = context => parseAIASKRunRequest({ requestId: crypto.randomUUID(), userMessage: "Compare", partnerRole: "guide", context }).success;
+  assert.equal(check(together(ids.slice(0, 6))), true);
+  assert.equal(check(together(ids)), false);
+  assert.equal(check(together([ids[0], ids[0]])), false);
+  assert.equal(check({ ...together(ids.slice(0, 2)), selectedDocumentId: ids[2] }), false);
+  assert.equal(check({ selectedDocumentIds: ids.slice(0, 2) }), false);
+});
+
+test("one question is answered from all files, and a later one still knows them", async t => {
+  const ids = [store("Angebot Nord", "Gesamt 410 EUR"), store("Angebot Süd", "Gesamt 380 EUR")];
+  const calls = model(t, "Angebot Süd ist günstiger.", "Nord liefert in 5 Tagen.");
+  const response = await send("Welches Angebot ist günstiger?", undefined, together(ids));
+  const result = await response.json();
+  assert.equal(response.status, 200, JSON.stringify(result));
+  assert.match(result.answer, /Süd ist günstiger/);
+  assert.match(calls[0], /File 1 of 2: Angebot Nord[\s\S]*410 EUR[\s\S]*File 2 of 2: Angebot Süd[\s\S]*380 EUR/);
+  assert.deepEqual(result.documentContext.documents.map(item => item.title).sort(), ["Angebot Nord", "Angebot Süd"]);
+  const saved = db.ai_conversation_messages.find(row => row.role === "assistant").metadata;
+  assert.deepEqual([...saved.sourceDocumentIds].sort(), [...ids].sort());
+  assert.equal(saved.sourceDocumentTitles[ids[1]], "Angebot Süd");
+  reads.length = 0;
+  const later = await (await send("Und was steht in der ersten Datei zur Lieferung?", result.conversationId)).json();
+  assert.match(later.answer, /5 Tagen/, JSON.stringify(later));
+  assert.deepEqual(reads.map(item => item.id).sort(), [...ids].sort());
+  access = false;
+  assert.equal((await send("Welches ist günstiger?", undefined, together(ids))).status, 403);
+  assert.equal(calls.length, 2);
+});
+
+test("another account's file is refused before anything is sent to the model", async t => {
+  const ids = [store("Meins", "A"), store("Fremd", "B")];
+  db.documents[1].user_id = crypto.randomUUID();
+  const calls = model(t);
+  assert.equal((await send("Vergleiche die Dateien", undefined, together(ids))).status, 404);
+  assert.equal(calls.length, 0);
+});
+
+test("a Word document uses every attached file as its source", async t => {
+  const ids = [store("Brief", "Kündigung zum 01.03."), store("Vertrag", "Frist drei Monate")];
+  const calls = model(t, { action: "create", document: { title: "Antwort", showTitle: false, language: "de", style: {}, blocks: [{ type: "paragraph", text: "Sehr geehrte Damen und Herren,\ndie Frist beträgt drei Monate." }] } },
+    { requirements: [{ text: "Antwort", met: true, note: "" }] });
+  const result = await (await send("Schreibe aus diesen Dateien eine Antwort als Word-Dokument", undefined, together(ids))).json();
+  const source = JSON.parse(JSON.parse(calls[0]).messages[1].content).sourceText;
+  assert.match(source, /File 1 of 2: Brief[\s\S]*Kündigung[\s\S]*File 2 of 2: Vertrag[\s\S]*drei Monate/);
+  assert.deepEqual(result.wordDocument.sourceDocumentIds, ids);
+});
+
+test("workbooks with the same columns are analysed as one table", async t => {
+  const book = rows => { const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(rows), "Tabelle1"); return XLSX.write(wb, { type: "buffer", bookType: "xlsx" }); };
+  const sheet = (title, rows) => store(title, "", { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", bytes: book(rows) });
+  const ids = [sheet("Januar", [["Produkt", "Umsatz"], ["Lampe", 100], ["Regal", 300]]), sheet("Februar", [["Produkt", "Umsatz"], ["Lampe", 250], ["Regal", 330]])];
+  model(t, { action: "analyse", title: "Umsatz", charts: [{ title: "Umsatz je Produkt", chart: "bar", groupBy: "Produkt", measures: ["Umsatz"], sort: "desc" }], cannot: [] });
+  const result = await (await send("Werte diese Tabellen aus: Umsatz je Produkt als Balkendiagramm", undefined, together(ids))).json();
+  assert.deepEqual(result.dataAnalysis?.charts[0].chart.series[0].values, [630, 350], JSON.stringify(result));
+  assert.deepEqual(result.dataAnalysis.sourceDocumentIds, ids);
+  const different = joinTables([{ file: "A", name: "x", rows: [["P"], ["1"]] }, { file: "B", name: "x", rows: [["Q"], ["2"]] }], "Datei");
+  assert.deepEqual(different.map(table => table.name), ["A · x", "B · x"]);
+});
+
+test("several invoices become one Excel file", async t => {
+  process.env.AIASK_EXPERIMENTAL_SPREADSHEETS = process.env.NEXT_PUBLIC_AIASK_EXPERIMENTAL_SPREADSHEETS = "true";
+  t.after(() => { delete process.env.AIASK_EXPERIMENTAL_SPREADSHEETS; delete process.env.NEXT_PUBLIC_AIASK_EXPERIMENTAL_SPREADSHEETS; });
+  const photo = async (title, width) => {
+    const bytes = await sharp({ create: { width, height: 300, channels: 3, background: "white" } }).png().toBuffer();
+    const id = store(title, "");
+    const path = owner + "/" + id + ".png";
+    Object.assign(db.documents.at(-1), { mime_type: "image/png", byte_size: bytes.length, storage_path: path, file_name: title + ".png" });
+    storedFiles.set(path, bytes);
+    return id;
+  };
+  const ids = [await photo("Rechnung 1", 300), await photo("Rechnung 2", 360)];
+  const pictures = new Set();
+  const invoice = (number, gross) => ({ kind: "document", summary: "Rechnung", fields: { documentType: "invoice", issuer: "Muster GmbH", invoiceNumber: number, invoiceDate: "01.12.2026", grossAmount: gross, currency: "EUR" } });
+  t.mock.method(console, "info", () => {});
+  t.mock.method(console, "warn", () => {});
+  t.mock.method(global, "fetch", async (_url, init) => {
+    const picture = /base64,([^"]+)/.exec(init.body)[1];
+    pictures.add(picture);
+    return reply([...pictures].indexOf(picture) === 0 ? invoice("R-1", "119,00") : invoice("R-2", "238,00"));
+  });
+  const response = await send("把这些发票转换成 Excel", undefined, together(ids));
+  const result = await response.json();
+  assert.equal(response.status, 200, JSON.stringify(result));
+  const saved = db.ai_conversation_messages.find(row => row.role === "assistant").metadata;
+  assert.ok(saved.spreadsheetExport, JSON.stringify(result));
+  assert.deepEqual(saved.spreadsheetExport.records.map(record => record.invoiceNumber).sort(), ["R-1", "R-2"]);
+  assert.deepEqual([...saved.spreadsheetExport.sourceDocumentIds].sort(), [...ids].sort());
+});
+
+test("large photos are made smaller together, and small ones stay unchanged", async () => {
+  const noise = await sharp(Buffer.from(Uint8Array.from({ length: 2400 * 1800 * 3 }, () => Math.floor(Math.random() * 256))), { raw: { width: 2400, height: 1800, channels: 3 } }).jpeg({ quality: 90 }).toBuffer();
+  const parts = [1, 2, 3].map(number => ({ label: String(number), jpeg: noise }));
+  const fitted = await fitImages(parts, noise.length * 2);
+  assert.ok(fitted.reduce((sum, part) => sum + part.jpeg.length, 0) <= noise.length * 2);
+  assert.equal(await fitImages(parts, noise.length * 4), parts);
+});
+
+test("ordinary messages do not reopen the attached files", () => {
+  for (const text of ["第二张照片上写的是什么？", "这几份文件哪个更便宜", "What is on the second photo?", "Was steht auf Seite 2?"]) assert.equal(refersToAttached(text), true, text);
+  for (const text of ["谢谢", "明天提醒我买牛奶", "Thanks, that helps", "Wie wird das Wetter?"]) assert.equal(refersToAttached(text), false, text);
+});

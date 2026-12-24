@@ -248,7 +248,7 @@ test("failed chat requests leave Send active, allow dismissal and retain drafts 
   assert.match(hook, /draft: turn/);
   assert.match(hook, /if \(!owner \|\| request\.current\) return/);
   assert.doesNotMatch(hook, /if \(!owner \|\| request\.current \|\| failure\) return/);
-  assert.match(home, /disabled=\{loading \|\| chat\.busy \|\| \(!text\.trim\(\) && !source\)\}/);
+  assert.match(home, /disabled=\{loading \|\| chat\.busy \|\| \(!text\.trim\(\) && !sources\.length\)\}/);
   assert.match(home, /onClick=\{chat\.dismissFailure\}>Dismiss/);
   assert.match(home, /setText\(current => current \|\| draft\.text\)/);
 });
