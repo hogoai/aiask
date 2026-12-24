@@ -10,7 +10,7 @@ import { prepareDirectSpreadsheetSource } from "../../../../lib/documents/direct
 import { DocumentError } from "../../../../lib/documents/visual-source";
 import { answerFromSpreadsheetArtifact, loadPersistentDocumentContext, loadPersistentSpreadsheetArtifact, PersistentDocumentContextError, spreadsheetArtifactReference, trustedDocumentContextText, trustedSpreadsheetArtifactText } from "../../../../lib/documents/persistent-context";
 import { classifySelectedDocumentSpreadsheetIntent, documentFieldsMissing, mergeDocumentEvidence, referencesPreviousDocument, referencesPreviousSpreadsheetArtifact, referencesRecentDocument, requestsConversationTableWorkbook, requestsSavedSpreadsheetDownload, requestedDocumentFields, spreadsheetLanguage, type PersistedDocumentAnalysis } from "../../../../lib/documents/conversation-context";
-import { buildConversationTableExport, buildInvoiceExport, generateSpreadsheetFile, previewInvoiceExport, validateSpreadsheetBytes } from "../../../../lib/documents/invoice-export";
+import { buildConversationTableExport, buildInvoiceBatch, buildInvoiceExport, generateSpreadsheetFile, previewInvoiceExport, validateSpreadsheetBytes } from "../../../../lib/documents/invoice-export";
 import { createWorkbookFromRequest, planSpreadsheetOperations, spreadsheetCapabilityText, translateProductRows, validateExistingWorkbook } from "../../../../lib/documents/spreadsheet-generation";
 import { documentTranslationPlan, executeSpreadsheetEdits, parseSpreadsheetEditPlans, spreadsheetEditWorksheet, spreadsheetSortDiagnostic, SpreadsheetEditError } from "../../../../lib/documents/spreadsheet-edit";
 import { attachSpreadsheetArtifact } from "../../../../lib/documents/spreadsheet-artifact";
@@ -401,6 +401,9 @@ export async function POST(request: NextRequest) {
           verifiedProactiveEnabled: workspaceContext.proactiveEnabled,
         };
         contextReceipt = workspaceContext.receipt;
+        // Every attached original is read, whatever fits into the short workspace summary.
+        if (contextReceipt && originals.length > 1)
+          contextReceipt = { ...contextReceipt, sources: { ...contextReceipt.sources, document: { status: "ready", included: originals.length, omitted: 0 } } };
       }
     } catch (error) {
       if (error instanceof AIWorkspaceContextError) {
@@ -995,7 +998,7 @@ export async function POST(request: NextRequest) {
         spreadsheetModel = generated.model;
         spreadsheetUsage = generated.usage;
       } else if (resolvedSpreadsheetIntent === "document") {
-        spreadsheetSnapshot = buildInvoiceExport(persistentDocuments, now, spreadsheetLanguage(question));
+        spreadsheetSnapshot = (attached.length ? buildInvoiceBatch : buildInvoiceExport)(persistentDocuments, now, spreadsheetLanguage(question));
         documentTranslation = documentTranslationPlan(question);
         if (spreadsheetSnapshot && documentTranslation) {
           try {
