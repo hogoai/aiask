@@ -23,7 +23,7 @@ import { classifyAnalysisIntent, restylesChart } from "../../../../lib/analysis/
 import { answerAnalysisRequest, newestFileHasChart } from "../../../../lib/analysis/analysis-request";
 import { discussOriginals, refersToAttached, type SourceReference } from "../../../../lib/documents/originals";
 import { answerEmailRequest } from "../../../../lib/email/email-request";
-import { classifyEmailIntent, emailPlainText, isEmailSnapshot } from "../../../../lib/email/email-contracts";
+import { classifyEmailIntent, sendsFile, emailPlainText, isEmailSnapshot } from "../../../../lib/email/email-contracts";
 import type { SpreadsheetArtifactReference, SpreadsheetExportSnapshot, SpreadsheetPreview } from "../../../../lib/documents/spreadsheet-contracts";
 import { calculateArithmeticQuestion } from "../../../../lib/tools/calculator";
 import { createRequestTrace } from "../../../../lib/ai/orchestrator/trace";
@@ -291,9 +291,11 @@ export async function POST(request: NextRequest) {
   const selectedOriginal = runRequest.input.context?.readOriginal && selectedDocumentId;
   // A request for a Word, PDF or PowerPoint file is never a spreadsheet request, even if it mentions a table or a receipt.
   const wordChat = homePreview && !followUp?.workspaceNotesScope && !runRequest.input.context?.ideaId;
-  const slidesIntent = wordChat ? classifySlidesIntent(question) : null;
-  const pdfIntent = wordChat && !slidesIntent ? classifyPdfIntent(question) : null;
-  const wordIntent = pdfIntent ?? (wordChat && !slidesIntent ? classifyWordIntent(question) : null);
+  // "Send this PDF to a@b.de" is about an email with a finished file, not about making one.
+  const sending = wordChat && sendsFile(question);
+  const slidesIntent = wordChat && !sending ? classifySlidesIntent(question) : null;
+  const pdfIntent = wordChat && !sending && !slidesIntent ? classifyPdfIntent(question) : null;
+  const wordIntent = pdfIntent ?? (wordChat && !sending && !slidesIntent ? classifyWordIntent(question) : null);
   const documentFormat = pdfIntent ? "pdf" as const : wordIntent ? "docx" as const : undefined;
   const emailIntent = wordChat && !wordIntent && !slidesIntent ? classifyEmailIntent(question) : null;
   const analysisIntent = wordChat && !wordIntent && !slidesIntent && !emailIntent ? classifyAnalysisIntent(question) : null;

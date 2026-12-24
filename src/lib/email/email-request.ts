@@ -5,10 +5,12 @@ import { AIProviderError } from "../ai/openai";
 import { spreadsheetLanguage } from "../documents/conversation-context";
 import { loadPersistentDocumentContext, trustedDocumentContextText } from "../documents/persistent-context";
 import { originalsText } from "../documents/originals";
-import { isWordSnapshot, wordPlainText } from "../documents/word-contracts";
+import { isWordSnapshot, wordFormat, wordPlainText } from "../documents/word-contracts";
 import { deckPlainText, isSlideSnapshot } from "../documents/slides-contracts";
+import { GENERATED_FILE_LABELS, type GeneratedFileKind } from "../documents/generated-file-types";
+import { isSpreadsheetExportSnapshot } from "../documents/spreadsheet-contracts";
 import { WordRequestError } from "../documents/word-request";
-import { isEmailSnapshot, textPlaceholders, type EmailIntent, type EmailSnapshot } from "./email-contracts";
+import { attachedKinds, isEmailSnapshot, sendsFile, textPlaceholders, type EmailIntent, type EmailSnapshot } from "./email-contracts";
 import { writeEmail, type EmailResult } from "./email-generation";
 
 type Supabase = Awaited<ReturnType<typeof createClient>>;
@@ -25,7 +27,24 @@ const capability: Record<Language, string> = {
 
 const ATTACHING = /附件|附上|附带|\battach|\banhang|\banhäng|\bhäng\w*\b.{0,40}\ban\b|\bbeifüg|\banbei\b/iu;
 
-export function emailAnswer(snapshot: EmailSnapshot, language: Language, { unmet, removed, unconfirmed }: Pick<EmailResult, "unmet" | "removed" | "unconfirmed">, attaching = false) {
+type Message = { id: string; role: string; content: string; metadata: Record<string, unknown> | null };
+type MadeFile = { id: string; kind: GeneratedFileKind; title: string };
+
+/** The files this message asks for, out of those made in this conversation. Newest first in, newest of each kind out. */
+function filesToAttach(question: string, messages: Message[], userId: string): MadeFile[] {
+  const kinds = attachedKinds(question);
+  if (!kinds.length) return [];
+  const made = messages.flatMap((message): MadeFile[] => {
+    const { wordDocument: word, slideDeck: slides, spreadsheetExport: sheet } = message.metadata ?? {};
+    if (isSlideSnapshot(slides) && slides.artifact.ownerId === userId) return [{ id: slides.artifact.id, kind: "pptx", title: slides.content.title }];
+    if (isWordSnapshot(word) && word.artifact.ownerId === userId) return [{ id: word.artifact.id, kind: wordFormat(word), title: word.content.title }];
+    if (isSpreadsheetExportSnapshot(sheet) && (!sheet.artifact || sheet.artifact.ownerId === userId)) return [{ id: sheet.artifact?.id ?? message.id, kind: "xlsx", title: sheet.fileName.replace(/\.xlsx$/i, "") }];
+    return [];
+  });
+  return kinds.flatMap(kind => made.find(file => kind === "any" || file.kind === kind) ?? []);
+}
+
+export function emailAnswer(snapshot: EmailSnapshot, language: Language, { unmet, removed, unconfirmed }: Pick<EmailResult, "unmet" | "removed" | "unconfirmed">, attaching = false, files: MadeFile[] = []) {
   const { subject, body } = snapshot.content;
   const { version } = snapshot.draft;
   const words = {
@@ -41,7 +60,8 @@ export function emailAnswer(snapshot: EmailSnapshot, language: Language, { unmet
   }[language];
   const list = (title: string, items: string[]) => items.length ? `${title}\n${items.map(item => `- ${item}`).join("\n")}` : "";
   const missing = textPlaceholders(subject + "\n" + body);
-  const attach = attaching ? { zh: "附件：请在下面的邮件卡片里点“Attach a file”，选择要附上的文件。", de: "Anhang: Wähle die Datei unten in der Karte über „Attach a file“ aus.", en: "Attachment: choose the file with “Attach a file” on the card below." }[language] : "";
+  const names = files.map(file => ({ zh: `“${file.title}”（${GENERATED_FILE_LABELS[file.kind]}）`, de: `„${file.title}“ (${GENERATED_FILE_LABELS[file.kind]})`, en: `“${file.title}” (${GENERATED_FILE_LABELS[file.kind]})` }[language])).join(words.join);
+  const attach = files.length ? { zh: `附件：已在下面的卡片里选好${names}，发送前请确认是这个文件。`, de: `Anhang: ${names} ist unten in der Karte ausgewählt. Bitte prüfe vor dem Versenden, ob es die richtige Datei ist.`, en: `Attachment: ${names} is selected on the card below. Check that it is the right file before sending.` }[language] : attaching ? { zh: "附件：请在下面的邮件卡片里点“Attach a file”，选择要附上的文件。", de: "Anhang: Wähle die Datei unten in der Karte über „Attach a file“ aus.", en: "Attachment: choose the file with “Attach a file” on the card below." }[language] : "";
   return [version > 1 ? words.changed : words.made, unmet ? list(words.unmet, unmet.map(item => item.text + (item.note ? words.colon + item.note : ""))) : words.none,
     list(words.unconfirmed, unconfirmed), list(words.removed, removed), missing.length ? words.missing + missing.join(words.join) : "", attach].filter(Boolean).join("\n\n");
 }
@@ -59,9 +79,9 @@ export async function answerEmailRequest(input: {
   const language = spreadsheetLanguage(question);
   if (intent === "capability") return { answer: capability[language], model: "aiask-registry", usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 }, sourceDocuments: [] };
 
-  let messages: Array<{ role: string; content: string; metadata: Record<string, unknown> | null }> = [];
+  let messages: Message[] = [];
   if (input.continued) {
-    const { data, error } = await supabase.from("ai_conversation_messages").select("role,content,metadata,created_at")
+    const { data, error } = await supabase.from("ai_conversation_messages").select("id,role,content,metadata,created_at")
       .eq("user_id", userId).eq("conversation_id", input.conversationId).eq("status", "completed")
       .order("created_at", { ascending: false }).limit(16);
     if (error) throw error;
@@ -102,15 +122,19 @@ export async function answerEmailRequest(input: {
   // The route may run for 90 seconds and the browser waits 82.
   const deadline = input.startedAt + 74_000;
   if (deadline - Date.now() < 12_000) throw new AIProviderError("The request took too long.", 504);
-  const result = await writeEmail(question, { previous: previous?.content, conversation, evidence, currentDate: input.currentDate },
+  const files = filesToAttach(question, messages, userId);
+  const result = await writeEmail(question, { previous: previous?.content, conversation, evidence, attachments: files.map(file => `${file.title}.${file.kind}`), currentDate: input.currentDate },
     { explicit: intent === "write", deadline, signal: input.signal });
   if (!result) return null;
 
   const revised = result.action === "revise" ? previous : undefined;
+  const newFileIds = files.map(file => file.id);
+  const fileIds = [...new Set([...(revised?.draft.fileIds ?? []), ...newFileIds])].slice(-10);
   const snapshot: EmailSnapshot = {
     version: 1, content: result.content, sourceDocumentIds: [...new Set([...(revised?.sourceDocumentIds ?? []), ...sources.map(source => source.id)])].slice(0, 8),
     draft: { id: crypto.randomUUID(), ownerId: userId, conversationId: input.conversationId, requestMessageId: input.requestMessageId,
-      version: (revised?.draft.version ?? 0) + 1, createdAt: input.now.toISOString() },
+      version: (revised?.draft.version ?? 0) + 1, createdAt: input.now.toISOString(),
+      ...(fileIds.length ? { fileIds } : {}), ...(newFileIds.length ? { newFileIds } : {}) },
   };
-  return { answer: emailAnswer(snapshot, language, result, ATTACHING.test(question)), model: result.model, usage: result.usage, snapshot, sourceDocuments: sources };
+  return { answer: emailAnswer(snapshot, language, result, ATTACHING.test(question) || sendsFile(question), files), model: result.model, usage: result.usage, snapshot, sourceDocuments: sources };
 }

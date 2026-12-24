@@ -136,7 +136,8 @@ function parseBlocks(markdown: string): MarkdownBlock[] {
 }
 
 function renderInline(text: string): ReactNode[] {
-  const pattern = /(\n|\*\*[^*]+\*\*|__[^_]+__|~~[^~]+~~|`[^`]+`|\[[^\]]+\]\(https?:\/\/[^\s)]+\)|\*[^*\n]+\*|_[^_\n]+_)/g;
+  // An underscore inside a name such as IMG_1611 is not emphasis.
+  const pattern = /(\n|\*\*[^*]+\*\*|(?<![\p{L}\p{N}_])__[^_]+__(?![\p{L}\p{N}_])|~~[^~]+~~|`[^`]+`|\[[^\]]+\]\(https?:\/\/[^\s)]+\)|\*[^*\n]+\*|(?<![\p{L}\p{N}_])_[^_\n]+_(?![\p{L}\p{N}_]))/gu;
   return text.split(pattern).filter(Boolean).map((part, index) => {
     if (part === "\n") return <br key={index}/>;
     if (part.startsWith("**") && part.endsWith("**")) return <strong key={index}>{renderInline(part.slice(2, -2))}</strong>;

@@ -4,7 +4,9 @@
 export type EmailContent = { to: string; cc: string; subject: string; body: string; language: string };
 export type EmailSnapshot = {
   version: 1; content: EmailContent; sourceDocumentIds: string[];
-  draft: { id: string; ownerId: string; conversationId: string; requestMessageId: string; version: number; createdAt: string };
+  draft: { id: string; ownerId: string; conversationId: string; requestMessageId: string; version: number; createdAt: string;
+    /** Files made by AIASK that belong to this draft, and those of them that this message asked for. */
+    fileIds?: string[]; newFileIds?: string[] };
 };
 
 export const MAX_EMAIL_SUBJECT = 300;
@@ -30,6 +32,7 @@ export function isEmailSnapshot(value: unknown): value is EmailSnapshot {
   const { draft } = value;
   return [draft.id, draft.ownerId, draft.conversationId, draft.requestMessageId].every(id => typeof id === "string" && UUID.test(id)) &&
     Number.isSafeInteger(draft.version) && (draft.version as number) >= 1 && string(draft.createdAt, 40) && Number.isFinite(Date.parse(draft.createdAt)) &&
+    [draft.fileIds, draft.newFileIds].every(ids => ids === undefined || Array.isArray(ids) && ids.length <= 10 && ids.every(id => typeof id === "string" && UUID.test(id))) &&
     Array.isArray(value.sourceDocumentIds) && value.sourceDocumentIds.length <= 8 && value.sourceDocumentIds.every(id => typeof id === "string" && UUID.test(id));
 }
 
@@ -87,6 +90,34 @@ export function mailLink(target: MailTarget, content: EmailContent, sender: stri
   return full.length <= LINK_LIMIT[target] ? { url: full, bodyIncluded: true } : { url: build(""), bodyIncluded: !content.body };
 }
 
+const FILE = String.raw`(?:pptx?|powerpoint|word|docx?|pdf|excel|xlsx?|文件|文档|表格|报告|演示文稿|幻灯片|课件|资料|附件|presentations?|slides|documents?|files?|reports?|spreadsheets?|attachments?|präsentation|folien|dokument|datei|bericht|tabelle|anhang)`;
+
+/** "Send this presentation to my teacher": a finished file should go to somebody, which here means an email with it. */
+export function sendsFile(message: string) {
+  const q = message.normalize("NFKC").trim().replace(/刚?(?:刚|才)?(?:生成|制作|整理|做|写|改)(?:好)?(?:了)?的/gu, "的");
+  if (/提醒|待办|日程|日历|\bremind|\bto-?do\b|\btasks?\b|\bcalendar\b|\berinner|\baufgabe|\bkalender/iu.test(q)) return false;
+  if (/^(?:how|what|why|when|which|who|where|did|has|have|is|are|wie|was|warum|wann|wo|wer|hat|ist)\b|如何|怎么|怎样|为什么|是什么|在哪|有没有|(?:发|寄)送?(?:给|到)?(?:了|过)/iu.test(q)) return false;
+  // Something that still has to be written is made first.
+  if (/做|制作|生成|写|起草|草拟|翻译|整理|转换|转成|改|\b(?:create|make|write|draft|translate|convert|turn|prepare|erstell|schreib|übersetz|mach|entwirf|wandle)\w*/iu.test(q)) return false;
+  const verb = /(?<![收开出])(?:发送|转发|寄|发)(?![现票生布展明表言])|\b(?:send|forward|schicke?n?|sende?n?|verschicke?n?|weiterleiten)\b/iu.test(q);
+  if (!verb) return false;
+  const file = new RegExp(FILE, "iu").test(q);
+  if (/[^\s@,，。:：]+@[^\s@,，。]+\.[a-z]{2,}/iu.test(q)) return file || /这|它|\b(?:this|that|it|das|dies\w*|sie|es)\b/iu.test(q);
+  return new RegExp(String.raw`(?:把|将|请)[^，。；\n]{0,30}${FILE}[^，。；\n]{0,12}(?:发送|转发|发|寄)(?:给|到)(?![我你您](?!的)|谁)`, "iu").test(q) ||
+    new RegExp(String.raw`\b(?:send|forward)\b[^.;!?\n]{0,30}\b${FILE}\b[^.;!?\n]{0,20}\bto (?!me\b|you\b)`, "iu").test(q) ||
+    new RegExp(String.raw`\b(?:schicke?|sende?)\b[^.;!?\n]{0,30}\b${FILE}\b[^.;!?\n]{0,20}\ban (?!mich\b)`, "iu").test(q);
+}
+
+/** Which kinds of files a message wants to attach. "any" is the newest one; an empty list means none. */
+export function attachedKinds(message: string): Array<"pptx" | "docx" | "pdf" | "xlsx" | "any"> {
+  const q = message.normalize("NFKC");
+  if (/(?:不要|不用|不需要|无需|不带|没有|别)[^，。；\n]{0,6}(?:附件|附上|附带)|\bohne (?:\p{L}+ )?anh[aä]ng|\b(?:no|without)(?: an| any)? attachments?/iu.test(q)) return [];
+  if (!sendsFile(message) && !/附件|附上|附带|\battach|\banhang|\banhäng|\bhäng\w*\b.{0,40}\ban\b|\bbeifüg|\banbei\b/iu.test(q)) return [];
+  const kinds = ([["pptx", /pptx?|powerpoint|演示文稿|幻灯片|课件|\b(?:presentation|slides|präsentation|folien)\b/iu], ["docx", /\b(?:word|docx?)\b|word/iu],
+    ["pdf", /pdf/iu], ["xlsx", /excel|xlsx?|工作簿|\bspreadsheet\b/iu]] as const).filter(([, pattern]) => pattern.test(q)).map(([kind]) => kind);
+  return kinds.length ? kinds : /这|它|刚|上面|文件|文档|报告|资料|表格|\b(?:this|that|it|files?|documents?|reports?|dies\w*|das|datei|dokument|bericht|tabelle)\b/iu.test(q) ? ["any"] : [];
+}
+
 export type EmailIntent = "capability" | "write";
 
 /**
@@ -94,6 +125,7 @@ export type EmailIntent = "capability" | "write";
  * translating one, reminders, tasks and questions about email stay ordinary chat.
  */
 export function classifyEmailIntent(message: string): EmailIntent | null {
+  if (sendsFile(message)) return "write";
   // An email address is not an email.
   const q = message.normalize("NFKC").trim().replace(/e-?mail[ -]?(?:address(?:es)?|adressen?)|(?:邮件|电邮)地址/giu, " ");
   const mail = String.raw`(?:e-?mails?|mails?\b|邮件|电邮)`;
