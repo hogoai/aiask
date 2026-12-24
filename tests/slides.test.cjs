@@ -453,3 +453,19 @@ test("showing one slide differently replaces it instead of adding a slide", () =
   const rates = { ...base, slides: [list("60 Prozent"), list("67 % mit Kind")] };
   assert.deepEqual(statementsToVerify(["60 % vom Netto, mit Kind 67 Prozent", "Ziel 55 %", "Seit 2020 Pflicht"], rates), ["60 % vom Netto, mit Kind 67 Prozent", "Seit 2020 Pflicht"]);
 });
+test("the decoration of covers and closing slides stays clear of their text", () => {
+  const { coverBoxes, coverIcon, decoration } = require("../src/lib/documents/slides-style.ts");
+  for (const style of ["modern", "playful", "dark", "elegant", "pixel"]) {
+    const { title, text } = coverBoxes(style);
+    const circles = decoration(style, true).filter(item => item.kind === "ellipse");
+    if (style !== "pixel") assert.ok(circles.length, style);
+    for (const area of [title, text]) {
+      for (const { name, box, width = 0 } of circles) {
+        const [x, y] = [box.x + box.w / 2, box.y + box.h / 2];
+        const distance = Math.hypot(x - Math.min(Math.max(x, area.x), area.x + area.w), y - Math.min(Math.max(y, area.y), area.y + area.h));
+        assert.ok(distance >= box.w / 2 + width / 2, `${style}: ${name}`);
+      }
+      for (const { name, box } of coverIcon("star", style)) assert.ok(box.x >= area.x + area.w || box.y + box.h <= area.y, `${style}: ${name}`);
+    }
+  }
+});
