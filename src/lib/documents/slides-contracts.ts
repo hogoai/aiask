@@ -171,6 +171,12 @@ export function classifySlidesIntent(message: string): WordIntent | null {
     new RegExp(String.raw`\b(?:create|make|write|generate|draft|prepare|produce|build|design|need|want|give me|update|change|revise|edit|erstell\w*|schreib\w*|mach\w*|generier\w*|brauche|möchte|entwirf|entwerf\w*|änder\w*|überarbeite?)\s+(?:(?!(?:of|from|about|for|to|von|aus|über|für|zu[mr]?|before|after|during|vor|nach)\b)[\p{L}\p{N}-]+\s+){0,7}?` + NOUN + ABOUT, "iu").test(q) ||
     new RegExp(NOUN + String.raw`\s*的?第[^，。；！？\n]{1,6}[页张][^。；！？\n]{0,40}(?:改|换|变|加|删|调整|翻译)`, "iu").test(q) ||
     new RegExp(NOUN + String.raw`[^.;!?\n]{0,80}\b(?:erstellen|machen|generieren|vorbereiten)\b`, "iu").test(q);
-  if (write && !/^(?:下载|打开|找到?|download|open|find|show|lade|öffne|zeig\w*)/iu.test(q)) return "write";
+  // An order without a verb: "5 min Vortrag über X als PPT", "PPT zum Thema X", "关于 X 的 PPT，8 页".
+  const talk = /\b(?:vortrag|referat|talk|speech|lecture|pitch|homework|hausaufgabe)\b|演讲|汇报|报告|作业|课件/iu;
+  const topic = /(?:^|\s)(?:über|zum thema|thema|about|topic)\s|关于|主题|介绍/iu;
+  const ordered = !/\b(?:habe|hatte|hab|have|had|got|ist|sind|war|is|are|was|liegt|bekommen|received|attached|anbei|hier)\b|已经|收到|附件|这份|这个|那份|那个|上传|我有|总结|summar|zusammenfass|翻译|\?|？/iu.test(q) &&
+    ((target && (talk.test(q) || topic.test(q))) || new RegExp(String.raw`^(?:\d+\s*(?:页|张|seitige|slide)?\s*)?(?:eine?\s+|an?\s+|一份|一个)?` + NOUN + String.raw`\s*(?:[:：，,]\s*)?(?:über|zum thema|zu|about|on|关于|主题)`, "iu").test(q) ||
+      new RegExp(String.raw`^(?:一份|一个)?关于[^，。；！？\n]{1,60}` + NOUN + ABOUT, "iu").test(q));
+  if ((write || ordered) && !/^(?:下载|打开|找到?|download|open|find|show|lade|öffne|zeig\w*)/iu.test(q)) return "write";
   return /^(?:请|帮我|麻烦|please |bitte )*(?:下载|打开|找|显示|发给我|download\b|open\b|find\b|show\b|where\b|lade\b|öffne\b|finde\b|zeig\w*|wo\b)/iu.test(q) ? "retrieve" : null;
 }
