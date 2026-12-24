@@ -64,7 +64,7 @@ export async function answerEmailRequest(input: {
     if (error) throw error;
     messages = (data ?? []) as typeof messages;
   }
-  const newest = messages.find(message => message.metadata?.emailDraft || message.metadata?.wordDocument || message.metadata?.slideDeck || message.metadata?.spreadsheetPreview);
+  const newest = messages.find(message => message.metadata?.dataAnalysis || message.metadata?.emailDraft || message.metadata?.wordDocument || message.metadata?.slideDeck || message.metadata?.spreadsheetPreview);
   if (!intent && !newest?.metadata?.emailDraft) return null;
   const candidate = messages.map(message => message.metadata?.emailDraft).find(isEmailSnapshot);
   const previous = candidate?.draft.ownerId === userId ? candidate : undefined;
