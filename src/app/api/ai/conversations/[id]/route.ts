@@ -165,7 +165,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
     return jsonError(400, "invalid_reply", "A saved spreadsheet cannot be duplicated as a new artifact reference.");
   const rawSourceIds = [reply.sourceDocumentId, ...(Array.isArray(reply.sourceDocumentIds) ? reply.sourceDocumentIds : []), ...(artifactReference?.sourceDocumentIds ?? [])]
     .filter((id): id is string => typeof id === "string");
-  if (rawSourceIds.length > 4 || rawSourceIds.some(id => !documentIdPattern.test(id)))
+  if (new Set(rawSourceIds).size > 6 || rawSourceIds.some(id => !documentIdPattern.test(id)))
     return jsonError(400, "invalid_reply", "The source document reference is invalid.");
   const sourceIds = [...new Set(rawSourceIds)];
   if (reply.spreadsheetExport !== undefined) {

@@ -20,6 +20,8 @@ import { listPrivateDocuments } from "../../lib/documents/client";
 import { DOCUMENT_MIME_TYPES, MAX_DOCUMENT_BYTES, supportsDocumentTextExtraction, type DocumentRecord } from "../../lib/documents/types";
 import { hasValidSignature } from "../../lib/documents/signature";
 import { documentMimeType } from "../../lib/documents/capture";
+import { addAttachments, MAX_ATTACHED_FILES } from "../../lib/documents/attachments";
+import type { Source } from "./useConversation";
 import Overview from "./Overview";
 
 const panels = { context: "Context", plan: "Planner", capture: "Capture", confirm: "Share with DeepSeek?" };
@@ -29,16 +31,20 @@ const prompts = [
   ["Review follow-ups", "What needs a follow-up this week?"],
 ];
 
+const sourceName = (source: Source) => source instanceof File ? source.name : source.title;
+const TOO_MANY = `You can add up to ${MAX_ATTACHED_FILES} files to one message. Send these first, then add the rest.`;
+
 export default function Home() {
   const { owner, account, tasks } = useApplication();
   const router = useRouter();
   const loading = account.status === "loading";
-  const { chat, text, setText, source, setSource } = useHomeDraft();
+  const { chat, text, setText, sources, setSources } = useHomeDraft();
   const [now, setNow] = useState<Date>();
   const [panel, setPanel] = useState<keyof typeof panels>("context");
   const [notes, setNotes] = useState<IdeaRecord[] | null>();
   const [files, setFiles] = useState<DocumentRecord[] | null>();
   const [notice, setNotice] = useState("");
+  const [photographing, setPhotographing] = useState(false);
   const modal = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const camera = useRef<HTMLInputElement>(null);
@@ -46,10 +52,9 @@ export default function Home() {
   const feed = useRef<HTMLDivElement>(null);
   const documentHandoff = useRef("");
   const conversationHandoff = useRef("");
-  const failedDraft = useRef<{ text: string; source?: File | DocumentRecord; messageCount: number } | undefined>(undefined);
+  const failedDraft = useRef<{ text: string; sources: Source[]; messageCount: number } | undefined>(undefined);
   const talking = chat.messages.length > 0;
   const blocked = chat.busy || Boolean(chat.failure) || loading;
-  const name = source instanceof File ? source.name : source?.title;
   useEffect(() => {
     const refresh = () => setNow(new Date());
     const first = window.setTimeout(refresh, 0);
@@ -74,10 +79,10 @@ export default function Home() {
       const selected = documents.find(document => document.id === documentId && document.storage_path);
       if (!selected) {
         setNotice("That file is no longer available in your private library.");
-      } else if (source && (!("id" in source) || source.id !== selected.id)) {
-        setNotice("Your current attachment is still selected. Remove it before choosing another file.");
       } else {
-        setSource(selected);
+        const { list, left } = addAttachments(sources, [selected]);
+        setSources(list);
+        if (left) setNotice(TOO_MANY);
         setText(current => current.trim() ? current : "Explain this document and help me identify practical next steps.");
       }
       router.replace("/home");
@@ -88,7 +93,7 @@ export default function Home() {
       }
     });
     return () => { active = false; };
-  }, [owner, router, source, setSource, setText]);
+  }, [owner, router, sources, setSources, setText]);
   useEffect(() => {
     if (!owner || chat.busy) return;
     const conversationId = new URLSearchParams(window.location.search).get("conversationId");
@@ -103,17 +108,17 @@ export default function Home() {
   useEffect(() => {
     const draft = chat.failure?.draft;
     if (draft) {
-      failedDraft.current = { text: draft.text, source: draft.source, messageCount: chat.messages.length };
+      failedDraft.current = { text: draft.text, sources: draft.sources, messageCount: chat.messages.length };
       setText(current => current || draft.text);
-      setSource(current => current ?? draft.source);
+      setSources(current => current.length ? current : draft.sources);
       return;
     }
     const restored = failedDraft.current;
     if (!restored || chat.busy || chat.messages.length <= restored.messageCount) return;
     setText(current => current === restored.text ? "" : current);
-    setSource(current => current === restored.source ? undefined : current);
+    setSources(current => current === restored.sources ? [] : current);
     failedDraft.current = undefined;
-  }, [chat.failure, chat.busy, chat.messages.length, setSource, setText]);
+  }, [chat.failure, chat.busy, chat.messages.length, setSources, setText]);
 
   useLayoutEffect(() => {
     const field = input.current;
@@ -128,7 +133,7 @@ export default function Home() {
     resize();
     window.addEventListener("resize", resize);
     return () => window.removeEventListener("resize", resize);
-  }, [text, talking, source]);
+  }, [text, talking, sources]);
 
   function open(next: keyof typeof panels) {
     setPanel(next);
@@ -138,26 +143,33 @@ export default function Home() {
     }
     modal.current?.showModal();
   }
-  async function choose(file?: File) {
-    if (!file) return;
-    const type = documentMimeType(file);
-    if (!type || !file.size || file.size > MAX_DOCUMENT_BYTES || !supportsDocumentTextExtraction(type, file.name)
-      || !await hasValidSignature(file, type).catch(() => false)) {
-      setNotice("Choose a JPEG, PNG, WebP, PDF, DOCX or Excel file up to 10 MB.");
-      return;
-    }
-    setSource(file);
-    setNotice("");
+  function attach(added: Source[], problem = "") {
+    const { list, left } = addAttachments(sources, added);
+    setSources(list);
+    setNotice([problem, left ? TOO_MANY : ""].filter(Boolean).join(" "));
+  }
+  async function choose(picked: File[], fromCamera = false) {
+    if (!picked.length) return;
+    const checked = await Promise.all(picked.map(async file => {
+      const type = documentMimeType(file);
+      return Boolean(type && file.size && file.size <= MAX_DOCUMENT_BYTES && supportsDocumentTextExtraction(type, file.name)
+        && await hasValidSignature(file, type).catch(() => false));
+    }));
+    const refused = picked.filter((_, index) => !checked[index]).map(file => file.name);
+    setPhotographing(fromCamera);
+    attach(picked.filter((_, index) => checked[index]), refused.length
+      ? `${picked.length > 1 ? `Not added: ${refused.join(", ")}. ` : ""}Choose a JPEG, PNG, WebP, PDF, DOCX or Excel file up to 10 MB.` : "");
   }
   function send(confirmed = false) {
-    if (loading || chat.busy || (!text.trim() && !source)) return;
+    if (loading || chat.busy || (!text.trim() && !sources.length)) return;
     if (!owner) { setNotice("Sign in to send a message."); return; }
-    if (source && !confirmed) { open("confirm"); return; }
+    if (sources.length && !confirmed) { open("confirm"); return; }
     modal.current?.close();
     failedDraft.current = undefined;
-    chat.send(text.trim() || "Explain this file and highlight what needs my attention.", source);
+    chat.send(text.trim() || (sources.length > 1 ? "Explain these files and highlight what needs my attention." : "Explain this file and highlight what needs my attention."), sources);
     setText("");
-    setSource(undefined);
+    setSources([]);
+    setPhotographing(false);
     setNotice("");
   }
   function draft(value: string) {
@@ -203,7 +215,11 @@ export default function Home() {
       {!loading && !owner && <Link href="/login?next=%2Fhome">Sign in to use your workspace</Link>}
       {notice && <div role="alert" className="ch-alert">{notice}<button onClick={() => setNotice("")}>Dismiss</button></div>}
       <div className="ch-box">
-        {source && <button className="ch-file" onClick={() => setSource(undefined)}><Paperclip size={15}/><span>{name}</span><X size={15}/></button>}
+        {sources.length > 0 && <div className="ch-files" role="group" aria-label={`Attached files, ${sources.length} of ${MAX_ATTACHED_FILES}`}>
+          {sources.map(source => <button key={source instanceof File ? source.name : source.id} className="ch-file" aria-label={`Remove ${sourceName(source)}`} title={`Remove ${sourceName(source)}`}
+            onClick={() => { setSources(sources.filter(item => item !== source)); setNotice(""); }}><Paperclip size={15}/><span>{sourceName(source)}</span><X size={15}/></button>)}
+          {photographing && sources.length < MAX_ATTACHED_FILES && <button className="ch-file ch-file-more" onClick={() => camera.current?.click()}><Camera size={15}/><span>Take another photo</span></button>}
+        </div>}
         <textarea aria-label="Message" ref={input} rows={talking ? 1 : 2} maxLength={chat.limit} value={text}
           placeholder="Ask, capture, or share something…" disabled={loading || chat.busy}
           onChange={event => setText(event.target.value)}
@@ -211,12 +227,12 @@ export default function Home() {
             if (event.key === "Enter" && !event.nativeEvent.isComposing && (event.ctrlKey || event.metaKey)) { event.preventDefault(); send(); }
           }}/>
         <div className="ch-tools">
-          <input hidden ref={camera} type="file" capture="environment" accept="image/*" onChange={e => { choose(e.target.files?.[0]); e.target.value = ""; }}/>
-          <input hidden ref={upload} type="file" accept={DOCUMENT_MIME_TYPES.join(",") + ",.docx,.xls,.xlsx"} onChange={e => { choose(e.target.files?.[0]); e.target.value = ""; }}/>
+          <input hidden ref={camera} type="file" capture="environment" accept="image/*" onChange={e => { void choose([...e.target.files ?? []], true); e.target.value = ""; }}/>
+          <input hidden ref={upload} type="file" multiple accept={DOCUMENT_MIME_TYPES.join(",") + ",.docx,.xls,.xlsx"} onChange={e => { void choose([...e.target.files ?? []]); e.target.value = ""; }}/>
           <button aria-label="Camera" title="Camera" onClick={() => camera.current?.click()}><Camera/></button>
-          <button aria-label="Attach file" title="Attach file" onClick={() => upload.current?.click()}><Paperclip/></button>
+          <button aria-label="Attach files" title="Attach files" onClick={() => upload.current?.click()}><Paperclip/></button>
           <button aria-label="Context" title="Context" onClick={() => open("context")}><SlidersHorizontal/></button>
-          <button className="ch-send" aria-label="Send" disabled={loading || chat.busy || (!text.trim() && !source)} onClick={() => send()}><ArrowUp/></button>
+          <button className="ch-send" aria-label="Send" disabled={loading || chat.busy || (!text.trim() && !sources.length)} onClick={() => send()}><ArrowUp/></button>
         </div>
       </div>
       {!talking && <>
@@ -225,9 +241,9 @@ export default function Home() {
           <button onClick={() => input.current?.focus()}><MessageCircle/>Ask</button>
           <button onClick={() => open("plan")}><CalendarDays/>Plan</button>
         </div>
-        {now && !loading && <Overview owner={owner} now={now} notes={notes} busy={blocked || Boolean(text.trim() || source)} resume={id => {
-          setSource(undefined); setText(""); void chat.resume(id);
-        }} discuss={prompt => { if (blocked || !owner) return; setSource(undefined); setText(""); setNotice(""); chat.send(prompt); }} />}
+        {now && !loading && <Overview owner={owner} now={now} notes={notes} busy={blocked || Boolean(text.trim() || sources.length)} resume={id => {
+          setSources([]); setText(""); void chat.resume(id);
+        }} discuss={prompt => { if (blocked || !owner) return; setSources([]); setText(""); setNotice(""); chat.send(prompt); }} />}
       </>}
     </main>
     <dialog ref={modal} aria-labelledby="ch-panel-title">
@@ -246,14 +262,15 @@ export default function Home() {
           <option value="">{!owner || notes === null ? "Unavailable" : !notes ? "Loading…" : notes.length ? "Insert note text into message" : "No notes yet"}</option>
           {notes?.map(n => <option key={n.id} value={n.text}>{n.text.slice(0, 65)}</option>)}
         </select></label>
-        <label>Documents<select value="" onChange={e => { const doc = files?.find(f => f.id === e.target.value); if (doc) setSource(doc); }}>
+        <label>Documents<select value="" onChange={e => { const doc = files?.find(f => f.id === e.target.value); if (doc) attach([doc]); }}>
           <option value="">{!owner || files === null ? "Unavailable" : !files ? "Loading…" : files.length ? "Attach a private file" : "No files yet"}</option>
-          {files?.map(f => <option key={f.id} value={f.id}>{f.title}</option>)}
+          {files?.filter(f => !sources.some(source => !(source instanceof File) && source.id === f.id)).map(f => <option key={f.id} value={f.id}>{f.title}</option>)}
         </select></label>
+        {sources.length > 0 && <small>Attached: {sources.map(sourceName).join(", ")}</small>}
         <button className="ch-primary" onClick={() => modal.current?.close()}>Done</button>
       </>}
       {panel === "confirm" && <>
-        {source && <p>{source instanceof File && "This file will be saved in your private library. "}The image or contents of <strong>{name}</strong> will be shared with DeepSeek. Check for sensitive information first.</p>}
+        {sources.length > 0 && <p>{sources.some(source => source instanceof File) && (sources.length > 1 ? "New files will be saved in your private library. " : "This file will be saved in your private library. ")}The images or contents of <strong>{sources.map(sourceName).join(", ")}</strong> will be shared with DeepSeek. Check for sensitive information first.</p>}
         <button className="ch-primary" onClick={() => send(true)}>Share and send</button>
         <button onClick={() => modal.current?.close()}>Cancel</button>
       </>}

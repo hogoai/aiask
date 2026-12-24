@@ -1,0 +1,87 @@
+import "server-only";
+import type { createClient } from "../supabase/server";
+import type { AIASKContext, PartnerFollowUpMessage } from "../ai/contracts";
+import { spreadsheetLanguage } from "./conversation-context";
+import { DocumentError, fitImages, type SourcePart } from "./visual-source";
+import { analyzeParts, readPrivateSource } from "./vision";
+
+type Supabase = Awaited<ReturnType<typeof createClient>>;
+export type SourceReference = { id: string; title: string };
+
+/** Characters and pages that all files of one message share. */
+const TEXT_BUDGET = 48_000;
+const PAGE_BUDGET = 12;
+
+async function sourceTitles(supabase: Supabase, userId: string, ids: readonly string[]) {
+  return Promise.all(ids.map(async (id): Promise<SourceReference> => {
+    const { data: row, error } = await supabase.from("documents").select("id,title").eq("user_id", userId).eq("id", id).maybeSingle();
+    if (error || !row) throw new DocumentError(404, "This private file is unavailable. Select it again.");
+    return { id: row.id, title: typeof row.title === "string" && row.title ? row.title : "Selected document" };
+  }));
+}
+
+/** Read every file, name each part after its file, and list what did not fit. */
+export async function readSeveral(supabase: Supabase, userId: string, ids: readonly string[]) {
+  const sources = await sourceTitles(supabase, userId, ids);
+  const pages = Math.min(4, Math.max(1, Math.floor(PAGE_BUDGET / ids.length)));
+  const limit = Math.floor(TEXT_BUDGET / ids.length);
+  const partial: string[] = [];
+  const read = await Promise.all(sources.map(async ({ id, title }, index) => {
+    // A page number in the question cannot belong to every file, so each is read from its start.
+    const { parts } = await readPrivateSource(supabase, userId, id, "", false, pages).catch((error: unknown) => {
+      if (error instanceof DocumentError) throw new DocumentError(error.status, `${title}: ${error.message}`);
+      throw error;
+    });
+    return parts.map((part): SourcePart => {
+      if ((part.text?.length ?? 0) > limit) partial.push(title);
+      return { ...part, ...(part.text ? { text: part.text.slice(0, limit) } : {}), label: `File ${index + 1} of ${ids.length}: ${title} · ${part.label}` };
+    });
+  }));
+  read.forEach((parts, index) => {
+    const last = /Page (\d+)\/(\d+)$/.exec(parts.at(-1)?.label ?? "");
+    if (last && Number(last[1]) < Number(last[2])) partial.push(sources[index].title);
+  });
+  return { sources, files: read, partial: [...new Set(partial)] };
+}
+
+const copyRequest = (question: string) => "Copy out the visible text of this original that is needed for the request below, word for word and in its original language, including names, addresses, reference numbers, figures, dates and amounts. Mark unreadable text as unreadable. Do not carry out the request itself. Request: " + question.slice(0, 1200);
+async function partsText(parts: SourcePart[], question: string) {
+  return parts.every(part => part.text && !part.jpeg) ? parts.map(part => part.text).join("\n\n")
+    : (await analyzeParts(parts, copyRequest(question), undefined, [], true)).answer;
+}
+
+/** The text of the selected files, as the source for a document, slides or an email. */
+export async function originalsText(supabase: Supabase, userId: string, ids: readonly string[], question: string) {
+  if (ids.length === 1) {
+    const sources = await sourceTitles(supabase, userId, ids);
+    const { parts } = await readPrivateSource(supabase, userId, ids[0], question);
+    return { evidence: await partsText(parts, question), sources };
+  }
+  const { sources, files, partial } = await readSeveral(supabase, userId, ids);
+  const texts = await Promise.all(files.map(parts => partsText(parts, question)));
+  return { sources, evidence: texts.map((text, index) => `=== File ${index + 1} of ${ids.length}: ${sources[index].title} ===\n${text}${
+    partial.includes(sources[index].title) ? "\n[The rest of this file was not read.]" : ""}`).join("\n\n") };
+}
+
+const TOGETHER = [
+  "Several files are attached. Each part starts with the number and name of its file. Take all of them into account and answer the question about them together.",
+  "Name the file a fact comes from whenever that matters. Photos may be consecutive pages of one document: then treat them as one document in a sensible order.",
+  "If the files are unrelated, say briefly what each one is. Never mix up amounts, dates or names of different files, and never add up amounts the question does not ask about.",
+].join(" ");
+
+/** One answer about several private files. */
+export async function discussOriginals(supabase: Supabase, userId: string, ids: readonly string[], question: string,
+  context?: AIASKContext, history: PartnerFollowUpMessage[] = []) {
+  const { sources, files, partial } = await readSeveral(supabase, userId, ids);
+  const { answer, model, usage } = await analyzeParts(await fitImages(files.flat()), question, context, history, true, TOGETHER);
+  const names = partial.join(", ");
+  const note = names && { zh: `说明：这些文件较长，只读取了开头部分：${names}。需要后面的内容时，请单独添加该文件并写明页码。`,
+    de: `Hinweis: Von diesen längeren Dateien wurde nur der Anfang gelesen: ${names}. Füge die Datei für spätere Seiten einzeln an und nenne die Seite.`,
+    en: `Note: only the beginning of these longer files was read: ${names}. For later pages, attach that file on its own and name the page.` }[spreadsheetLanguage(question)];
+  return { sources, analysis: { answer: note ? `${answer.slice(0, 11_000)}\n\n${note}` : answer, model, usage, notesActions: undefined, plannerChange: undefined } };
+}
+
+/** Whether a later message is about the files that were attached together before. */
+export function refersToAttached(question: string) {
+  return /(?:这|那|哪|上面|前面|刚才|其中|每|两|几)\s*(?:[一二两三四五六\d几]\s*)?(?:张|份|个文|页|些)|第\s*[一二三四五六\d]\s*(?:张|份|个|页)|照片|图片|文件|附件|\b(?:photos?|pictures?|images?|files?|pages?|attachments?|which one|the (?:first|second|third|last) one)\b|\b(?:fotos?|bild(?:er|ern)?|datei(?:en)?|seiten?|anh[aä]ng\w*|welche[srn]?|(?:erste|zweite|dritte|letzte)[srn]?)\b/iu.test(question);
+}

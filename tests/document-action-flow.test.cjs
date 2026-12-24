@@ -108,6 +108,6 @@ test("Files hands its selected source to the authenticated Home conversation", (
   assert.match(documents, /router\.push\(/);
   assert.match(documents, /documentId=\$\{encodeURIComponent\(document\.id\)\}/);
   assert.match(home, /listPrivateDocuments\(owner\)/);
-  assert.match(home, /setSource\(selected\)/);
+  assert.match(home, /addAttachments\(sources, \[selected\]\)/);
   assert.match(home, /Explain this document and help me identify practical next steps\./);
 });

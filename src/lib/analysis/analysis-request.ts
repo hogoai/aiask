@@ -5,13 +5,15 @@ import { AIProviderError, DeepSeekChatError, requestDeepSeekChatJson } from "../
 import { spreadsheetLanguage } from "../documents/conversation-context";
 import { generateSpreadsheetFile } from "../documents/invoice-export";
 import { loadPersistentSpreadsheetArtifact } from "../documents/persistent-context";
+import { readSeveral } from "../documents/originals";
 import { analyzeParts, readPrivateSource } from "../documents/vision";
+import { fitImages } from "../documents/visual-source";
 import { WordRequestError } from "../documents/word-request";
 import { isSlideSnapshot, type SlideDeck } from "../documents/slides-contracts";
 import { isWordSnapshot, type WordContent } from "../documents/word-contracts";
 import { asksForExample, isAnalysisSnapshot, mentionsChart, onlyImpliesChart, sentenceFigures, type AnalysisIntent, type AnalysisSnapshot, type AnalysisSource } from "./analysis-contracts";
 import { PlanError, normalizePlan, runPlan, type AnalysisChart, type AnalysisPlan, type Language } from "./compute";
-import { numbersIn, readPastedTable, readTable, readWorkbook, type DataTable, type RawTable } from "./table-data";
+import { MAX_ROWS, numbersIn, readPastedTable, readTable, readWorkbook, type DataTable, type RawTable } from "./table-data";
 
 type Supabase = Awaited<ReturnType<typeof createClient>>;
 /** Charts that are already in the newest presentation or document of this conversation. */
@@ -26,10 +28,10 @@ function shownCharts(messages: ConversationMessage[], userId: string) {
   return null;
 }
 export type ConversationMessage = { role: string; content: string; metadata: Record<string, unknown> | null };
-type Material = { source: AnalysisSource; sourceDocumentIds: string[]; tables: DataTable[]; /** Figures written in sentences, for the model to put in rows. */ text?: string; data?: AnalysisSnapshot["data"] };
+type Material = { source: AnalysisSource; sourceDocumentIds: string[]; tables: DataTable[]; /** Figures written in sentences, for the model to put in rows. */ text?: string; data?: AnalysisSnapshot["data"]; /** The files behind the data. */ documents?: Array<{ id: string; title: string }> };
 export type AnalysisInput = {
   supabase: Supabase; userId: string; question: string; conversationId: string; continued: boolean; requestMessageId: string;
-  access: boolean; original?: string; now: Date; currentDate: string; startedAt: number; signal?: AbortSignal;
+  access: boolean; originals?: readonly string[]; now: Date; currentDate: string; startedAt: number; signal?: AbortSignal;
 };
 export type AnalysisReply = { answer: string; model: string; usage: ModelUsage; snapshot?: AnalysisSnapshot; sourceDocuments: Array<{ id: string; title: string }> };
 
@@ -72,6 +74,60 @@ async function documentMaterial({ supabase, userId, question }: AnalysisInput, i
   return { ...material, tables: pasted?.tables ?? [], ...(pasted ? {} : { text: text.slice(0, 12_000) }) };
 }
 
+/** Tables with the same columns, for example one file per month, become one table that names the file. */
+export function joinTables(tables: Array<RawTable & { file: string }>, column: string): RawTable[] {
+  const groups = new Map<string, typeof tables>();
+  for (const table of tables) {
+    const key = JSON.stringify((table.rows[0] ?? []).map(cell => typeof cell === "string" ? cell.trim().toLowerCase() : cell));
+    groups.set(key, [...(groups.get(key) ?? []), table]);
+  }
+  return [...groups.values()].map(group => {
+    if (new Set(group.map(table => table.file)).size < 2) return group.map(table => ({ ...table, name: [table.file, table.name].filter(Boolean).join(" · ") }));
+    const rows = group.flatMap(table => table.rows.slice(1).map(row => [...table.rows[0].map((_, index) => row[index] ?? null), table.file]));
+    return [{ name: group.map(table => table.file).join(" + ").slice(0, 200), rows: [[...group[0].rows[0], column], ...rows.slice(0, MAX_ROWS)],
+      ...(rows.length > MAX_ROWS || group.some(table => table.truncated) ? { truncated: true } : {}) }];
+  }).flat();
+}
+
+/** The data of one or several selected files. */
+async function documentsMaterial(input: AnalysisInput, ids: readonly string[]): Promise<Material> {
+  if (ids.length === 1) return documentMaterial(input, ids[0]);
+  const { supabase, userId, question } = input;
+  const rows = await Promise.all(ids.map(async id => {
+    const { data: row, error } = await supabase.from("documents").select("id,title,mime_type").eq("user_id", userId).eq("id", id).maybeSingle();
+    if (error || !row) throw new WordRequestError(404, "document_not_found", "This private file is unavailable. Select it again.");
+    return { id, title: typeof row.title === "string" && row.title ? row.title.slice(0, 180) : "Selected document", workbook: /excel|spreadsheet/.test(String(row.mime_type)) };
+  }));
+  const documents = rows.map(({ id, title }) => ({ id, title }));
+  const others = rows.filter(row => !row.workbook);
+  const workbooks = await Promise.all(rows.filter(row => row.workbook).map(async ({ id, title }) =>
+    readWorkbook((await readPrivateSource(supabase, userId, id, question)).sourceBytes).map(table => ({ ...table, file: title }))));
+  const tables = usable(joinTables(workbooks.flat(), { zh: "文件", de: "Datei", en: "File" }[spreadsheetLanguage(question)]));
+  const material = { source: { kind: "document" as const, id: ids[0], name: documents.map(item => item.title).join(", ").slice(0, 240) }, sourceDocumentIds: [...ids], documents };
+  if (!others.length) return { ...material, tables };
+  const { files } = others.length > 1 ? await readSeveral(supabase, userId, others.map(row => row.id)) : { files: [(await readPrivateSource(supabase, userId, others[0].id, question)).parts] };
+  const parts = files.flat();
+  // One table for all of them, so that receipts or pages can be compared with each other.
+  const text = (await analyzeParts(await fitImages(parts), "Copy the figures needed for the request below from all attached files into one single Markdown table, exactly as printed, with column names, units, every row, and one column that names the file. Mark unreadable cells as unreadable. Do not calculate anything. Request: " + question.slice(0, 1200), undefined, [], true)).answer;
+  const pasted = pastedMaterial(text);
+  if (!pasted && tables.length) throw new WordRequestError(422, "data_not_found", `No figures were found in ${others.map(row => row.title).join(", ")}. Remove it, or ask about these files separately.`);
+  return { ...material, tables: [...tables, ...(pasted?.tables ?? []).map(table => ({ ...table, name: others.map(row => row.title).join(" + ").slice(0, 200) }))], ...(pasted ? {} : { text: text.slice(0, 12_000) }) };
+}
+
+const documentIds = (metadata: Record<string, unknown> | null | undefined): string[] => {
+  const ids = Array.isArray(metadata?.sourceDocumentIds) ? metadata.sourceDocumentIds.filter((id): id is string => typeof id === "string") : [];
+  return ids.length > 1 ? ids.slice(0, 6) : typeof metadata?.sourceDocumentId === "string" ? [metadata.sourceDocumentId] : [];
+};
+/** The files to name under an answer. */
+const documentsOf = ({ documents, source }: Material) => documents ?? (source.kind === "document" && source.id ? [{ id: source.id, title: source.name }] : []);
+/** A plan uses one table. Say so when several files had different ones. */
+const usedTable = ({ documents, tables }: Material, plan: AnalysisPlan, language: Language) => {
+  if ((documents?.length ?? 0) < 2 || tables.length < 2) return [];
+  const name = (tables.find(table => table.name === plan.table) ?? tables.find(table => plan.charts.every(chart => table.columns.some(column => column.name === chart.groupBy))) ?? tables[0]).name;
+  return [{ zh: `这些文件的表格列名不同，不能合并计算，这次只用了“${name}”。`, de: `Die Tabellen der Dateien haben verschiedene Spalten und wurden nicht zusammengerechnet. Verwendet wurde nur „${name}“.`,
+    en: `The tables in these files have different columns and were not combined. Only “${name}” was used.` }[language]];
+};
+
 async function workbookMaterial(input: AnalysisInput): Promise<Material | null> {
   const artifact = await loadPersistentSpreadsheetArtifact(input.supabase, input.userId, input.conversationId, input.question);
   if (!artifact) return null;
@@ -82,7 +138,7 @@ async function workbookMaterial(input: AnalysisInput): Promise<Material | null> 
 
 /** The data this message is about: the selected file, figures in the message, or the newest data in the conversation. */
 async function findMaterial(input: AnalysisInput, messages: ConversationMessage[]): Promise<Material | null> {
-  if (input.original) return documentMaterial(input, input.original);
+  if (input.originals?.length) return documentsMaterial(input, input.originals);
   const pasted = pastedMaterial(input.question);
   if (pasted) return pasted;
   if (sentenceFigures(input.question) >= 2) return { source: { kind: "text", name: "" }, sourceDocumentIds: [], tables: [], text: input.question.slice(0, 6000) };
@@ -90,7 +146,7 @@ async function findMaterial(input: AnalysisInput, messages: ConversationMessage[
     if (isAnalysisSnapshot(metadata?.dataAnalysis) && metadata.dataAnalysis.artifact.ownerId === input.userId) {
       const { source, sourceDocumentIds, data } = metadata.dataAnalysis;
       if (sourceDocumentIds.length && !input.access) throw accessNeeded();
-      if (source.kind === "document" && source.id) return documentMaterial(input, source.id);
+      if (source.kind === "document" && source.id) return documentsMaterial(input, sourceDocumentIds.length > 1 ? sourceDocumentIds : [source.id]);
       if (source.kind === "workbook") return workbookMaterial(input);
       if (data) return { source, sourceDocumentIds, data, tables: usable([{ name: "", rows: [data.columns, ...data.rows] }]) };
     }
@@ -103,7 +159,7 @@ async function findMaterial(input: AnalysisInput, messages: ConversationMessage[
       if (tables.length) return { source: { kind: "text", name: metadata.wordDocument.content.title }, sourceDocumentIds: metadata.wordDocument.sourceDocumentIds, tables };
     }
     if (metadata?.spreadsheetPreview) { const found = await workbookMaterial(input); if (found) return found; }
-    if (input.access && typeof metadata?.sourceDocumentId === "string") return documentMaterial(input, metadata.sourceDocumentId);
+    if (input.access && typeof metadata?.sourceDocumentId === "string") return documentsMaterial(input, documentIds(metadata));
     if (role === "user" || metadata?.generalChat === true || input.access) {
       const table = pastedMaterial(content);
       if (table) return table;
@@ -204,7 +260,7 @@ export async function chartsForFile(input: AnalysisInput, messages: Conversation
   const charted = file.deck?.slides.some(slide => slide.layout === "chart") || file.document?.blocks.some(block => block.type === "chart");
   const shown = messages.find(message => isAnalysisSnapshot(message.metadata?.dataAnalysis))?.metadata?.dataAnalysis;
   const own = isAnalysisSnapshot(shown) && shown.artifact.ownerId === input.userId ? shown : undefined;
-  const newData = Boolean(input.original) || pastedMaterial(input.question) !== null || sentenceFigures(input.question) >= 2;
+  const newData = Boolean(input.originals?.length) || pastedMaterial(input.question) !== null || sentenceFigures(input.question) >= 2;
   const fromTable = tables.length > 0 && /表|\btables?\b|\btabelle/iu.test(input.question);
   const fresh = wanted && (newData || fromTable || !(own || charted));
   if (!fresh) {
@@ -222,7 +278,7 @@ export async function chartsForFile(input: AnalysisInput, messages: Conversation
     const result = await analyse(input, material, spreadsheetLanguage(input.question), { explicit: true, messages, budget: 25_000 });
     if (!result.value) return null;
     const { charts, notes, cannot } = result.value;
-    return { fresh: true, charts, notes, cannot, usage: result.usage, sourceDocumentIds: material.sourceDocumentIds, sources: material.source.kind === "document" && material.source.id ? [{ id: material.source.id, title: material.source.name }] : [] };
+    return { fresh: true, charts, notes: [...notes, ...usedTable(material, result.value.plan, spreadsheetLanguage(input.question))], cannot, usage: result.usage, sourceDocumentIds: material.sourceDocumentIds, sources: documentsOf(material) };
   } catch (error) {
     // The file can still be written. The check then reports the missing chart.
     if (!(error instanceof PlanError)) throw error;
@@ -288,7 +344,7 @@ export async function answerAnalysisRequest(input: AnalysisInput & { intent: Ana
     if (!mentionsChart(question) || !asksForExample(question)) return local(noData[language]);
     return { ...local(""), ...finish(exampleChart(question, language), { kind: "text", name: "" }, []) };
   }
-  const sameData = previous && previous.source.kind === material.source.kind && previous.source.id === material.source.id && (material.source.kind !== "text" || material.data === previous.data);
+  const sameData = previous && previous.source.kind === material.source.kind && previous.source.id === material.source.id && previous.sourceDocumentIds.join() === material.sourceDocumentIds.join() && (material.source.kind !== "text" || material.data === previous.data);
   let result;
   try {
     result = await analyse(input, material, language, { explicit: intent !== null, messages, budget: 45_000, ...(sameData ? { previous: previous.plan } : {}) });
@@ -300,8 +356,8 @@ export async function answerAnalysisRequest(input: AnalysisInput & { intent: Ana
       en: `This analysis was not possible. ${columns ? `The data has these columns: ${columns}. ` : ""}Please say what to group by and what to add up, for example “sales by month”.` }[language]);
   }
   if (!result.value) return intent && !onlyImpliesChart(question) ? local(noData[language]) : null;
-  return { ...finish(result.value, material.source, material.sourceDocumentIds), model: result.model, usage: result.usage,
-    sourceDocuments: material.source.kind === "document" && material.source.id ? [{ id: material.source.id, title: material.source.name }] : [] };
+  const value = { ...result.value, notes: [...result.value.notes, ...usedTable(material, result.value.plan, language)] };
+  return { ...finish(value, material.source, material.sourceDocumentIds), model: result.model, usage: result.usage, sourceDocuments: documentsOf(material) };
 }
 
 export function analysisAnswer({ title, charts, notes }: AnalysisSnapshot, cannot: string[], language: Language) {

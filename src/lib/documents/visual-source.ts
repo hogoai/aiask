@@ -34,7 +34,20 @@ async function imageParts(bytes: Buffer, mime: string, highDetail = false): Prom
   return parts;
 }
 
-export async function visualSource(bytes: Buffer, mime: string, question: string, options: { highDetail?: boolean } = {}) {
+/** Make the images of several files small enough to be sent together. */
+export async function fitImages(parts: SourcePart[], budget = 5.5 * 1024 * 1024): Promise<SourcePart[]> {
+  const images = parts.filter(part => part.jpeg).length;
+  const total = (list: SourcePart[]) => list.reduce((sum, part) => sum + (part.jpeg?.length ?? 0), 0);
+  let fitted = parts;
+  for (const [size, quality] of [[2000, 84], [1600, 78], [1200, 70]]) {
+    if (total(fitted) <= budget) break;
+    fitted = await Promise.all(parts.map(async part => part.jpeg && part.jpeg.length > budget / images
+      ? { ...part, jpeg: await sharp(part.jpeg).resize(size, size, { fit: "inside", withoutEnlargement: true }).jpeg({ quality }).toBuffer() } : part));
+  }
+  return fitted;
+}
+
+export async function visualSource(bytes: Buffer, mime: string, question: string, options: { highDetail?: boolean; maxPages?: number } = {}) {
   if (mime !== "application/pdf") return imageParts(bytes, mime, options.highDetail === true);
   if (!bytes.subarray(0, 5).equals(Buffer.from("%PDF-"))) throw new DocumentError(415, "Invalid PDF.");
   const { getDocument } = await import("pdfjs-dist/legacy/build/pdf.mjs");
@@ -46,7 +59,7 @@ export async function visualSource(bytes: Buffer, mime: string, question: string
     const first = match ? Number(match[1] ?? match[2]) : 1;
     if (first < 1 || first > pdf.numPages) throw new DocumentError(422, "That page is outside this PDF.");
     const parts: SourcePart[] = [];
-    const last = match ? first : Math.min(4, pdf.numPages);
+    const last = match ? first : Math.min(options.maxPages ?? 4, pdf.numPages);
     for (let n = first; n <= last; n++) {
       const page = await pdf.getPage(n);
       try {

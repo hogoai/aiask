@@ -195,7 +195,7 @@ export function financialDocumentSummary(fields: Record<string, string>, lineIte
 }
 
 /** Read the owner's verified private original as text or page images. */
-export async function readPrivateSource(client: Awaited<ReturnType<typeof createClient>>, owner: string, id: string, question: string, highDetail = false) {
+export async function readPrivateSource(client: Awaited<ReturnType<typeof createClient>>, owner: string, id: string, question: string, highDetail = false, maxPages?: number) {
   const { data: row, error } = await client.from("documents").select("id,user_id,mime_type,byte_size,storage_path,file_name")
     .eq("user_id", owner).eq("id", id).maybeSingle();
   if (error || !row || row.user_id !== owner || row.id !== id || !row.storage_path)
@@ -227,7 +227,7 @@ export async function readPrivateSource(client: Awaited<ReturnType<typeof create
       throw new DocumentError(409, "The original could not be read. Reopen the file and try again.");
     sourceBytes = Buffer.from(await data.arrayBuffer());
     try {
-      parts = await visualSource(sourceBytes, row.mime_type, question, { highDetail });
+      parts = await visualSource(sourceBytes, row.mime_type, question, { highDetail, maxPages });
     } catch (reason) {
       if (reason instanceof DocumentError) throw reason;
       throw new DocumentError(422, "Could not render the original. Try a clear photo or an unlocked PDF. No visual analysis was performed.");
@@ -243,7 +243,7 @@ export async function analyzeDocument(client: Awaited<ReturnType<typeof createCl
   return { ...analysis, sourceVersion: `sha256:${createHash("sha256").update(sourceBytes).digest("hex").slice(0, 32)}` };
 }
 
-export async function analyzeParts(parts: SourcePart[], question: string, context?: AIASKContext, history: PartnerFollowUpMessage[] = [], conversation = false) {
+export async function analyzeParts(parts: SourcePart[], question: string, context?: AIASKContext, history: PartnerFollowUpMessage[] = [], conversation = false, guidance = "") {
   const { apiKey, baseUrl, model } = getModelConfiguration();
   if (!/^https:\/\/api\.deepseek\.com(?:\/v1)?$/.test(baseUrl))
     throw new DocumentError(503, "Private document analysis requires the DeepSeek API endpoint.");
@@ -259,7 +259,7 @@ export async function analyzeParts(parts: SourcePart[], question: string, contex
   }
   const system = [partnerInstructions([PARTNER_ROLE_ID.knowledgePartner], false),
     capabilityInstructions(question, context), evidenceRules, temporalInstructions(context?.serverZone, context?.homePreview && conversation),
-    conversation ? "Reply in natural language, directly addressing the question. Relate a selected note to its photo. Mention uncertainty only where useful. Do not output JSON." : instructions].join("\n");
+    conversation ? "Reply in natural language, directly addressing the question. Relate a selected note to its photo. Mention uncertainty only where useful. Do not output JSON." : instructions, guidance].filter(Boolean).join("\n");
   // One deadline across both calls, leaving time for private storage and persistence in the 90s route.
   const signal = AbortSignal.timeout(60_000);
   const task = outputTask(parts, conversation);

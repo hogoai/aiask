@@ -1,3 +1,4 @@
+import { MAX_ATTACHED_FILES } from "../documents/attachments";
 import type { AIWorkspaceContextSnapshot } from "./context-engine";
 import type { SpreadsheetArtifactReference, SpreadsheetPreview } from "../documents/spreadsheet-contracts";
 import type { WordSnapshot } from "../documents/word-contracts";
@@ -38,6 +39,8 @@ export type AIASKContext = {
   homePreview?: boolean;
   ideaId?: string;
   selectedDocumentId?: string;
+  /** All files of one message, starting with selectedDocumentId. Only sent for two or more. */
+  selectedDocumentIds?: string[];
   readOriginal?: true;
   includeNotePhoto?: true;
   officeText?: string;
@@ -345,10 +348,17 @@ function validateContext(value: unknown): ValidationResult<AIASKContext | undefi
       return { success: false, error: "Select one photo note." };
     context.includeNotePhoto = true;
   }
-  if (value.readOriginal !== undefined || value.officeText !== undefined) {
+  if (value.readOriginal !== undefined || value.officeText !== undefined || value.selectedDocumentIds !== undefined) {
     if (value.readOriginal !== true || !context.selectedDocumentId || value.ideaId !== undefined)
       return { success: false, error: "Select one private file to analyze." };
     context.readOriginal = true;
+    if (value.selectedDocumentIds !== undefined) {
+      const ids = value.selectedDocumentIds;
+      if (!Array.isArray(ids) || ids.length < 2 || ids.length > MAX_ATTACHED_FILES || ids[0] !== context.selectedDocumentId
+        || !ids.every((id): id is string => typeof id === "string" && UUID_PATTERN.test(id)) || new Set(ids.map(id => id.toLowerCase())).size !== ids.length)
+        return { success: false, error: `Select up to ${MAX_ATTACHED_FILES} different private files.` };
+      context.selectedDocumentIds = [...ids];
+    }
     if (value.officeText !== undefined) {
       if (!isNonEmptyString(value.officeText, 24000)) return { success: false, error: "Invalid Office excerpt." };
       context.officeText = value.officeText;

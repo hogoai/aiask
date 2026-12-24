@@ -1,3 +1,4 @@
+import { MAX_ATTACHED_FILES } from "./attachments";
 import "server-only";
 import * as XLSX from "xlsx";
 import JSZip from "jszip";
@@ -324,7 +325,7 @@ export function buildConversationTableExport(content: string, now = new Date(), 
     if (rows.length) table = { name: "Conversation table", columns, rows };
   }
   table ??= numberedRows(content, language);
-  if (!table || !table.rows.length || sourceDocumentIds.length > 4) return null;
+  if (!table || !table.rows.length || sourceDocumentIds.length > MAX_ATTACHED_FILES) return null;
   const date = now.toISOString().slice(0, 10).replace(/-/g, "");
   return { version: 1, kind: "table", language, fileName: `AIASK-table-${date}.xlsx`,
     sourceDocumentIds: [...new Set(sourceDocumentIds)], records: [], lineItems: [], fields: [], table,

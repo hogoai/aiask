@@ -21,6 +21,7 @@ import { classifySlidesIntent } from "../../../../lib/documents/slides-contracts
 import { answerSlidesRequest } from "../../../../lib/documents/slides-request";
 import { classifyAnalysisIntent, restylesChart } from "../../../../lib/analysis/analysis-contracts";
 import { answerAnalysisRequest, newestFileHasChart } from "../../../../lib/analysis/analysis-request";
+import { discussOriginals, refersToAttached, type SourceReference } from "../../../../lib/documents/originals";
 import { answerEmailRequest } from "../../../../lib/email/email-request";
 import { classifyEmailIntent, emailPlainText, isEmailSnapshot } from "../../../../lib/email/email-contracts";
 import type { SpreadsheetArtifactReference, SpreadsheetExportSnapshot, SpreadsheetPreview } from "../../../../lib/documents/spreadsheet-contracts";
@@ -307,6 +308,7 @@ export async function POST(request: NextRequest) {
       : savedSpreadsheetDownload || requestsConversationTableWorkbook(question) ? "export"
         : detectedSpreadsheetIntent ?? (referencesPreviousSpreadsheetArtifact(question) ? "export" : null);
   const original = savedSpreadsheetDownload || spreadsheetIntent === "modify" || spreadsheetIntent === "create" ? undefined : selectedOriginal;
+  const originals = original ? runRequest.input.context?.selectedDocumentIds ?? [original] : [];
   const deploymentCommit = /^[a-f0-9]{7,64}$/i.test(process.env.VERCEL_GIT_COMMIT_SHA ?? "") ? process.env.VERCEL_GIT_COMMIT_SHA : null;
   const spreadsheetRequest = spreadsheetIntent !== null && spreadsheetIntent !== "capability";
   if (spreadsheetIntent && !spreadsheetServerEnabled())
@@ -390,6 +392,7 @@ export async function POST(request: NextRequest) {
         options: { notes: false, tasks: false, calendar: false, proactive: false },
         ...(selectedIdeaId ? { selectedIdeaId } : {}),
         ...(selectedDocumentId ? { selectedDocumentId } : {}),
+        ...(runRequest.input.context?.selectedDocumentIds ? { selectedDocumentIds: runRequest.input.context.selectedDocumentIds } : {}),
       });
       if (selectedDocumentId) {
         runRequest.input.context = {
@@ -418,7 +421,7 @@ export async function POST(request: NextRequest) {
     introduction: !!introduction, document: !!original, proactive: modules.includes("proactive"),
     detailed: runRequest.input.responseMode === "detailed",
   });
-  const firstChat = !followUp && (automatic || ((spreadsheetIntent !== null || writingIntent !== null) && !runRequest.input.conversationId) ||
+  const firstChat = !followUp && (automatic || originals.length > 1 || ((spreadsheetIntent !== null || writingIntent !== null) && !runRequest.input.conversationId) ||
     ((homePreview || request.headers.get("X-AIASK-Chat") === "1") && (style === "conversation" || style === "document")));
   let idea = followUp?.originalIdea ?? runRequest.input.userMessage;
   let notesContextMarker: string | null = followUp?.notesContextKey
@@ -649,14 +652,14 @@ export async function POST(request: NextRequest) {
       calculateArithmeticQuestion(question) === null && !/\b(?:excel|xlsx|spreadsheet|workbook|arbeitsmappe)\b|工作簿/iu.test(question));
     const emailReply = emailIntent || (continues && !wordIntent && !slidesIntent)
       ? await answerEmailRequest({ supabase, userId, question, intent: emailIntent, conversationId, continued: Boolean(requestedConversationId),
-        requestMessageId: userMessageId, access: access === true, ...(original ? { original } : {}), now, currentDate: clock.date, startedAt, signal: request.signal })
+        requestMessageId: userMessageId, access: access === true, originals, now, currentDate: clock.date, startedAt, signal: request.signal })
       : null;
     if (emailReply) {
       const { snapshot, sourceDocuments } = emailReply;
       const saved = await saveAssistantMessage(supabase, userId, conversationId, userMessageId, "follow_up", emailReply.answer, {
         ...(snapshot ? { emailDraft: snapshot } : {}),
         ...(sourceDocuments.length ? { sourceDocumentId: sourceDocuments.at(-1)!.id, sourceDocumentTitle: sourceDocuments.at(-1)!.title,
-          sourceDocumentIds: sourceDocuments.map(source => source.id) } : { generalChat: true }),
+          sourceDocumentIds: sourceDocuments.map(source => source.id), sourceDocumentTitles: Object.fromEntries(sourceDocuments.map(source => [source.id, source.title])) } : { generalChat: true }),
         model: emailReply.model, usage: emailReply.usage,
       });
       console.info("ai.email.completed", { requestId: requestId ?? userMessageId, deploymentCommit, intent: emailIntent ?? "continued",
@@ -670,14 +673,14 @@ export async function POST(request: NextRequest) {
     }
     const slidesReply = slidesIntent || (continues && !wordIntent)
       ? await answerSlidesRequest({ supabase, userId, question, intent: slidesIntent, conversationId, continued: Boolean(requestedConversationId),
-        requestMessageId: userMessageId, access: access === true, ...(original ? { original } : {}), now, currentDate: clock.date, startedAt, signal: request.signal })
+        requestMessageId: userMessageId, access: access === true, originals, now, currentDate: clock.date, startedAt, signal: request.signal })
       : null;
     if (slidesReply) {
       const { snapshot, bytes, sourceDocuments } = slidesReply;
       const saved = await saveAssistantMessage(supabase, userId, conversationId, userMessageId, "follow_up", slidesReply.answer, {
         ...(snapshot ? { slideDeck: snapshot } : {}),
         ...(sourceDocuments.length ? { sourceDocumentId: sourceDocuments.at(-1)!.id, sourceDocumentTitle: sourceDocuments.at(-1)!.title,
-          sourceDocumentIds: sourceDocuments.map(source => source.id) } : { generalChat: true }),
+          sourceDocumentIds: sourceDocuments.map(source => source.id), sourceDocumentTitles: Object.fromEntries(sourceDocuments.map(source => [source.id, source.title])) } : { generalChat: true }),
         model: slidesReply.model, usage: slidesReply.usage,
       });
       console.info("ai.slides.completed", { requestId: requestId ?? userMessageId, deploymentCommit, intent: slidesIntent ?? "continued",
@@ -699,14 +702,14 @@ export async function POST(request: NextRequest) {
     }
     const analysisReply = analyses || (continues && !wordIntent && !slidesIntent && !emailIntent)
       ? await answerAnalysisRequest({ supabase, userId, question, intent: analyses, conversationId, continued: Boolean(requestedConversationId),
-        requestMessageId: userMessageId, access: access === true, ...(original ? { original } : {}), now, currentDate: clock.date, startedAt, signal: request.signal })
+        requestMessageId: userMessageId, access: access === true, originals, now, currentDate: clock.date, startedAt, signal: request.signal })
       : null;
     if (analysisReply) {
       const { snapshot, sourceDocuments } = analysisReply;
       const ids = snapshot?.sourceDocumentIds ?? [];
       const saved = await saveAssistantMessage(supabase, userId, conversationId, userMessageId, "follow_up", analysisReply.answer, {
         ...(snapshot ? { dataAnalysis: snapshot } : {}),
-        ...(ids.length ? { sourceDocumentIds: ids, ...(sourceDocuments.length ? { sourceDocumentId: sourceDocuments.at(-1)!.id, sourceDocumentTitle: sourceDocuments.at(-1)!.title } : {}) }
+        ...(ids.length ? { sourceDocumentIds: ids, ...(sourceDocuments.length ? { sourceDocumentId: sourceDocuments.at(-1)!.id, sourceDocumentTitle: sourceDocuments.at(-1)!.title, sourceDocumentTitles: Object.fromEntries(sourceDocuments.map(source => [source.id, source.title])) } : {}) }
           : { generalChat: true }),
         model: analysisReply.model, usage: analysisReply.usage,
       });
@@ -721,14 +724,14 @@ export async function POST(request: NextRequest) {
     }
     const wordReply = wordIntent || continues
       ? await answerWordRequest({ supabase, userId, question, intent: wordIntent, ...(documentFormat ? { format: documentFormat } : {}), conversationId, continued: Boolean(requestedConversationId),
-        requestMessageId: userMessageId, access: access === true, ...(original ? { original } : {}), now, currentDate: clock.date, startedAt, signal: request.signal })
+        requestMessageId: userMessageId, access: access === true, originals, now, currentDate: clock.date, startedAt, signal: request.signal })
       : null;
     if (wordReply) {
       const { snapshot, bytes, sourceDocuments } = wordReply;
       const saved = await saveAssistantMessage(supabase, userId, conversationId, userMessageId, "follow_up", wordReply.answer, {
         ...(snapshot ? { wordDocument: snapshot } : {}),
         ...(sourceDocuments.length ? { sourceDocumentId: sourceDocuments.at(-1)!.id, sourceDocumentTitle: sourceDocuments.at(-1)!.title,
-          sourceDocumentIds: sourceDocuments.map(source => source.id) } : { generalChat: true }),
+          sourceDocumentIds: sourceDocuments.map(source => source.id), sourceDocumentTitles: Object.fromEntries(sourceDocuments.map(source => [source.id, source.title])) } : { generalChat: true }),
         model: wordReply.model, usage: wordReply.usage,
       });
       console.info("ai.word.completed", { requestId: requestId ?? userMessageId, deploymentCommit, intent: wordIntent ?? "continued", format: snapshot?.format ?? "docx",
@@ -780,6 +783,14 @@ export async function POST(request: NextRequest) {
         .order("created_at", { ascending: false })
         .limit(spreadsheetRequest || documentReferenceRequest || original ? 16 : 6);
       if (historyError) throw historyError;
+      // Files that were attached together stay together for a later question about them.
+      const newestSource = (storedMessages ?? []).find(message => message.role === "assistant" && typeof message.metadata?.sourceDocumentId === "string");
+      const together: string[] = Array.isArray(newestSource?.metadata?.sourceDocumentIds)
+        ? newestSource.metadata.sourceDocumentIds.filter((id: unknown): id is string => typeof id === "string" && UUID_PATTERN.test(id)).slice(0, 6) : [];
+      const again = !original && access === true && ordinary && !selectedIdeaId && !localReply && together.length > 1 &&
+        (spreadsheetIntent === "document" || (spreadsheetIntent === null && (documentReferenceRequest || refersToAttached(question) || requestedDocumentFields(question).length > 0)));
+      const attached = originals.length > 1 ? originals : again ? together : [];
+      let attachedSources: SourceReference[] = [];
       // The context receipt describes access, not whether the assistant's answer
       // contains an exportable table. Keep that answer available to the exporter.
       const spreadsheetMessages = spreadsheetRequest ? (storedMessages ?? []).filter(message => message.role === "assistant" &&
@@ -845,10 +856,10 @@ export async function POST(request: NextRequest) {
       if (spreadsheetRequest) orchestrationTrace.mark("evidence_selection", "passed", {
         category: "spreadsheet", sourceCount: tableSnapshot ? tableSourceIds.length + 1 : persistentArtifact ? 1 : 0 });
       const retrievingSavedArtifact = resolvedSpreadsheetIntent === "export" && (persistentArtifact || savedSpreadsheetDownload);
-      const needsStoredDocument = Boolean(!retrievingSavedArtifact && resolvedSpreadsheetIntent !== "modify" && resolvedSpreadsheetIntent !== "create" && ordinary && !selectedIdeaId && !original &&
+      const needsStoredDocument = Boolean(!attached.length && !retrievingSavedArtifact && resolvedSpreadsheetIntent !== "modify" && resolvedSpreadsheetIntent !== "create" && ordinary && !selectedIdeaId && !original &&
         (documentReferenceRequest || resolvedSpreadsheetIntent === "document" ||
           (access === true && exchange.input.conversationId && requestedDocumentFields(question).length > 0)));
-      const needsRelatedDocumentEvidence = Boolean(!retrievingSavedArtifact && resolvedSpreadsheetIntent !== "modify" &&
+      const needsRelatedDocumentEvidence = Boolean(!attached.length && !retrievingSavedArtifact && resolvedSpreadsheetIntent !== "modify" &&
         exchange.input.conversationId && ordinary && !selectedIdeaId && original && access === true);
       if (needsStoredDocument && access !== true) {
         await setUserMessageStatus(supabase, userId, userMessageId, "failed");
@@ -934,10 +945,22 @@ export async function POST(request: NextRequest) {
       let spreadsheetUsage: { inputTokens: number | null; outputTokens: number | null; totalTokens: number | null } | undefined;
       let spreadsheetArtifactRef: SpreadsheetArtifactReference | undefined;
       let documentTranslation: ReturnType<typeof documentTranslationPlan> = null;
+      if (resolvedSpreadsheetIntent === "document" && attached.length) {
+        const prepared = await Promise.all(attached.map(id => prepareDirectSpreadsheetSource(supabase, userId, id, question,
+          exchange.input.context, undefined, { now })));
+        persistentDocuments = prepared.map(item => item.document);
+        spreadsheetModel = prepared.find(item => item.model)?.model;
+        const total = (key: "inputTokens" | "outputTokens" | "totalTokens") => prepared.reduce<number | null>((sum, item) => {
+          const value = item.usage ? item.usage[key] : 0;
+          return sum === null || value === null ? null : sum + value;
+        }, 0);
+        spreadsheetUsage = { inputTokens: total("inputTokens"), outputTokens: total("outputTokens"), totalTokens: total("totalTokens") };
+        exchange.perspectiveContext = trustedDocumentContextText(persistentDocuments);
+      }
       // An explicitly selected source is the primary evidence for direct Excel
       // conversion. A prior analysis is optional; missing fields cause one
       // bounded, owner-verified Vision-First reread of the original.
-      if (resolvedSpreadsheetIntent === "document" && original) {
+      if (resolvedSpreadsheetIntent === "document" && original && !attached.length) {
         const selected = persistentDocuments.find(document => document.id === original);
         const evidenceStarted = Date.now();
         console.info("ai.document_spreadsheet.stage", { requestId: requestId ?? userMessageId, deploymentCommit, stage: "evidence_acquisition",
@@ -1144,7 +1167,7 @@ export async function POST(request: NextRequest) {
         ? previewInvoiceExport(spreadsheetSnapshot, spreadsheetArtifactRef?.requestMessageId ?? userMessageId, spreadsheetBytes) : undefined;
       const artifactAnswer = persistentArtifact && !spreadsheetRequest && !persistentDocuments.length
         ? answerFromSpreadsheetArtifact(persistentArtifact.snapshot, question) : null;
-      const referencedDocumentIds = new Set([...persistentDocuments.map(document => document.id), ...(original ? [original] : [])]);
+      const referencedDocumentIds = new Set([...persistentDocuments.map(document => document.id), ...(original ? [original] : []), ...attached]);
       const storedHistory: PartnerFollowUpMessage[] = (storedMessages ?? [])
         .filter(message => {
           if (!ordinary) return true;
@@ -1152,7 +1175,9 @@ export async function POST(request: NextRequest) {
           const sourceIds = [message.metadata?.sourceDocumentId,
             ...(Array.isArray(message.metadata?.sourceDocumentIds) ? message.metadata.sourceDocumentIds : [])]
             .filter((id): id is string => typeof id === "string");
-          if (sourceIds.length && !sourceIds.some(id => referencedDocumentIds.has(id))) return false;
+          // An answer about several files is the subject of the next message, for example "translate that".
+          const current = access === true && !original && together.length > 1 && message === newestSource && message === storedMessages?.find(item => item.role === "assistant");
+          if (sourceIds.length && !current && !sourceIds.some(id => referencedDocumentIds.has(id))) return false;
           return access === true || message.role === "user" || message.metadata?.generalChat === true;
         })
         .filter(message => message.kind !== "idea" && (!(original || photoNote) || message.status === "completed"))
@@ -1225,6 +1250,12 @@ export async function POST(request: NextRequest) {
         usage: spreadsheetUsage ?? { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
       } : photoNote
         ? await discussNotePhoto(userId, photoNote, exchange.input.userMessage, storedHistory, clock.timeZone)
+        : attached.length
+        ? await (async () => {
+          const { analysis, sources } = await discussOriginals(supabase, userId, attached, exchange.input.userMessage, exchange.input.context, storedHistory);
+          attachedSources = sources;
+          return analysis;
+        })()
         : original
         ? await (async () => {
           const selected = persistentDocuments.find(document => document.id === original);
@@ -1269,9 +1300,9 @@ export async function POST(request: NextRequest) {
         saved: false,
       };
       if (!validateAIASKOutput(outputCandidate)) throw new AIProviderError("The model provider returned an invalid response.");
-      const sourceDocumentIds = [...new Set([...persistentDocuments.map(document => document.id), ...(original ? [original] : []), ...(spreadsheetSnapshot?.sourceDocumentIds ?? [])])];
-      const primarySourceDocumentId = original ?? persistentDocuments.at(-1)?.id ?? spreadsheetSnapshot?.sourceDocumentIds.at(-1);
-      const primarySourceDocument = persistentDocuments.find(document => document.id === primarySourceDocumentId);
+      const sourceDocumentIds = [...new Set([...persistentDocuments.map(document => document.id), ...(original ? [original] : []), ...attached, ...(spreadsheetSnapshot?.sourceDocumentIds ?? [])])];
+      const primarySourceDocumentId = original ?? attached[0] ?? persistentDocuments.at(-1)?.id ?? spreadsheetSnapshot?.sourceDocumentIds.at(-1);
+      const primarySourceDocument = [...persistentDocuments, ...attachedSources].find(document => document.id === primarySourceDocumentId);
       const refreshedDocumentEvidence = persistentDocuments.filter(document => document.evidenceStatus === "fresh-source-read").map(document => ({
         id: document.id, perspective: document.summary, fields: document.fields, lineItems: document.lineItems, risks: document.risks,
         source: "authorized-original", method: "Vision-First source re-read", coverage: document.coverage,
@@ -1288,13 +1319,14 @@ export async function POST(request: NextRequest) {
         completion.answer,
         {
           ...(sourceDocumentIds.length ? { sourceDocumentId: primarySourceDocumentId,
-            ...(primarySourceDocument ? { sourceDocumentTitle: primarySourceDocument.title } : {}), sourceDocumentIds } : {}),
+            ...(primarySourceDocument ? { sourceDocumentTitle: primarySourceDocument.title } : {}), sourceDocumentIds,
+            ...(attached.length ? { sourceDocumentTitles: Object.fromEntries([...persistentDocuments, ...attachedSources].map(source => [source.id, source.title])) } : {}) } : {}),
           ...("result" in completion && original ? { structuredResponse: completion.result } : {}),
           ...(refreshedDocumentEvidence.length ? { documentEvidence: refreshedDocumentEvidence } : {}),
           ...(spreadsheetSnapshot && spreadsheetPreview && !spreadsheetArtifactRef ? { spreadsheetExport: spreadsheetSnapshot, spreadsheetPreview } : {}),
           ...(spreadsheetArtifactRef && spreadsheetPreview ? { spreadsheetArtifactReference: spreadsheetArtifactRef, spreadsheetPreview } : {}),
           ...(parsed?.proposal ? { proposal: parsed.proposal, actionRequestId: userMessageId } : {}),
-          ...(ordinary && !contextReceipt && !selectedIdeaId && !original && !bulk ? { generalChat: true } : {}),
+          ...(ordinary && !contextReceipt && !selectedIdeaId && !original && !attached.length && !bulk ? { generalChat: true } : {}),
           model: completion.model,
           usage: completion.usage,
           ...(exchange.plannerChat && !calendarZone && completion.plannerChange ? { plannerChange: completion.plannerChange } : {}),
@@ -1334,7 +1366,7 @@ export async function POST(request: NextRequest) {
           console.warn("generated_files.save_deferred", { requestId: requestId ?? userMessageId, code: (error as { code?: string })?.code ?? null });
         }
       }
-      const sourceReferences = [...persistentDocuments.map(document => ({ id: document.id, title: document.title })), ...(persistentArtifact?.sourceDocuments ?? [])];
+      const sourceReferences = [...attachedSources, ...persistentDocuments.map(document => ({ id: document.id, title: document.title })), ...(persistentArtifact?.sourceDocuments ?? [])];
       orchestrationTrace.mark("response_generation", "passed", { category: spreadsheetRequest ? "spreadsheet" : "conversation" });
       return NextResponse.json({ ...outputCandidate, saved, proposal: parsed?.proposal,
         ...(saved && spreadsheetSnapshot && !spreadsheetArtifactRef ? { spreadsheetExport: spreadsheetSnapshot } : {}),

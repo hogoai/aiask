@@ -1,3 +1,4 @@
+import { MAX_ATTACHED_FILES } from "./attachments";
 export type InvoiceExportRecord = {
   document: string; documentType: string; issuer: string; invoiceNumber: string; invoiceDate: string; description: string;
   quantity: number | null; unitPrice: number | null; netAmount: number | null; vatRate: number | null; vat: number | null; grossAmount: number | null;
@@ -77,7 +78,7 @@ export function isSpreadsheetArtifactReference(value: unknown): value is Spreads
   return isUuid(ref.artifactId) && isUuid(ref.ownerId) && isUuid(ref.sourceConversationId) && isUuid(ref.requestMessageId) &&
     typeof ref.fileName === "string" && /^AIASK-(?:invoice-summary|table)-\d{8}(?:-v\d+)?\.xlsx$|^AIASK-workbook-\d{8}-[0-9a-f]{8}(?:-v\d+)?\.xlsx$/i.test(ref.fileName) &&
     Number.isInteger(ref.version) && Number(ref.version) >= 1 && Number(ref.version) <= 10000 &&
-    Array.isArray(ref.sourceDocumentIds) && ref.sourceDocumentIds.length <= 4 && ref.sourceDocumentIds.every(isUuid) &&
+    Array.isArray(ref.sourceDocumentIds) && ref.sourceDocumentIds.length <= MAX_ATTACHED_FILES && ref.sourceDocumentIds.every(isUuid) &&
     Array.isArray(ref.worksheetNames) && ref.worksheetNames.length > 0 && ref.worksheetNames.length <= 8 &&
     ref.worksheetNames.every(name => typeof name === "string" && name.length <= 31 && !/[\\/?*\[\]:]/.test(name));
 }
@@ -127,7 +128,7 @@ export function isSpreadsheetExportSnapshot(value: unknown): value is Spreadshee
     typeof artifact.ownerId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(artifact.ownerId) &&
     artifact.artifactType === "xlsx" && typeof artifact.createdAt === "string" && Number.isFinite(Date.parse(artifact.createdAt)) &&
     (artifact.modifiedAt === undefined || (typeof artifact.modifiedAt === "string" && Number.isFinite(Date.parse(artifact.modifiedAt)))) &&
-    (artifact.sourceDocumentIds === undefined || (Array.isArray(artifact.sourceDocumentIds) && artifact.sourceDocumentIds.length <= 4 && artifact.sourceDocumentIds.every(isUuid))) &&
+    (artifact.sourceDocumentIds === undefined || (Array.isArray(artifact.sourceDocumentIds) && artifact.sourceDocumentIds.length <= MAX_ATTACHED_FILES && artifact.sourceDocumentIds.every(isUuid))) &&
     (artifact.storageRef === undefined || (!!artifact.storageRef && typeof artifact.storageRef === "object" && !Array.isArray(artifact.storageRef) &&
       (artifact.storageRef as Record<string, unknown>).kind === "conversation-message" &&
       (artifact.storageRef as Record<string, unknown>).conversationId === artifact.conversationId &&
@@ -143,7 +144,7 @@ export function isSpreadsheetExportSnapshot(value: unknown): value is Spreadshee
   if (snapshot.version !== 1 || !artifactValid || typeof snapshot.fileName !== "string" ||
     !/^AIASK-(?:invoice-summary|table)-\d{8}(?:-v\d+)?\.xlsx$|^AIASK-workbook-\d{8}-[0-9a-f]{8}(?:-v\d+)?\.xlsx$/i.test(snapshot.fileName) ||
       !["en", "zh", "de"].includes(String(snapshot.language)) ||
-      !Array.isArray(snapshot.sourceDocumentIds) || snapshot.sourceDocumentIds.length > 4 ||
+      !Array.isArray(snapshot.sourceDocumentIds) || snapshot.sourceDocumentIds.length > MAX_ATTACHED_FILES ||
       !snapshot.sourceDocumentIds.every(id => typeof id === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)) ||
       !Array.isArray(snapshot.records) || !Array.isArray(snapshot.lineItems) || !Array.isArray(snapshot.fields) ||
       !Array.isArray(snapshot.warnings) || snapshot.warnings.length > 20 || !snapshot.warnings.every(item => typeof item === "string" && item.length <= 500)) return false;
