@@ -81,7 +81,7 @@ const { wordPlaceholders } = require("../src/lib/documents/word-contracts.ts");
 const { attachedKinds, sendsFile, mailboxOf, classifyEmailIntent, emailRecipients, isEmailSnapshot, mailLink, textPlaceholders } = require("../src/lib/email/email-contracts.ts");
 const { buildEmailFile, headerText, emailFileName } = require("../src/lib/email/email-file.ts");
 const { chosenFileIds, rememberFileIds } = require("../src/lib/email/attachment-choices.ts");
-const { normalizeEmail } = require("../src/lib/email/email-generation.ts");
+const { normalizeEmail, tidyEmail } = require("../src/lib/email/email-generation.ts");
 Module._load = load;
 if (loader) require.extensions[".ts"] = loader;
 else delete require.extensions[".ts"];
@@ -156,6 +156,19 @@ test("Recipients, placeholders and links are handled safely", () => {
 test("An address the user never gave is left out", () => {
   const made = normalizeEmail({ email: { ...email, to: "info@invented.example", cc: "Anna <anna@example.com>", subject: "Betreff: Anfrage", body: "**Hallo**\r\n\r\n\r\nText" } }, "Schreib an Anna@example.com");
   assert.deepEqual([made.to, made.cc, made.subject, made.body], ["", "anna@example.com", "Anfrage", "Hallo\n\nText"]);
+});
+
+test("The name placeholder follows the language and an attachment is announced once", () => {
+  const tidy = (body, language, files, previous) => tidyEmail({ ...email, body, language }, files, previous && { ...email, body: previous }).body;
+  const twice = "您好，\n\n附件是介绍图书馆的PPT，共3页，请您查收。\n\n图书馆.pptx 已作为附件随本邮件发送。\n\n祝好\n[Ihr Name]";
+  assert.equal(tidy(twice, "zh", ["图书馆.pptx"]), "您好，\n\n附件是介绍图书馆的PPT，共3页，请您查收。\n\n祝好\n[您的姓名]");
+  assert.match(tidy(twice, "zh", ["图书馆.pptx"], twice), /图书馆\.pptx 已作为附件/, "text the user already had stays");
+  const once = "您好，\n\n图书馆.pptx 已作为附件发送，请查收。\n\n[您的姓名]";
+  assert.equal(tidy(once, "zh", ["图书馆.pptx"]), once);
+  assert.equal(tidy("Hallo,\n\nText\n\n[Your name]", "de"), "Hallo,\n\nText\n\n[Ihr Name]");
+  assert.equal(tidy("Hello,\n\nText\n\n[Ihr Name]", "en"), "Hello,\n\nText\n\n[Your name]");
+  assert.equal(tidy("Hallo\n[Ihr Name]\n---\n您好，这是中文版本\n[Ihr Name]", "de"), "Hallo\n[Ihr Name]\n---\n您好，这是中文版本\n[您的姓名]");
+  assert.equal(tidy("Bonjour\n[Votre nom]", "fr"), "Bonjour\n[Votre nom]");
 });
 
 test("A draft is written, edited by the user, and continued from the edited text", async t => {
