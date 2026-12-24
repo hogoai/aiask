@@ -17,6 +17,8 @@ export type WordSource = {
   charts?: AnalysisChart[]; chartsRequired?: boolean;
 };
 /** Something in the text that the user never said. */
+/** A check with nothing to report sometimes still returns an entry that says so. */
+export const NOTHING = /^\s*(?:keine?s?|nichts|none|nothing|n\/a|no|nein|无|没有|暂无|-+)\s*[.。]?\s*$/iu;
 export type UnsupportedStatement = { quote: string; replacement: string; about: string };
 export type WordResult = {
   action: "create" | "revise"; content: WordContent; requirements: WordRequirement[]; model: string; usage: ModelUsage;
@@ -243,7 +245,7 @@ export async function checkWordRequirements(request: string, content: WordConten
         if (!record(item)) return [];
         const quote = string(item.quote).trim();
         const about = string(item.about).replace(/\s+/g, " ").trim().slice(0, 200) || quote.slice(0, 200);
-        return quote.length >= 4 && !known.includes(quote.replace(/\*\*/g, "")) ? [{ quote, about, replacement: string(item.replacement).trim() }] : [];
+        return quote.length >= 4 && !NOTHING.test(about) && !known.includes(quote.replace(/\*\*/g, "")) ? [{ quote, about, replacement: string(item.replacement).trim() }] : [];
       }).slice(0, 8);
       return { requirements: checked, unsupported };
     },

@@ -18,12 +18,14 @@ export type EmailReply = {
 };
 
 const capability: Record<Language, string> = {
-  zh: "可以起草邮件，由你自己发送。例如：“写一封英文邮件给媒体部门，申请在报道中使用新车图片，语气正式”。\n\n我会给出收件人、主题和正文，你可以直接修改，然后用 Gmail 或你的邮件软件打开，检查后点发送。AIASK 不会代你发送，也不能添加附件：附件请在邮箱里自己加上。",
-  de: "Ich kann E-Mails entwerfen, du verschickst sie selbst. Zum Beispiel: „Schreib eine förmliche E-Mail an die Pressestelle und bitte um Fotos für einen Bericht.“\n\nDu bekommst Empfänger, Betreff und Text, kannst alles ändern und den Entwurf in Gmail oder deinem Mailprogramm öffnen. AIASK verschickt nichts und kann keine Anhänge hinzufügen: Füge sie im Mailprogramm an.",
-  en: "I can draft emails, and you send them yourself. For example: “Write a formal email to the press office asking to use photos of the new car in our report.”\n\nYou get the recipient, subject and text, can change everything, and open the draft in Gmail or your mail app. AIASK does not send anything and cannot add attachments: add them in your mail program.",
+  zh: "可以起草邮件，由你自己发送。例如：“写一封英文邮件给媒体部门，申请在报道中使用新车图片，语气正式”。\n\n我会给出收件人、主题和正文，你可以直接修改，也可以选择 AIASK 生成的 Word、PDF、PPT 或 Excel 作为附件，然后打开 GMX、WEB.DE、Outlook、Gmail 或你的邮件软件，检查后点发送。AIASK 不会代你发送；有些邮箱需要你自己把已下载的附件加进去。",
+  de: "Ich kann E-Mails entwerfen, du verschickst sie selbst. Zum Beispiel: „Schreib eine förmliche E-Mail an die Pressestelle und bitte um Fotos für einen Bericht.“\n\nDu bekommst Empfänger, Betreff und Text, kannst alles ändern, von AIASK erstellte Dateien (Word, PDF, PowerPoint, Excel) als Anhang wählen und GMX, WEB.DE, Outlook, Gmail oder dein Mailprogramm öffnen. AIASK verschickt nichts. Bei manchen Postfächern fügst du die heruntergeladenen Anhänge dort selbst ein.",
+  en: "I can draft emails, and you send them yourself. For example: “Write a formal email to the press office asking to use photos of the new car in our report.”\n\nYou get the recipient, subject and text, can change everything, choose Word, PDF, PowerPoint or Excel files made by AIASK as attachments, and open GMX, WEB.DE, Outlook, Gmail or your mail app. AIASK does not send anything. In some mailboxes you add the downloaded attachments yourself.",
 };
 
-export function emailAnswer(snapshot: EmailSnapshot, language: Language, { unmet, removed, unconfirmed }: Pick<EmailResult, "unmet" | "removed" | "unconfirmed">) {
+const ATTACHING = /附件|附上|附带|\battach|\banhang|\banhäng|\bhäng\w*\b.{0,40}\ban\b|\bbeifüg|\banbei\b/iu;
+
+export function emailAnswer(snapshot: EmailSnapshot, language: Language, { unmet, removed, unconfirmed }: Pick<EmailResult, "unmet" | "removed" | "unconfirmed">, attaching = false) {
   const { subject, body } = snapshot.content;
   const { version } = snapshot.draft;
   const words = {
@@ -39,8 +41,9 @@ export function emailAnswer(snapshot: EmailSnapshot, language: Language, { unmet
   }[language];
   const list = (title: string, items: string[]) => items.length ? `${title}\n${items.map(item => `- ${item}`).join("\n")}` : "";
   const missing = textPlaceholders(subject + "\n" + body);
+  const attach = attaching ? { zh: "附件：请在下面的邮件卡片里点“Attach a file”，选择要附上的文件。", de: "Anhang: Wähle die Datei unten in der Karte über „Attach a file“ aus.", en: "Attachment: choose the file with “Attach a file” on the card below." }[language] : "";
   return [version > 1 ? words.changed : words.made, unmet ? list(words.unmet, unmet.map(item => item.text + (item.note ? words.colon + item.note : ""))) : words.none,
-    list(words.unconfirmed, unconfirmed), list(words.removed, removed), missing.length ? words.missing + missing.join(words.join) : ""].filter(Boolean).join("\n\n");
+    list(words.unconfirmed, unconfirmed), list(words.removed, removed), missing.length ? words.missing + missing.join(words.join) : "", attach].filter(Boolean).join("\n\n");
 }
 
 /**
@@ -112,5 +115,5 @@ export async function answerEmailRequest(input: {
     draft: { id: crypto.randomUUID(), ownerId: userId, conversationId: input.conversationId, requestMessageId: input.requestMessageId,
       version: (revised?.draft.version ?? 0) + 1, createdAt: input.now.toISOString() },
   };
-  return { answer: emailAnswer(snapshot, language, result), model: result.model, usage: result.usage, snapshot, sourceDocuments: sources };
+  return { answer: emailAnswer(snapshot, language, result, ATTACHING.test(question)), model: result.model, usage: result.usage, snapshot, sourceDocuments: sources };
 }

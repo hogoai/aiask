@@ -416,7 +416,7 @@ test("only the first list of key phrases stays a list", () => {
 });
 
 test("a new presentation gets a look, a changed one keeps its own, and changeable facts are named", async t => {
-  const plain = { ...deck, style: undefined };
+  const plain = { ...deck, style: undefined, slides: deck.slides.map((item, index) => index ? item : { ...item, notes: "Beitragssatz 2,6 % (2026)" }) };
   const calls = model(t, { action: "create", deck: plain, verify: ["Beitragssatz 2,6 % (Stand 2026)"] }, { requirements: [met("PPT")], unsupported: [] },
     { action: "revise", deck: plain }, { requirements: [met("PPT")], unsupported: [] });
   const created = await (await send("做一份德语PPT")).json();
@@ -425,4 +425,30 @@ test("a new presentation gets a look, a changed one keeps its own, and changeabl
   const revised = await (await send("把标题改短一点", created.conversationId)).json();
   assert.equal(revised.slideDeck.content.style, "modern");
   assert.equal(calls[2].input.previousDeck.style, "modern");
+});
+
+test("orders without a verb are understood, remarks about a file are not", () => {
+  for (const order of ["5min Vortrag über Arbeitslosenversicherung, Fach Wirtschaft, als PPT mit Stichpunkten für den Vortrag. Coole Pixel Design",
+    "5min Vortrag über Arbeitslosenversicherung Fach Wirtschaft\nVortrag in ppt oder pdf und stichpunkte für vortragen\nCoole Pixel Design",
+    "PPT zum Thema Klimawandel, 8 Folien", "一份关于新能源汽车的PPT，8页", "PPT：关于德国展会", "A 5 minute talk about bees as slides"])
+    assert.equal(classifySlidesIntent(order), "write", order);
+  for (const remark of ["Der Vortrag über Bienen ist als PPT im Anhang", "I have a talk about bees as slides", "这份关于展会的PPT讲了什么", "总结关于展会的PPT", "Ich habe den Vortrag als PPT bekommen", "Wie lang ist die PPT über Bienen?"])
+    assert.notEqual(classifySlidesIntent(remark), "write", remark);
+});
+
+test("showing one slide differently replaces it instead of adding a slide", () => {
+  const { replaceInPlace, statementsToVerify } = require("../src/lib/documents/slides-generation.ts");
+  const { NOTHING } = require("../src/lib/documents/word-generation.ts");
+  const list = title => ({ layout: "bullets", title, ordered: false, items: [title + " eins", title + " zwei"] });
+  const flow = { layout: "process", title: "Neu", items: [{ title: "Gemeldet?", text: "", otherwise: "Kein Geld" }, { title: "Antrag?", text: "" }] };
+  const base = { title: "T", language: "de", color: "blue", slides: [list("A"), list("B"), list("C")] };
+  const doubled = { ...base, slides: [list("A"), flow, list("B"), list("C")] };
+  const titles = deck => deck.slides.map(item => item.title).join();
+  for (const request of ["Folie 2 als Flussdiagramm", "第2页改成流程图", "Turn slide 2 into a flow chart"]) assert.equal(titles(replaceInPlace(request, base, doubled)), "A,Neu,C", request);
+  for (const request of ["Füge vor Folie 2 ein Flussdiagramm ein", "在第2页前加一页流程图", "Add a flow chart before slide 2", "Als Flussdiagramm"]) assert.equal(replaceInPlace(request, base, doubled).slides.length, 4, request);
+  assert.equal(replaceInPlace("Folie 2 als Flussdiagramm", base, { ...base, slides: [list("A"), flow, list("C")] }).slides.length, 3);
+  for (const word of ["keine", "None.", "无", "-"]) assert.ok(NOTHING.test(word), word);
+  assert.ok(!NOTHING.test("keine Quellenangabe"));
+  const rates = { ...base, slides: [list("60 Prozent"), list("67 % mit Kind")] };
+  assert.deepEqual(statementsToVerify(["60 % vom Netto, mit Kind 67 Prozent", "Ziel 55 %", "Seit 2020 Pflicht"], rates), ["60 % vom Netto, mit Kind 67 Prozent", "Seit 2020 Pflicht"]);
 });

@@ -53,12 +53,20 @@ export function emailPlainText({ to, cc, subject, body }: EmailContent) {
   return [to && "To: " + to, cc && "Cc: " + cc, "Subject: " + subject, "", body].filter(line => line !== "" || body).join("\n");
 }
 
-export type MailTarget = "gmail" | "app";
+export type MailTarget = "gmail" | "outlook" | "app";
 // Longer links are cut off or refused: by Gmail, and by Windows when it starts a mail program.
-const LINK_LIMIT: Record<MailTarget, number> = { gmail: 7500, app: 1900 };
+const LINK_LIMIT: Record<MailTarget, number> = { gmail: 7500, outlook: 1900, app: 1900 };
 
-export function isGmailAddress(value: string) {
-  return /@(?:gmail|googlemail)\.com$/i.test(value.trim());
+export type Mailbox = { kind: "gmail" | "outlook" | "gmx" | "webde"; name: string; url?: string };
+
+/** The mailbox on the web that belongs to an address. GMX and WEB.DE offer no link that fills in an email. */
+export function mailboxOf(address: string): Mailbox | null {
+  const domain = address.trim().toLowerCase().split("@")[1] ?? "";
+  if (/^(?:gmail|googlemail)\.com$/.test(domain)) return { kind: "gmail", name: "Gmail" };
+  if (/^(?:outlook|hotmail|live|msn)\.[a-z]{2,3}(?:\.[a-z]{2})?$/.test(domain)) return { kind: "outlook", name: "Outlook.com" };
+  if (domain === "web.de") return { kind: "webde", name: "WEB.DE", url: "https://web.de/" };
+  const gmx = /^gmx\.([a-z]{2,4})$/.exec(domain)?.[1];
+  return gmx ? { kind: "gmx", name: "GMX", url: `https://www.gmx.${["at", "ch", "com"].includes(gmx) ? gmx : "net"}/` } : null;
 }
 
 /**
@@ -72,6 +80,7 @@ export function mailLink(target: MailTarget, content: EmailContent, sender: stri
     const query = (values: Record<string, string>) => Object.entries(values).filter(([, value]) => value)
       .map(([key, value]) => `${key}=${encodeURIComponent(value)}`).join("&");
     if (target === "gmail") return "https://mail.google.com/mail/?" + query({ authuser: isEmailAddress(sender) ? sender : "", view: "cm", fs: "1", to, cc, su: content.subject, body });
+    if (target === "outlook") return "https://outlook.live.com/mail/0/deeplink/compose?" + query({ to, cc, subject: content.subject, body });
     return `mailto:${to.split(",").map(encodeURIComponent).join(",").replace(/%40/g, "@")}?` + query({ cc, subject: content.subject, body: body.replace(/\r?\n/g, "\r\n") });
   };
   const full = build(content.body);

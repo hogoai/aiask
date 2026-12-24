@@ -69,8 +69,8 @@ const OTHER = 'If the request is not about writing or changing this email (for e
 
 const CHECK = [
   'You check a finished email draft against the user\'s request. Return exactly one JSON object: {"requirements":[{"text":"...","met":true,"note":""}],"unsupported":[{"quote":"...","replacement":"...","about":"..."}]}.',
-  "List each separate thing the request asks for, at most 10, as a short phrase in the language of the request: language, tone, translation, length, facts to include, attachments, other actions. Do not add wishes the user did not state.",
-  "Judge only what is really in the email. For met false, note says briefly, in the language of the request, what is missing. An email cannot contain attachments, images or formatting: such requests are not met. Do not list writing the email or sending it: the user sends it.",
+  "List each separate thing the request asks for, at most 10, as a short phrase in the language of the request: language, tone, translation, length, facts to include, other actions. Do not add wishes the user did not state.",
+  "Judge only what is really in the email. For met false, note says briefly, in the language of the request, what is missing. An email cannot contain images or formatting in its text: such requests are not met. The user attaches files on the card below the draft: never list attaching a file. Do not list writing the email or sending it: the user sends it.",
   "A placeholder in square brackets for a detail the user did not supply, and an empty recipient, are correct and are not failures.",
   "If previousEmail is supplied, the request changes that version. Add one entry with met false if other content was lost or altered without being asked.",
   "unsupported lists, at most 8, statements in the body about the user, the recipient or what happened that neither the request, the conversation, sourceText nor previousEmail says or clearly implies: invented events, causes, earlier contacts, attachments, amounts, dates, promises, a deadline, and legal claims or threats made in the user's name. If the email is bilingual, list the statement once for each language.",

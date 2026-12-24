@@ -1,12 +1,26 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Copy, ExternalLink, Mail } from "lucide-react";
-import { emailRecipients, isEmailAddress, isGmailAddress, mailLink, MAX_EMAIL_BODY, MAX_EMAIL_RECIPIENTS, MAX_EMAIL_SUBJECT, textPlaceholders, type EmailContent, type EmailSnapshot, type MailTarget } from "../../lib/email/email-contracts";
+import { Copy, Download, ExternalLink, Mail, Share2 } from "lucide-react";
+import { emailRecipients, isEmailAddress, mailboxOf, mailLink, MAX_EMAIL_BODY, MAX_EMAIL_RECIPIENTS, MAX_EMAIL_SUBJECT, textPlaceholders, type EmailContent, type EmailSnapshot, type Mailbox, type MailTarget } from "../../lib/email/email-contracts";
 import { dropQueuedEmailEdit, queueEmailEdit, saveEmailEdit } from "../../lib/email/email-client";
+import { buildEmailFile, emailFileName } from "../../lib/email/email-file";
+import { saveToDevice } from "../../lib/documents/save-to-device";
+import EmailAttachments, { type AttachedFile } from "./EmailAttachments";
 
 // Another sender stays selected until the page is reloaded. It is not stored.
 const chosenSender = new Map<string, string>();
+// So do the attachments of a draft. A new version of the same email takes them over.
+const chosenFiles = new Map<string, AttachedFile[]>();
+const latestFiles = new Map<string, { version: number; files: AttachedFile[] }>();
+function startingFiles({ id, conversationId, version }: EmailSnapshot["draft"]) {
+  const earlier = latestFiles.get(conversationId);
+  return chosenFiles.get(id) ?? (earlier && earlier.version === version - 1 ? earlier.files : []);
+}
+/** Phones hand text and files to a mail app together. On a computer the choice of apps is too uncertain. */
+function canShare(files: File[]) {
+  try { return window.matchMedia("(pointer: coarse)").matches && Boolean(navigator.canShare?.({ files })); } catch { return false; }
+}
 
 /** Some embedded browsers refuse the clipboard API but still copy a selection. */
 function copySelection(text: string) {
@@ -28,6 +42,7 @@ export default function EmailDraftCard({ draft: snapshot, account, update }: {
   const { content, draft } = snapshot;
   const [sender, setSender] = useState(() => chosenSender.get(draft.ownerId) ?? account ?? "");
   const [showCc, setShowCc] = useState(Boolean(content.cc));
+  const [files, setFiles] = useState(() => startingFiles(draft));
   const [notice, setNotice] = useState("");
   const [noApp, setNoApp] = useState(false);
   const [state, setState] = useState<"" | "waiting" | "saved" | "failed">("");
@@ -70,6 +85,30 @@ export default function EmailDraftCard({ draft: snapshot, account, update }: {
     queueEmailEdit(draft.id, () => { window.clearTimeout(timer.current); save(); });
     timer.current = window.setTimeout(save, 900);
   }
+  function changeFiles(change: (current: AttachedFile[]) => AttachedFile[]) {
+    setNotice("");
+    setFiles(current => {
+      const next = change(current);
+      chosenFiles.set(draft.id, next);
+      latestFiles.set(draft.conversationId, { version: draft.version, files: next });
+      return next;
+    });
+  }
+  async function share() {
+    try {
+      await navigator.share({ title: content.subject, text: content.body, files: files.map(item => item.file) });
+      setNotice("Check the recipient, subject and attachments in your mail app before you press Send.");
+    } catch (error) {
+      if ((error as { name?: string })?.name !== "AbortError") setNotice("This device cannot hand these files to another app. Use the other buttons and add the files yourself.");
+    }
+  }
+  async function saveDraftFile() {
+    try {
+      const attachments = await Promise.all(files.map(async ({ file }) => ({ name: file.name, type: file.type, bytes: new Uint8Array(await file.arrayBuffer()) })));
+      saveToDevice(new File([buildEmailFile(content, from, attachments)], emailFileName(content.subject), { type: "message/rfc822" }));
+      setNotice("Draft file downloaded with its attachments. Open it with your mail program, check sender and recipient, and press Send there. If it opens without a Send button, use the other buttons instead.");
+    } catch { setNotice("The draft file could not be made. Remove the attachments and add them again."); }
+  }
   async function copy(text: string, done: string) {
     let copied = true;
     try { await navigator.clipboard.writeText(text); } catch { copied = copySelection(text); }
@@ -92,17 +131,32 @@ export default function EmailDraftCard({ draft: snapshot, account, update }: {
   }
 
   const from = sender.trim();
-  const gmailFirst = isGmailAddress(from);
+  const mailbox = mailboxOf(from);
+  const sharing = files.length > 0 && canShare(files.map(item => item.file));
   const { invalid } = emailRecipients([content.to, content.cc].filter(Boolean).join(","));
   const missing = textPlaceholders(content.subject + "\n" + content.body);
-  const open = (target: MailTarget) => {
+  // No link can carry files: they are saved to the device for the user to add.
+  const saveFiles = () => {
+    files.forEach(item => saveToDevice(item.file));
+    return files.length ? ` The ${files.length === 1 ? "attachment was" : "attachments were"} saved to your downloads. Add ${files.length === 1 ? "it" : "them"} to the email there.` : "";
+  };
+  const targets: MailTarget[] = mailbox?.url ? ["app"] : mailbox ? [mailbox.kind === "outlook" ? "outlook" : "gmail", "app"] : ["app", "gmail"];
+  const open = (target: MailTarget, index: number) => {
     const { url, bodyIncluded } = mailLink(target, content, from);
-    const name = target === "gmail" ? "Gmail" : "mail app";
-    return <a key={target} className={(target === "gmail") === gmailFirst ? "ch-email-primary" : undefined} href={url}
-      {...(target === "gmail" ? { target: "_blank", rel: "noopener noreferrer" } : {})}
-      onClick={() => { if (!bodyIncluded) void copy(content.body, `This email is too long to hand over, so its text was copied. Paste it into the message in your ${name}.`); if (target === "app") checkMailApp(); }}>
+    const name = target === "gmail" ? "Gmail" : target === "outlook" ? "Outlook.com" : "mail app";
+    return <a key={target} className={!index && !mailbox?.url && !sharing ? "ch-email-primary" : undefined} href={url}
+      {...(target === "app" ? {} : { target: "_blank", rel: "noopener noreferrer" })}
+      onClick={() => {
+        const saved = saveFiles();
+        if (!bodyIncluded) void copy(content.body, `This email is too long to hand over, so its text was copied. Paste it into the message in your ${name}.${saved}`);
+        else if (saved) setNotice(saved.trim());
+        if (target === "app") checkMailApp();
+      }}>
       <ExternalLink size={15}/>Open in {name}</a>;
   };
+  const openMailbox = ({ name, url }: Mailbox) => <a key={name} className={sharing ? undefined : "ch-email-primary"} href={url} target="_blank" rel="noopener noreferrer"
+    onClick={() => void copy(content.body, `Message copied. In ${name}, start a new email and paste it. Copy the recipient and subject from here too.${saveFiles()}`)}>
+    <ExternalLink size={15}/>Copy and open {name}</a>;
 
   return <section className="ch-export ch-email" aria-label={`Email draft ${content.subject}`}>
     <header><Mail size={18}/><strong>Email draft</strong><span>{draft.version > 1 ? `Version ${draft.version} · ` : ""}Not sent</span></header>
@@ -119,16 +173,21 @@ export default function EmailDraftCard({ draft: snapshot, account, update }: {
       onChange={event => { setSender(event.target.value); chosenSender.set(draft.ownerId, event.target.value); }}/></label>
     {account && from !== account && <button type="button" className="ch-email-link"
       onClick={() => { setSender(account); chosenSender.delete(draft.ownerId); }}>Use {account}</button>}
+    <EmailAttachments ownerId={draft.ownerId} conversationId={draft.conversationId} items={files} change={changeFiles}/>
     {from && !isEmailAddress(from) && <p className="ch-email-warn">The sender address looks incomplete.</p>}
     {invalid.length > 0 && <p className="ch-email-warn">Not a complete email address: {invalid.join(", ")}</p>}
     {missing.length > 0 && <p className="ch-email-warn">Fill in before sending: {missing.join(", ")}</p>}
     <div className="ch-word-actions">
-      {(gmailFirst ? ["gmail", "app"] as const : ["app", "gmail"] as const).map(open)}
+      {sharing && <button type="button" className="ch-email-primary" onClick={() => void share()}><Share2 size={15}/>Share with a mail app</button>}
+      {(mailbox?.url ? [mailbox] : []).map(openMailbox)}
+      {targets.map(open)}
+      {files.length > 0 && !sharing && <button type="button" onClick={() => void saveDraftFile()}><Download size={15}/>Download draft with attachments</button>}
       <button type="button" onClick={() => void copy(content.body, "Message copied.")}><Copy size={15}/>Copy message</button>
       <button type="button" onClick={() => void copy(content.subject, "Subject copied.")}><Copy size={15}/>Copy subject</button>
+      {mailbox?.url && content.to && <button type="button" onClick={() => void copy(content.to, "Recipient copied.")}><Copy size={15}/>Copy recipient</button>}
     </div>
     {noApp && <p className="ch-email-warn" role="status">No mail app seems to have opened. Press “Copy message”, open your mailbox in the browser, start a new email and paste the text. Copy the recipient and subject from here too.</p>}
-    <p className="ch-export-note">Your mail program sends this email, not AIASK. Before you press Send there, check that the sender is {from || "the address you want"}. Add attachments there.</p>
+    <p className="ch-export-note">Your mail program sends this email, not AIASK. Before you press Send there, check that the sender is {from || "the address you want"}{files.length ? " and that the attachments are there" : ""}.</p>
     <p className="ch-export-note" role="status">{notice || (state === "waiting" ? "Saving changes…" : state === "saved" ? "Changes saved." : state === "failed" ? "Changes are not saved yet. Check your connection." : "")}</p>
   </section>;
 }
