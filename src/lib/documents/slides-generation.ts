@@ -170,9 +170,10 @@ export function removeFromDeck(deck: SlideDeck, statements: UnsupportedStatement
 const COLORS = Object.keys(SLIDE_COLORS).join("|");
 const WRITE = [
   "You prepare Microsoft PowerPoint presentations for AIASK. Return exactly one JSON object and nothing else:",
-  `{"action":"create","deck":{"title":"...","language":"de","color":"${COLORS}","slides":[...]}}.`,
+  `{"action":"create","deck":{"title":"...","language":"...","color":"${COLORS}","slides":[...]}}.`,
   'Slides: {"layout":"cover","title":"...","text":"subtitle"}, {"layout":"bullets","title":"...","ordered":false,"items":["..."]}, {"layout":"columns","title":"...","left":{"heading":"...","items":["..."]},"right":{"heading":"...","items":["..."]}}, {"layout":"table","title":"...","columns":["..."],"rows":[["..."]]}, {"layout":"stats","title":"...","stats":[{"value":"180","label":"..."}],"text":"source or explanation"}, {"layout":"closing","title":"...","text":"..."}.',
   "Read the whole request first and satisfy every part of it: topic, audience, language, tone, number of slides, structure, tables, translations. A requested number of slides is the exact total, including cover and closing. Without a number, use 6 to 10.",
+  "Write every text of the deck in the language of the request, unless the request or the conversation names another language or clearly addresses readers of another language. A revision keeps the language of previousDeck, and turning a text from the conversation into slides keeps the language of that text. The language of these instructions, of file contents, of names and of currency signs never decides it.",
   "Start with a cover and end with a closing slide unless the request says otherwise. The closing slide sums up or names the next step. Give each slide one message, and make the title say that message. Use columns for comparisons or two aspects, a table for data and schedules, ordered lists for steps. Do not use the same layout for every slide.",
   "Use stats, with 1 to 4 figures, when two or more important numbers are supplied: value is only the figure with its unit, at most about 10 characters, label says in a few words what it counts, and text gives the source and year if they are supplied. Never use stats without a supplied figure, and never put words or placeholders in value.",
   "Keep slides short: 3 to 6 items, each one line or two, at most about 90 characters or 40 Chinese characters. Tables have at most 7 rows and 5 columns with short cells. Titles have at most about 60 characters or 26 Chinese characters and no full stop. The cover subtitle and closing text are at most three short lines.",
@@ -215,6 +216,13 @@ export function addUsage(a: ModelUsage, b: ModelUsage): ModelUsage {
   const sum = (x: number | null, y: number | null) => x === null || y === null ? null : x + y;
   return { inputTokens: sum(a.inputTokens, b.inputTokens), outputTokens: sum(a.outputTokens, b.outputTokens), totalTokens: sum(a.totalTokens, b.totalTokens) };
 }
+const namesLanguage = /[德英法俄日韩意西葡]|[语译]|german|english|french|deutsch|englisch|bilingual/iu;
+/** A Chinese request that names no other language or country, answered with titles that are mostly not Chinese. */
+function wrongLanguage(request: string, deck: SlideDeck) {
+  const han = /\p{Script=Han}/u;
+  return han.test(request) && !namesLanguage.test(request)
+    && deck.slides.filter(item => !han.test(item.title)).length > deck.slides.length / 2;
+}
 const shortening = /shorten|shorter|brief|condense|summar|delete|remove|cut|only|fewer|translate|kürz|knapp|zusammenfass|lösch|entfern|streich|nur|weniger|übersetz|缩短|短|精简|简洁|简化|概括|摘要|总结|删|去掉|移除|减|只|翻译|译|合并/iu;
 
 /** Write or revise one presentation, check it, and repair missed parts once. Returns null when the message is about something else. */
@@ -247,7 +255,10 @@ export async function writeSlides(request: string, source: SlidesSource, options
     validate(value) {
       const action = record(value) ? string(value.action) : "";
       if (action === "other" && !options.explicit) return null;
-      return { action: source.previous && action !== "create" ? "revise" as const : "create" as const, content: normalizeDeck(value, list, required) };
+      const content = normalizeDeck(value, list, required);
+      // Asked once more only: a deck in another language is still better than none.
+      if (!source.previous && !source.conversation?.length && !correction && remaining() > 40_000 && wrongLanguage(request, content)) throw new AIProviderError("The deck has to be written in Chinese, the language of the request.");
+      return { action: source.previous && action !== "create" ? "revise" as const : "create" as const, content };
     },
   });
   const first = await write(source.previous).catch(error => {
