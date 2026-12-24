@@ -830,6 +830,60 @@ test("selected authorized receipt converts directly to an actual XLSX without a 
   assert.equal(result.model, "synthetic-test-model");
 });
 
+const lamp = { description: "Schreibtischlampe", quantity: "1", unitPrice: "47,60 EUR", amount: "47,60 EUR" };
+const bulb = { description: "Glühbirne", quantity: "2", unitPrice: "5,00 EUR", amount: "10,00 EUR" };
+async function convertWith(readings, prior) {
+  const id = "123e4567-e89b-42d3-a456-426614174094";
+  const questions = [];
+  const client = { from() { return { select() { return this; }, eq() { return this; }, async maybeSingle() {
+    return { data: { id, user_id: "account-a", title: "Rechnung", file_name: "rechnung.png" }, error: null };
+  } }; } };
+  const result = await directSource.prepareDirectSpreadsheetSource(client, "account-a", id, "把这张发票转换成 Excel", undefined, prior && { ...prior, id }, {
+    now: new Date("2026-12-24T12:00:00Z"),
+    analyze: async (...args) => {
+      questions.push(args[3]);
+      const reading = readings.shift();
+      if (reading instanceof Error) throw reading;
+      return { result: { perspective: "Invoice", fields: { "document type": "Rechnung", issuer: "Lampen Beispiel GmbH", "net amount": "48,40 EUR",
+        "vat rate": "19 %", vat: "9,20 EUR", "gross amount": "57,60 EUR", currency: "EUR" }, lineItems: reading, risks: [] },
+      model: "synthetic-test-model", usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } };
+    },
+  });
+  return { ...result, questions, snapshot: exportModule.buildInvoiceExport([result.document], new Date("2026-12-24T12:00:00Z"), "zh") };
+}
+
+test("missing or incomplete line items are read once more and compared with the printed totals", async () => {
+  for (const first of [[], [lamp]]) {
+    const result = await convertWith([first, [lamp, bulb]]);
+    assert.equal(result.questions.length, 2);
+    assert.deepEqual(result.document.lineItems, [lamp, bulb]);
+    assert.equal(result.document.lineItemsState, "VERIFIED");
+    assert.equal(result.usage.totalTokens, 4);
+    assert.deepEqual(result.snapshot.lineItems.map(item => item.amount), [47.6, 10]);
+    assert.ok(!result.snapshot.warnings.some(note => /商品明细/.test(note)), result.snapshot.warnings.join());
+  }
+  assert.equal((await convertWith([[lamp, bulb]])).questions.length, 1, "complete line items are not read again");
+});
+
+test("line items that stay incomplete are never presented as complete", async () => {
+  const missing = await convertWith([[], []]);
+  assert.match(missing.snapshot.warnings[0], /^“Rechnung”：没有读出商品明细/);
+  const partial = await convertWith([[lamp], [bulb]]);
+  assert.deepEqual(partial.document.lineItems, [lamp], "another wrong reading does not replace the first");
+  assert.match(partial.snapshot.warnings[0], /^“Rechnung”：商品明细的合计/);
+  const failed = await convertWith([[lamp], new Error("synthetic")]);
+  assert.deepEqual(failed.document.lineItems, [lamp], "a failed extra read keeps the invoice");
+  assert.equal(contracts.isSpreadsheetExportSnapshot(failed.snapshot), true);
+});
+
+test("a document total is not shown as the amount of a line", () => {
+  const row = fields => exportModule.buildInvoiceExport([{ ...invoice, lineItems: [], fields: { "document type": "Rechnung", description: "Druckerpapier", quantity: "4",
+    "unit price": "5,95 EUR", "net amount": "20,00 EUR", "gross amount": "23,80 EUR", currency: "EUR", ...fields } }]).lineItems[0];
+  assert.equal(row({}).amount, 23.8);
+  assert.equal(row({ "unit price": "5,00 EUR" }).amount, 20);
+  assert.equal(row({ "unit price": "3,00 EUR" }).amount, null);
+});
+
 test("direct spreadsheet source rejects a document owned by another account before analysis", async () => {
   const id = "123e4567-e89b-42d3-a456-426614174095";
   let calls = 0;
