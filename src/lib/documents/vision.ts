@@ -62,7 +62,7 @@ const evidenceRules = [
 ].join(" ");
 const instructions = [
   'Return a single JSON object. Start with kind ("photo" or "document") and a short summary. No transcription, Markdown or repeated details.',
-  "For a photo describe visible subjects only, then stop. For invoices, bills, receipts and expense records, give fields.documentType and visible string values from the invoice or receipt fields below. Include net amount, VAT rate, VAT amount, gross amount/total and payment method when clearly printed. Recognize labels such as MwSt, Mehrwertsteuer, Umsatzsteuer, VAT, Nettowert, Bruttobetrag, Netto, Brutto, net amount, gross amount, 增值税, 净额, 未税金额 and 含税总额. Do not invent or calculate a replacement for printed values. Optionally include lineItems as an array of up to 30 objects with exactly description and any visible quantity, unitPrice, amount strings. Keep printed amount strings unchanged. For other documents, give fields.documentType and only relevant visible string fields from the closest group:",
+  "For a photo describe visible subjects only, then stop. For invoices, bills, receipts and expense records, give fields.documentType and visible string values from the invoice or receipt fields below. Include net amount, VAT rate, VAT amount, gross amount/total and payment method when clearly printed. Recognize labels such as MwSt, Mehrwertsteuer, Umsatzsteuer, VAT, Nettowert, Bruttobetrag, Netto, Brutto, net amount, gross amount, 增值税, 净额, 未税金额 and 含税总额. Do not invent or calculate a replacement for printed values. If an invoice, bill or receipt lists any product or service, lineItems is required, also for a single one: an array with one object for every printed line, up to 30, with exactly description and any visible quantity, unitPrice, amount strings. amount is the amount printed on that line, never the net or gross total of the document. Keep printed amount strings unchanged. For other documents, give fields.documentType and only relevant visible string fields from the closest group:",
   ...Object.entries(fieldGroups).map(([name, keys]) => name + ": " + keys.join(", ")),
   "For identity documents include only issuer, date and applicablePeriod; do not reproduce personal identifiers.",
   "Include a financial amount in a letter only when material. Never include financial fields for medical certificates.",
@@ -72,6 +72,10 @@ const instructions = [
 
 function clean(value: unknown, limit: number) {
   return typeof value === "string" ? value.trim().slice(0, limit) : "";
+}
+/** A cell of a line item. Its amounts are compared with the printed totals later, so a JSON number is accepted here. */
+function cell(value: unknown) {
+  return clean(typeof value === "number" && Number.isFinite(value) ? String(value) : value, 80);
 }
 
 function parseAnalysis(raw: string, coverage: string, question = "") {
@@ -106,11 +110,11 @@ function parseAnalysis(raw: string, coverage: string, question = "") {
   const lineItems = Array.isArray(value.lineItems) ? value.lineItems.slice(0, 30).flatMap((item: unknown) => {
     if (!item || typeof item !== "object" || Array.isArray(item)) return [];
     const row = item as Record<string, unknown>;
-    const description = clean(row.description, 240);
+    const description = clean(row.description, 240) || clean(row.product, 240) || clean(row.name, 240);
     if (!description) return [];
-    return [{ description, ...(clean(row.quantity, 80) ? { quantity: clean(row.quantity, 80) } : {}),
-      ...(clean(row.unitPrice, 80) ? { unitPrice: clean(row.unitPrice, 80) } : {}),
-      ...(clean(row.amount, 80) ? { amount: clean(row.amount, 80) } : {}) }];
+    return [{ description, ...(cell(row.quantity) ? { quantity: cell(row.quantity) } : {}),
+      ...(cell(row.unitPrice) ? { unitPrice: cell(row.unitPrice) } : {}),
+      ...(cell(row.amount) ? { amount: cell(row.amount) } : {}) }];
   }) : undefined;
   const risks: string[] = Array.isArray(value.uncertain)
     ? Array.from(new Set<string>(value.uncertain.map((item: unknown) => clean(item, 300)).filter(Boolean))).slice(0, 3) : [];
