@@ -13,6 +13,8 @@ export type WordSource = {
   previous?: WordContent;
   conversation?: Array<{ role: "user" | "assistant"; content: string }>;
   evidence?: string;
+  /** An exercise from the material, solved before. */
+  solution?: string;
   currentDate?: string;
   /** Finished charts from the user's data. required means that the request is about them. */
   charts?: AnalysisChart[]; chartsRequired?: boolean;
@@ -219,7 +221,7 @@ export async function checkWordRequirements(request: string, content: WordConten
       `You check a finished ${name} document against the user's request.` + ' Return exactly one JSON object: {"requirements":[{"text":"...","met":true,"note":""}],"unsupported":[{"quote":"...","replacement":"...","about":"..."}]}.',
       "List each separate thing the request asks for, at most 10, as a short phrase in the language of the request: type of document, language, tone, translation, length, structure, tables, facts to include, formatting, other files or actions. Do not add wishes the user did not state.",
       "Judge only what is really in the document. met is false when something is missing, incomplete, or only partly done. For false, note says briefly, in the language of the request, what is missing. For true, note is empty.",
-        EXERCISES_CHECK,
+      EXERCISES_CHECK,
       `The file format itself is ${name} and is satisfied. This document can contain headings, paragraphs, alignment, bold, lists, tables, column, bar, line, pie, doughnut, stacked, combination and rose charts (blocks of type chart; figures holds their data), page breaks, page numbers, ${format === "pdf" ? "" : "font, "}font size and line spacing. It cannot contain ${format === "pdf" ? "a chosen font, form fields, " : ""}images, logos, radar or scatter charts, a table of contents, comments, tracked changes, headers, coloured text or a real signature, and no email, reminder or other file was made: such requests are not met. A table with the same data does not count as a chart, and another kind of chart does not count as the requested kind.`,
       ...(source?.charts?.length ? ["charts holds results calculated from the user's data. They and the chart blocks are never unsupported."] : []),
       "A placeholder in square brackets for a detail the user did not supply is correct and is not a failure.",
@@ -232,7 +234,7 @@ export async function checkWordRequirements(request: string, content: WordConten
     input: JSON.stringify({ request: request.slice(0, 4000), document: readable(content), ...(previous ? { previousDocument: readable(previous) } : {}),
       ...(source?.charts?.length ? { charts: source.charts.map(({ title, findings }) => ({ title, findings })) } : {}),
       ...(source?.currentDate ? { currentDate: source.currentDate } : {}), ...(source?.conversation?.length ? { conversation: source.conversation } : {}),
-      ...(source?.evidence ? { sourceText: source.evidence } : {}) }),
+      ...(source?.evidence ? { sourceText: source.evidence } : {}), ...(source?.solution ? { solution: source.solution } : {}) }),
     validate(value): { requirements: WordRequirement[]; unsupported: UnsupportedStatement[] } {
       const list = record(value) && Array.isArray(value.requirements) ? value.requirements : null;
       if (!list) throw new AIProviderError("The requirement check was invalid.");
@@ -275,7 +277,7 @@ export async function writeWordDocument(request: string, source: WordSource, opt
   const write = (previous: WordContent | undefined, extra: Record<string, unknown> = {}, correction = "") => requestDeepSeekChatJson({
     subject: `${format === "pdf" ? "PDF" : "Word"} document`, task: "document", disableThinking: true, signal: limit(55_000), system: system + correction,
     input: JSON.stringify({ request: request.slice(0, 4000), currentDate: source.currentDate, ...(charts ? { charts } : {}), ...(previous ? { previousDocument: readable(previous, list) } : {}),
-      ...(source.conversation?.length ? { conversation: source.conversation } : {}), ...(source.evidence ? { sourceText: source.evidence } : {}), ...extra }),
+      ...(source.conversation?.length ? { conversation: source.conversation } : {}), ...(source.evidence ? { sourceText: source.evidence } : {}), ...(source.solution ? { solution: source.solution } : {}), ...extra }),
     validate(value) {
       const action = record(value) ? string(value.action) : "";
       if (action === "other" && !options.explicit) return null;

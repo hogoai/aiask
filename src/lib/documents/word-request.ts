@@ -9,11 +9,12 @@ import { generatedFileDownloadName } from "./generated-file-types";
 import { generateDocumentFile } from "./document-file";
 import { addUsage } from "./slides-generation";
 import { writeWordDocument } from "./word-generation";
+import { asksToCorrect, looksLikeExercise, notSolved, solveExercise } from "./exercise-solution";
 import { classifyAnalysisIntent, mentionsChart } from "../analysis/analysis-contracts";
 import { chartsForFile } from "../analysis/analysis-request";
 import { emailPlainText, isEmailSnapshot } from "../email/email-contracts";
 import { deckPlainText, isSlideSnapshot } from "./slides-contracts";
-import { isWordSnapshot, requestsCurrentFile, requestsExport, wordFormat, wordPlaceholders, type DocumentFormat, type WordContent, type WordIntent, type WordRequirement, type WordSnapshot } from "./word-contracts";
+import { isWordSnapshot, requestsCurrentFile, requestsExport, wordFormat, wordPlainText, wordPlaceholders, type DocumentFormat, type WordContent, type WordIntent, type WordRequirement, type WordSnapshot } from "./word-contracts";
 
 type Supabase = Awaited<ReturnType<typeof createClient>>;
 type Language = "en" | "zh" | "de";
@@ -206,10 +207,17 @@ export async function answerWordRequest(input: {
   const shown = latest?.metadata;
   const chartsShown = Boolean(shown?.dataAnalysis) || (isSlideSnapshot(shown?.slideDeck) && shown.slideDeck.content.slides.some(slide => slide.layout === "chart"));
   const analysis = wantsChart || chartsShown ? await chartsForFile({ ...input, access }, messages, wantsChart, { document: previous?.content }) : null;
-  const result = await writeWordDocument(question, { previous: previous?.content, conversation, evidence, currentDate: input.currentDate,
+  // A new version is solved again only if the message itself is about the calculation.
+  const material = previous ? `${wordPlainText(previous.content)}\n\n${evidence}` : [evidence, ...conversation.filter(message => message.role === "user").map(message => message.content)].join("\n\n");
+  const solved = !analysis && (intent || asksToCorrect(question)) && looksLikeExercise(question, previous ? "" : material) ? await solveExercise({ request: question, material, deadline, signal: input.signal }) : null;
+  const result = await writeWordDocument(question, { previous: previous?.content, conversation, evidence, solution: solved?.solution, currentDate: input.currentDate,
     ...(analysis ? { charts: analysis.charts, chartsRequired: analysis.fresh || (!previous && chartsShown) } : {}) },
     { explicit: intent === "write", deadline, signal: input.signal, format });
   if (!result) return null;
+  if (solved) {
+    result.usage = addUsage(result.usage, solved.usage);
+    if (!solved.solution) result.requirements = [...result.requirements.slice(0, 9), notSolved(language)];
+  }
   if (analysis) for (const source of analysis.sources) if (!sources.some(item => item.id === source.id)) sources.push(source);
 
   // A document in another format is a separate file in Files, not a new version of the first.
