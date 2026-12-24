@@ -4,7 +4,7 @@ import type { ModelUsage } from "../ai/contracts";
 import { AIProviderError } from "../ai/openai";
 import { spreadsheetLanguage } from "../documents/conversation-context";
 import { loadPersistentDocumentContext, trustedDocumentContextText } from "../documents/persistent-context";
-import { analyzeParts, readPrivateSource } from "../documents/vision";
+import { originalsText } from "../documents/originals";
 import { isWordSnapshot, wordPlainText } from "../documents/word-contracts";
 import { deckPlainText, isSlideSnapshot } from "../documents/slides-contracts";
 import { WordRequestError } from "../documents/word-request";
@@ -53,7 +53,7 @@ export function emailAnswer(snapshot: EmailSnapshot, language: Language, { unmet
  */
 export async function answerEmailRequest(input: {
   supabase: Supabase; userId: string; question: string; intent: EmailIntent | null; conversationId: string; continued: boolean;
-  requestMessageId: string; access: boolean; original?: string; now: Date; currentDate: string; startedAt: number; signal?: AbortSignal;
+  requestMessageId: string; access: boolean; originals?: readonly string[]; now: Date; currentDate: string; startedAt: number; signal?: AbortSignal;
 }): Promise<EmailReply | null> {
   const { supabase, userId, question, intent, access } = input;
   const language = spreadsheetLanguage(question);
@@ -77,13 +77,10 @@ export async function answerEmailRequest(input: {
 
   const sources: Array<{ id: string; title: string }> = [];
   let evidence = "";
-  if (input.original) {
-    const { data: row, error } = await supabase.from("documents").select("id,title").eq("user_id", userId).eq("id", input.original).maybeSingle();
-    if (error || !row) throw new WordRequestError(404, "document_not_found", "This private file is unavailable. Select it again.");
-    const { parts } = await readPrivateSource(supabase, userId, input.original, question);
-    evidence = parts.every(part => part.text && !part.jpeg) ? parts.map(part => part.text).join("\n\n")
-      : (await analyzeParts(parts, "Copy out the visible text of this original that is needed for the request below, word for word and in its original language, including names, addresses, reference numbers, dates and amounts. Mark unreadable text as unreadable. Do not carry out the request itself. Request: " + question.slice(0, 1200), undefined, [], true)).answer;
-    sources.push({ id: row.id, title: typeof row.title === "string" && row.title ? row.title : "Selected document" });
+  if (input.originals?.length) {
+    const read = await originalsText(supabase, userId, input.originals, question);
+    evidence = read.evidence;
+    sources.push(...read.sources);
   } else if (input.continued && access) {
     const restored = await loadPersistentDocumentContext(supabase, userId, input.conversationId, question, { includeRecent: true });
     if (restored.documents.length) {
