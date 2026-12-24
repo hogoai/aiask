@@ -300,7 +300,7 @@ test("slides are created, saved in Files, revised and downloaded", async t => {
 test("missed parts are repaired once, and what stays open is reported", async t => {
   const calls = model(t, { action: "create", deck }, { requirements: [{ text: "配图", met: false, note: "暂不支持图片" }], unsupported: [{ quote: "Wenig Wartung", replacement: "", about: "维护少" }] },
     { action: "revise", deck }, { requirements: [{ text: "配图", met: false, note: "暂不支持图片" }], unsupported: [{ quote: "Wenig Wartung", replacement: "", about: "维护少" }] });
-  const result = await (await send("做一份带配图的PPT")).json();
+  const result = await (await send("做一份带配图的德语PPT")).json();
   assert.equal(calls.length, 4);
   assert.deepEqual(calls[2].input.leaveOut, ["维护少"]);
   assert.match(result.answer, /没有完成：\n- 配图：暂不支持图片/);
@@ -324,11 +324,26 @@ test("a Word document in the conversation can be turned into slides, and slides 
 
 test("an unrelated message after slides stays ordinary chat", async t => {
   const calls = model(t, { action: "create", deck }, { requirements: [met("PPT")], unsupported: [] }, { action: "other" });
-  const created = await (await send("做一份PPT")).json();
+  const created = await (await send("做一份德语PPT")).json();
   const { answerSlidesRequest } = slidesRequest;
   assert.equal(await answerSlidesRequest({ supabase: client, userId: owner, question: "谢谢，今天天气怎么样？", intent: null, conversationId: created.conversationId, continued: true,
     requestMessageId: crypto.randomUUID(), access: true, now: new Date(), currentDate: "2026-12-23", startedAt: Date.now() }), null);
   assert.equal(calls.length, 3);
   const result = await (await send("你能做PPT吗？")).json();
   assert.match(result.answer, /暂不支持图片/);
+});
+
+test("a Chinese request is not answered with a German presentation", async t => {
+  const german = { action: "create", deck: { title: "销售", language: "de", slides: [{ layout: "cover", title: "Umsatz", text: "" }, { layout: "bullets", title: "Der Umsatz steigt", items: ["Januar", "Februar"] }] } };
+  const chinese = { action: "create", deck: { title: "销售", language: "zh", slides: [{ layout: "cover", title: "销售额", text: "" }, { layout: "bullets", title: "销售额上升", items: ["一月", "二月"] }] } };
+  const checked = { requirements: [{ text: "PPT", met: true, note: "" }], unsupported: [] };
+  const calls = model(t, german, chinese, checked);
+  const body = await (await send("做一份关于销售的 PPT")).json();
+  assert.equal(body.slideDeck.content.slides[1].title, "销售额上升", JSON.stringify(body).slice(0, 400));
+  assert.equal(calls.length, 3);
+  // A named language is respected without asking again.
+  const more = model(t, german, checked);
+  const named = await (await send("用德语做一份关于销售的 PPT")).json();
+  assert.equal(named.slideDeck.content.slides[1].title, "Der Umsatz steigt");
+  assert.equal(more.length, 2);
 });
