@@ -3,7 +3,7 @@ import "server-only";
 import * as XLSX from "xlsx";
 import JSZip from "jszip";
 import type { PersistedDocumentAnalysis } from "./conversation-context";
-import { parseDocumentLineAmount as parseSourceLineAmount, validateDocumentLineItems } from "./financial-consistency";
+import { lineItemsGap, parseDocumentLineAmount as parseSourceLineAmount, validateDocumentLineItems } from "./financial-consistency";
 import { add, decimalNumber, formatDecimal, parseCurrencyAmount, roundCurrency, subtract, validateFinancialValues } from "../tools/calculator";
 import { isSpreadsheetExportSnapshot, type InvoiceExportField, type InvoiceExportLine, type InvoiceExportRecord, type SpreadsheetColumnSpec,
   type SpreadsheetColumnType, type SpreadsheetExportSnapshot, type SpreadsheetPreview, type SpreadsheetWorkbookSpec } from "./spreadsheet-contracts";
@@ -111,8 +111,6 @@ function warningsFor(document: PersistedDocumentAnalysis, record: InvoiceExportR
       if (validation.calculatedLineTotal.coefficient !== validation.printedLineTotal.coefficient)
         warnings.push("The calculated quantity × unit-price total differs from the sum of printed line amounts. Printed source values were preserved.");
     }
-    if (record.grossAmount !== null && validation.lineGrossMatches === false)
-      warnings.push("The printed line-item total differs from the extracted gross amount. Check for discounts, deposits, returns, rounding or omitted lines; source values were preserved.");
   }
   const outstanding = parseCurrencyAmount(record.outstandingAmount);
   const gross = parseCurrencyAmount(record.grossAmount);
@@ -142,6 +140,26 @@ function warningsFor(document: PersistedDocumentAnalysis, record: InvoiceExportR
   return warnings;
 }
 
+const lineItemsNote = {
+  missing: {
+    en: (title: string) => `"${title}": the line items could not be read. Please add them from the original.`,
+    zh: (title: string) => `“${title}”：没有读出商品明细，请对照原件补上。`,
+    de: (title: string) => `„${title}“: Die Positionen konnten nicht gelesen werden. Bitte aus dem Original ergänzen.`,
+  },
+  difference: {
+    en: (title: string) => `"${title}": the line items add up to neither the net nor the gross amount. A line may be missing or misread; please compare them with the original.`,
+    zh: (title: string) => `“${title}”：商品明细的合计与未税金额、总金额都对不上，可能漏了行或读错了金额，请对照原件核对。`,
+    de: (title: string) => `„${title}“: Die Summe der Positionen passt weder zum Netto- noch zum Bruttobetrag. Eventuell fehlt eine Position oder ein Betrag ist falsch gelesen; bitte mit dem Original vergleichen.`,
+  },
+};
+
+/** The amount of a single row made from the invoice fields. A document total is no line amount unless it equals quantity × unit price. */
+function singleRowAmount(record: InvoiceExportRecord) {
+  const { quantity, unitPrice, netAmount, grossAmount } = record;
+  if (quantity === null || unitPrice === null) return netAmount ?? grossAmount;
+  return [netAmount, grossAmount].find(total => total !== null && Math.abs(total - quantity * unitPrice) < 0.005) ?? null;
+}
+
 export function buildInvoiceExport(documents: readonly PersistedDocumentAnalysis[], now = new Date(), language: "en" | "zh" | "de" = "en"): SpreadsheetExportSnapshot | null {
   if (!documents.length || documents.some(document => !document.exists || !document.id ||
     (!Object.keys(document.fields).length && !document.lineItems.length))) return null;
@@ -149,6 +167,7 @@ export function buildInvoiceExport(documents: readonly PersistedDocumentAnalysis
   const lines: InvoiceExportLine[] = [];
   const fields: InvoiceExportField[] = [];
   const warnings: string[] = [];
+  const lineNotes: string[] = [];
 
   for (const document of documents) {
     const type = value(document.fields, "document type", "type");
@@ -183,7 +202,7 @@ export function buildInvoiceExport(documents: readonly PersistedDocumentAnalysis
         quantity: parseQuantity(item.quantity), unitPrice: parseDocumentAmount(item.unitPrice ?? ""),
         amount: parsedLineAmount.amount, ...(parsedLineAmount.ambiguousSourceText ? { ambiguousSourceText: parsedLineAmount.ambiguousSourceText } : {}) };
     }) : record.description ? [{ document: record.document, invoiceNumber: record.invoiceNumber,
-      description: record.description, quantity: record.quantity, unitPrice: record.unitPrice, amount: record.netAmount ?? record.grossAmount }] : [];
+      description: record.description, quantity: record.quantity, unitPrice: record.unitPrice, amount: singleRowAmount(record) }] : [];
     const calculations = validateFinancialValues({ lines: rawLines.map(item => ({ quantity: item.quantity, unitPrice: item.unitPrice, printedAmount: item.amount })) });
     const lineValidation = validateDocumentLineItems(rawLines.map(item => ({ description: item.description,
       ...(item.quantity === null ? {} : { quantity: String(item.quantity) }),
@@ -217,6 +236,8 @@ export function buildInvoiceExport(documents: readonly PersistedDocumentAnalysis
     if (calculations.printedLineTotal) fields.push({ document: record.document, field: "Calculated line-item total",
       value: `${formatDecimal(calculations.printedLineTotal, 2)}${record.currency ? ` ${record.currency}` : ""}`,
       origin: "Calculated by AIASK", review: "Deterministic sum of printed line amounts. Printed source values were preserved." });
+    const gap = lineItemsGap(document.lineItems, document.fields);
+    if (gap === "missing" || gap === "difference") lineNotes.push(lineItemsNote[gap][language](document.title.slice(0, 120)));
     const documentWarnings = warningsFor(document, record, docLines);
     warnings.push(...documentWarnings.map(item => `${record.document}: ${item}`));
   }
@@ -224,7 +245,7 @@ export function buildInvoiceExport(documents: readonly PersistedDocumentAnalysis
   const date = now.toISOString().slice(0, 10).replace(/-/g, "");
   return { version: 1, kind: "invoice", language, fileName: `AIASK-invoice-summary-${date}.xlsx`,
     sourceDocumentIds: [...new Set(documents.map(document => document.id))], records, lineItems: lines,
-    fields, warnings: [...new Set(warnings)].slice(0, 20) };
+    fields, warnings: [...new Set([...lineNotes, ...warnings])].slice(0, 20) };
 }
 
 const leftOutNote = {

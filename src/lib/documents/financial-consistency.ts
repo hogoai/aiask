@@ -1,4 +1,4 @@
-import { decimalNumber, formatDecimal, lineItemTotal, parseCurrencyAmount, roundCurrency, subtract } from "../tools/calculator";
+import { add, decimalNumber, formatDecimal, lineItemTotal, parseCurrencyAmount, roundCurrency, subtract } from "../tools/calculator";
 
 export type SourceLineItem = { description: string; quantity?: string; unitPrice?: string; amount?: string };
 export type LineValidationStatus = "matches" | "discrepancy" | "rounding" | "possible-adjustment" | "incomplete";
@@ -70,6 +70,31 @@ export function documentLineItemsNeedReanalysis(items: readonly SourceLineItem[]
     const parsed = printed === null ? null : parseCurrencyAmount(printed);
     return parsed !== null && roundCurrency(parsed).coefficient > grossMinor;
   });
+}
+
+/**
+ * What is wrong with the line items of an invoice as a whole: none were read,
+ * a row has no amount, or their sum is neither the net nor the gross amount.
+ * null also means that no printed total is available for a comparison.
+ */
+export function lineItemsGap(items: readonly SourceLineItem[], fields: Record<string, string>): "missing" | "incomplete" | "difference" | null {
+  const totals = [fields["net amount"] ?? fields.subtotal, fields["gross amount"] ?? fields.total ?? fields.amount]
+    .map(raw => parseCurrencyAmount(raw)).filter(total => total !== null).map(total => roundCurrency(total).coefficient);
+  if (!totals.length) return null;
+  if (!items.length) return "missing";
+  let sum = roundCurrency({ coefficient: BigInt(0), scale: 0 });
+  for (const item of items) {
+    const printed = parseDocumentLineAmount(item.amount ?? "", item.quantity, item.unitPrice).amount;
+    const quantity = parseCurrencyAmount(item.quantity);
+    const unitPrice = parseCurrencyAmount(item.unitPrice);
+    const amount = printed !== null ? parseCurrencyAmount(printed) : quantity && unitPrice ? lineItemTotal(quantity, unitPrice) : null;
+    if (!amount) return "incomplete";
+    sum = add(sum, roundCurrency(amount));
+  }
+  const found = roundCurrency(sum).coefficient;
+  // Net prices rounded line by line may differ from the total by a few cents.
+  const tolerance = BigInt(Math.min(items.length, 5));
+  return totals.some(total => (found > total ? found - total : total - found) <= tolerance) ? null : "difference";
 }
 
 export function lineItemsMatch(left: readonly SourceLineItem[], right: readonly SourceLineItem[]) {

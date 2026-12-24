@@ -44,10 +44,27 @@ export async function readSeveral(supabase: Supabase, userId: string, ids: reado
   return { sources, files: read, partial: [...new Set(partial)] };
 }
 
-const copyRequest = (question: string) => "Copy out the visible text of this original that is needed for the request below, word for word and in its original language, including names, addresses, reference numbers, figures, dates and amounts. Mark unreadable text as unreadable. Do not carry out the request itself. Request: " + question.slice(0, 1200);
+/** Run one reading of private files, and once more if the model failed quickly. A timeout or a refused file is not repeated. */
+export async function readTwice<T>(read: () => Promise<T>): Promise<T> {
+  const started = Date.now();
+  try { return await read(); }
+  catch (error) {
+    if (!(error instanceof DocumentError) || ![422, 429, 502].includes(error.status) || Date.now() - started > 20_000) throw error;
+    console.warn("ai.document.read_again", { status: error.status, durationMs: Date.now() - started });
+    if (error.status === 429) await new Promise(resolve => setTimeout(resolve, 1500));
+    return read();
+  }
+}
+
+const copyRequest = (question: string) => [
+  "Copy out the visible text of this original that is needed for the request below, word for word and in its original language, including names, addresses, reference numbers, figures, dates and amounts. Mark unreadable text as unreadable.",
+  "Copy formulas symbol for symbol. Look at every coefficient, sign and exponent on its own, and never make similar parts of a formula equal. If a formula does not agree with the results or labels in the same original, look again, and name the disagreement if it remains.",
+  "If the original shows a plot, diagram, drawing or photo, also describe what it shows: axes, curves, marked points, labels, values and how they belong together.",
+  "Do not carry out the request itself. Request: " + question.slice(0, 1200),
+].join(" ");
 async function partsText(parts: SourcePart[], question: string) {
   return parts.every(part => part.text && !part.jpeg) ? parts.map(part => part.text).join("\n\n")
-    : (await analyzeParts(parts, copyRequest(question), undefined, [], true)).answer;
+    : (await readTwice(() => analyzeParts(parts, copyRequest(question), undefined, [], true))).answer;
 }
 
 /** The text of the selected files, as the source for a document, slides or an email. */
@@ -58,7 +75,10 @@ export async function originalsText(supabase: Supabase, userId: string, ids: rea
     return { evidence: await partsText(parts, question), sources };
   }
   const { sources, files, partial } = await readSeveral(supabase, userId, ids);
-  const texts = await Promise.all(files.map(parts => partsText(parts, question)));
+  const texts = await Promise.all(files.map((parts, index) => partsText(parts, question).catch((error: unknown) => {
+    if (error instanceof DocumentError) throw new DocumentError(error.status, `${sources[index].title}: ${error.message}`);
+    throw error;
+  })));
   return { sources, evidence: texts.map((text, index) => `=== File ${index + 1} of ${ids.length}: ${sources[index].title} ===\n${text}${
     partial.includes(sources[index].title) ? "\n[The rest of this file was not read.]" : ""}`).join("\n\n") };
 }
@@ -73,7 +93,8 @@ const TOGETHER = [
 export async function discussOriginals(supabase: Supabase, userId: string, ids: readonly string[], question: string,
   context?: AIASKContext, history: PartnerFollowUpMessage[] = []) {
   const { sources, files, partial } = await readSeveral(supabase, userId, ids);
-  const { answer, model, usage } = await analyzeParts(await fitImages(files.flat()), question, context, history, true, TOGETHER);
+  const parts = await fitImages(files.flat());
+  const { answer, model, usage } = await readTwice(() => analyzeParts(parts, question, context, history, true, TOGETHER));
   const names = partial.join(", ");
   const note = names && { zh: `说明：这些文件较长，只读取了开头部分：${names}。需要后面的内容时，请单独添加该文件并写明页码。`,
     de: `Hinweis: Von diesen längeren Dateien wurde nur der Anfang gelesen: ${names}. Füge die Datei für spätere Seiten einzeln an und nenne die Seite.`,

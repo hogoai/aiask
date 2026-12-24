@@ -230,6 +230,43 @@ for (const second of ["read again", "left out"]) test("several invoices become o
   assert.equal(saved.spreadsheetExport.warnings.some(note => /^未包含“Rechnung [12]”/.test(note)), !complete);
 });
 
+for (const failures of [1, 2]) test("a presentation from three pictures: one reading fails " + (failures === 1 ? "once and is repeated" : "twice and is reported"), async t => {
+  const ids = ["Blatt 1", "Blatt 2", "Blatt 3"].map(title => {
+    const id = store(title, "");
+    originals.set(id, { parts: [{ label: "Image", jpeg: Buffer.from(title) }], sourceBytes: Buffer.from(title) });
+    return id;
+  });
+  const second = Buffer.from("Blatt 2").toString("base64");
+  let failed = 0;
+  const readings = [];
+  let written;
+  t.mock.method(console, "info", () => {});
+  t.mock.method(console, "warn", () => {});
+  t.mock.method(global, "fetch", async (_url, init) => {
+    const picture = /base64,([^"]+)/.exec(init.body)?.[1];
+    if (picture) {
+      readings.push(picture);
+      return picture === second && failed < failures ? (failed++, reply("")) : reply("f(x,y) = (x²+2y²)·e^(−(x²+y²))");
+    }
+    if (!written) {
+      written = JSON.parse(JSON.parse(init.body).messages[1].content);
+      return reply({ action: "create", deck: { title: "极值", language: "zh", slides: [{ layout: "cover", title: "函数的极值", text: "学习展示" }, { layout: "bullets", title: "最大值是 2/e", items: ["在 (0,±1) 处取到"] }] }, verify: [] });
+    }
+    return reply({ requirements: [{ text: "PPT", met: true, note: "" }], unsupported: [] });
+  });
+  const response = await send("分析下这三幅图上的内容，并写成一个PPT的学习展示", undefined, together(ids));
+  const result = await response.json();
+  assert.equal(readings.length, 4, "only the failed picture is read again, and only once");
+  if (failures === 1) {
+    assert.equal(response.status, 200, JSON.stringify(result));
+    assert.equal(result.slideDeck.content.slides.length, 2);
+    assert.match(written.sourceText, /File 1 of 3: Blatt 1[\s\S]*File 2 of 3: Blatt 2 ===\nf\(x,y\)[\s\S]*File 3 of 3/);
+  } else {
+    assert.equal(response.status, 502);
+    assert.match(result.error.message, /^Blatt 2: /);
+    assert.equal(written, undefined);
+  }
+});
 test("large photos are made smaller together, and small ones stay unchanged", async () => {
   const noise = await sharp(Buffer.from(Uint8Array.from({ length: 2400 * 1800 * 3 }, () => Math.floor(Math.random() * 256))), { raw: { width: 2400, height: 1800, channels: 3 } }).jpeg({ quality: 90 }).toBuffer();
   const parts = [1, 2, 3].map(number => ({ label: String(number), jpeg: noise }));

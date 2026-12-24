@@ -5,7 +5,7 @@ import { AIProviderError, DeepSeekChatError, requestDeepSeekChatJson } from "../
 import { spreadsheetLanguage } from "../documents/conversation-context";
 import { generateSpreadsheetFile } from "../documents/invoice-export";
 import { loadPersistentSpreadsheetArtifact } from "../documents/persistent-context";
-import { readSeveral } from "../documents/originals";
+import { readSeveral, readTwice } from "../documents/originals";
 import { analyzeParts, readPrivateSource } from "../documents/vision";
 import { fitImages } from "../documents/visual-source";
 import { WordRequestError } from "../documents/word-request";
@@ -69,7 +69,7 @@ async function documentMaterial({ supabase, userId, question }: AnalysisInput, i
   const material = { source: { kind: "document" as const, id, name: typeof row.title === "string" && row.title ? row.title.slice(0, 240) : "Selected document" }, sourceDocumentIds: [id] };
   if (/excel|spreadsheet/.test(String(row.mime_type))) return { ...material, tables: usable(readWorkbook(sourceBytes)) };
   const text = parts.every(part => part.text && !part.jpeg) ? parts.map(part => part.text).join("\n\n")
-    : (await analyzeParts(parts, "Copy the table or figures needed for the request below as one Markdown table, exactly as printed, with column names, units and every row. Mark unreadable cells as unreadable. Do not calculate anything. Request: " + question.slice(0, 1200), undefined, [], true)).answer;
+    : (await readTwice(() => analyzeParts(parts, "Copy the table or figures needed for the request below as one Markdown table, exactly as printed, with column names, units and every row. Mark unreadable cells as unreadable. Do not calculate anything. Request: " + question.slice(0, 1200), undefined, [], true))).answer;
   const pasted = pastedMaterial(text);
   return { ...material, tables: pasted?.tables ?? [], ...(pasted ? {} : { text: text.slice(0, 12_000) }) };
 }
@@ -108,7 +108,8 @@ async function documentsMaterial(input: AnalysisInput, ids: readonly string[]): 
   const { files } = others.length > 1 ? await readSeveral(supabase, userId, others.map(row => row.id)) : { files: [(await readPrivateSource(supabase, userId, others[0].id, question)).parts] };
   const parts = files.flat();
   // One table for all of them, so that receipts or pages can be compared with each other.
-  const text = (await analyzeParts(await fitImages(parts), "Copy the figures needed for the request below from all attached files into one single Markdown table, exactly as printed, with column names, units, every row, and one column that names the file. Mark unreadable cells as unreadable. Do not calculate anything. Request: " + question.slice(0, 1200), undefined, [], true)).answer;
+  const images = await fitImages(parts);
+    const text = (await readTwice(() => analyzeParts(images, "Copy the figures needed for the request below from all attached files into one single Markdown table, exactly as printed, with column names, units, every row, and one column that names the file. Mark unreadable cells as unreadable. Do not calculate anything. Request: " + question.slice(0, 1200), undefined, [], true))).answer;
   const pasted = pastedMaterial(text);
   if (!pasted && tables.length) throw new WordRequestError(422, "data_not_found", `No figures were found in ${others.map(row => row.title).join(", ")}. Remove it, or ask about these files separately.`);
   return { ...material, tables: [...tables, ...(pasted?.tables ?? []).map(table => ({ ...table, name: others.map(row => row.title).join(" + ").slice(0, 200) }))], ...(pasted ? {} : { text: text.slice(0, 12_000) }) };
