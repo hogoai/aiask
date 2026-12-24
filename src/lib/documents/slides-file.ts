@@ -5,7 +5,7 @@ import { HEAD_FONT, chartPalette, coverBoxes, coverPaint, decoration, palette, s
 import { chartKey } from "../analysis/chart-contracts";
 import { describeChart, groupTransform, readRose, roseShapes } from "./chart-shapes";
 import { chartWorkbook, chartXml, readChartXml } from "./slides-chart";
-import { BOX, BULLET_INDENT, CARD_PADDING, CELL_PADDING, CHART_FONT, CONTENT_CIRCLE, COVER_CIRCLES, DEFAULT_SIZE, ITEM_GAP, SLIDE_HEIGHT, SLIDE_WIDTH, STEP_CIRCLE, STEP_SPACE, fitSlide, lineHeight, type Box, type SlideFit } from "./slides-layout";
+import { BOX, BULLET_INDENT, CARD_PADDING, CELL_PADDING, CHART_FONT, CONTENT_CIRCLE, COVER_CIRCLES, DEFAULT_SIZE, ITEM_GAP, SLIDE_HEIGHT, SLIDE_WIDTH, STEP_CIRCLE, STEP_SPACE, fitSlide, type Box, type SlideFit } from "./slides-layout";
 import { rightAlignedColumns } from "./table-layout";
 import { wordRuns } from "./word-contracts";
 
