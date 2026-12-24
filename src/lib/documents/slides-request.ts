@@ -114,7 +114,9 @@ export async function answerSlidesRequest(input: {
   if (!result) return null;
   if (solved) {
     result.usage = addUsage(result.usage, solved.usage);
-    if (!solved.solution) result.requirements = [...result.requirements.slice(0, 9), notSolved(language)];
+    // Results that were calculated for this request are not facts that change over time.
+    if (solved.solution) result.verify = [];
+    else result.requirements = [...result.requirements.slice(0, 9), notSolved(language)];
   }
 
   if (analysis) for (const source of analysis.sources) if (!sources.some(item => item.id === source.id)) sources.push(source);
