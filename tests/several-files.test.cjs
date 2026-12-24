@@ -195,7 +195,7 @@ test("workbooks with the same columns are analysed as one table", async t => {
   assert.deepEqual(different.map(table => table.name), ["A · x", "B · x"]);
 });
 
-test("several invoices become one Excel file", async t => {
+for (const second of ["read again", "left out"]) test("several invoices become one Excel file, one first taken for a picture and " + second, async t => {
   process.env.AIASK_EXPERIMENTAL_SPREADSHEETS = process.env.NEXT_PUBLIC_AIASK_EXPERIMENTAL_SPREADSHEETS = "true";
   t.after(() => { delete process.env.AIASK_EXPERIMENTAL_SPREADSHEETS; delete process.env.NEXT_PUBLIC_AIASK_EXPERIMENTAL_SPREADSHEETS; });
   const photo = async (title, width) => {
@@ -208,21 +208,26 @@ test("several invoices become one Excel file", async t => {
   };
   const ids = [await photo("Rechnung 1", 300), await photo("Rechnung 2", 360)];
   const pictures = new Set();
+  let secondReads = 0;
   const invoice = (number, gross) => ({ kind: "document", summary: "Rechnung", fields: { documentType: "invoice", issuer: "Muster GmbH", invoiceNumber: number, invoiceDate: "01.12.2026", grossAmount: gross, currency: "EUR" } });
   t.mock.method(console, "info", () => {});
   t.mock.method(console, "warn", () => {});
   t.mock.method(global, "fetch", async (_url, init) => {
     const picture = /base64,([^"]+)/.exec(init.body)[1];
     pictures.add(picture);
-    return reply([...pictures].indexOf(picture) === 0 ? invoice("R-1", "119,00") : invoice("R-2", "238,00"));
+    if ([...pictures].indexOf(picture) === 0) return reply(invoice("R-1", "119,00"));
+    return reply(++secondReads === 2 && second === "read again" ? invoice("R-2", "238,00") : { kind: "photo", summary: "A sheet of paper" });
   });
   const response = await send("把这些发票转换成 Excel", undefined, together(ids));
   const result = await response.json();
   assert.equal(response.status, 200, JSON.stringify(result));
   const saved = db.ai_conversation_messages.find(row => row.role === "assistant").metadata;
   assert.ok(saved.spreadsheetExport, JSON.stringify(result));
-  assert.deepEqual(saved.spreadsheetExport.records.map(record => record.invoiceNumber).sort(), ["R-1", "R-2"]);
-  assert.deepEqual([...saved.spreadsheetExport.sourceDocumentIds].sort(), [...ids].sort());
+  assert.equal(secondReads, 2, "read once more, not more often");
+  const complete = second === "read again";
+  assert.deepEqual(saved.spreadsheetExport.records.map(record => record.invoiceNumber).sort(), complete ? ["R-1", "R-2"] : ["R-1"]);
+  assert.equal(saved.spreadsheetExport.sourceDocumentIds.length, complete ? 2 : 1);
+  assert.equal(saved.spreadsheetExport.warnings.some(note => /^未包含“Rechnung [12]”/.test(note)), !complete);
 });
 
 test("large photos are made smaller together, and small ones stay unchanged", async () => {
