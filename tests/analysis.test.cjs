@@ -79,7 +79,8 @@ Module._load = function (request, ...args) {
 };
 const { POST } = require("../src/app/api/ai/run/route.ts");
 const { GET: download } = require("../src/app/api/ai/conversations/[id]/slides/route.ts");
-const { classifyAnalysisIntent, isAnalysisSnapshot, mentionsChart } = require("../src/lib/analysis/analysis-contracts.ts");
+const { classifyAnalysisIntent, isAnalysisSnapshot, mentionsChart, sentenceFigures } = require("../src/lib/analysis/analysis-contracts.ts");
+const { answerAnalysisRequest } = require("../src/lib/analysis/analysis-request.ts");
 const { normalizePlan, runPlan } = require("../src/lib/analysis/compute.ts");
 const { numbersIn, parsePeriod, readPastedTable, readTable, readWorkbook } = require("../src/lib/analysis/table-data.ts");
 const { classifySlidesIntent } = require("../src/lib/documents/slides-contracts.ts");
@@ -339,4 +340,53 @@ test("a table on a slide becomes a chart, and later changes keep its figures", a
   const slide = third.slideDeck.content.slides[1];
   assert.deepEqual([slide.chart.type, slide.chart.series[0].values, slide.text], ["bar", [12, 30, 18], "绘画有 30 人"]);
   assert.equal(calls.length, 7);
+});
+
+test("charts are recognized in everyday wording, with figures in the sentence", () => {
+  for (const q of ["给我演示一个数字柱状图", "A B C D 分别 拥有 90 80 75 48， 请生成一个柱状比较图", "改成横向条形图 并生成直观图", "A 90，B 80，画个图", "苹果 3 个，梨 5 个，做一张对比图", "用柱状的图显示", "Visualize A 90 and B 80"])
+    assert.equal(classifyAnalysisIntent(q), "analyse", q);
+  for (const q of ["做一张对比图", "画个图", "画一个流程图，3个步骤，2个分支", "把这两张照片做成对比图", "画一张 2026 年的地图"]) assert.equal(classifyAnalysisIntent(q), null, q);
+  for (const [q, count] of [["A 90 B 80 C 75", 3], ["2026年1月到3月，前10名，画柱状图", 0], ["1月 100，2月 200", 2], ["2024: 300, 2025: 500", 2], ["做5页PPT，3张图", 0], ["只看大于50的", 0]]) assert.equal(sentenceFigures(q), count, q);
+});
+
+const scores = chart => ({ ...plan({ title: "数值对比", chart, groupBy: "名称", measures: ["数值"] }), data: { columns: ["名称", "数值"], rows: [["A", "90"], ["B", "80"], ["C", "75"], ["D", "48"]] } });
+test("figures in a sentence become a chart, and can be drawn differently", async t => {
+  const calls = model(t, scores("column"), scores("bar"));
+  const first = await (await send("A B C D 分别 拥有 90 80 75 48， 请生成一个柱状比较图")).json();
+  assert.deepEqual([first.dataAnalysis.charts[0].chart.type, first.dataAnalysis.charts[0].chart.series[0].values], ["column", [90, 80, 75, 48]], JSON.stringify(first));
+  const second = await (await send("改成横向条形图 并生成直观图", first.conversationId)).json();
+  assert.deepEqual([second.dataAnalysis.charts[0].chart.type, second.dataAnalysis.charts[0].chart.series[0].values], ["bar", [90, 80, 75, 48]]);
+  assert.equal(calls.length, 2);
+});
+
+test("figures written earlier in the conversation are used when a chart is asked for later", async t => {
+  const calls = model(t, scores("column"), scores("bar"));
+  const first = await (await send("A 90 B 80 C 75 D 48 画柱状图")).json();
+  // As in a conversation where the first answer was only text.
+  for (const row of db.ai_conversation_messages) if (row.role === "assistant") { delete row.metadata.dataAnalysis; row.metadata.generalChat = true; row.content = "xychart-beta"; }
+  const second = await (await send("改成横向条形图 并生成直观图", first.conversationId)).json();
+  assert.equal(second.dataAnalysis?.charts[0].chart.type, "bar", JSON.stringify(second));
+  assert.match(calls[1].input.sourceText, /A 90 B 80/);
+});
+
+test("an example chart uses made-up figures, says so, and can be changed", async t => {
+  const calls = model(t, plan({ title: "销量", chart: "bar", groupBy: "产品", measures: ["销量"] }));
+  const shown = await (await send("给我演示一个数字柱状图")).json();
+  assert.equal(calls.length, 0);
+  assert.ok(isAnalysisSnapshot(shown.dataAnalysis), JSON.stringify(shown));
+  assert.deepEqual([shown.dataAnalysis.charts[0].chart.type, shown.dataAnalysis.charts[0].chart.series[0].values], ["column", [90, 80, 75, 48]]);
+  assert.match(shown.answer, /虚构的演示数字/);
+  const bar = await (await send("改成条形图", shown.conversationId)).json();
+  assert.equal(bar.dataAnalysis.charts[0].chart.type, "bar");
+  for (const [q, type] of [["演示一个折线图", "line"], ["Show me an example pie chart", "pie"], ["Zeig mir ein Beispiel für ein Balkendiagramm", "bar"], ["演示一个玫瑰图", "column"]])
+    assert.equal((await (await send(q)).json()).dataAnalysis?.charts[0].chart.type, type, q);
+});
+
+test("a picture that is not a chart is left to the ordinary chat", async t => {
+  const calls = model(t, { action: "other" }, { action: "other" });
+  const ask = question => answerAnalysisRequest({ supabase: client, userId: owner, question, intent: classifyAnalysisIntent(question), conversationId: crypto.randomUUID(), continued: false,
+    requestMessageId: crypto.randomUUID(), access: true, now: new Date(), currentDate: "2026-12-24", startedAt: Date.now() });
+  assert.equal(await ask("画一张图：3只猫和2只狗在公园"), null);
+  assert.match((await ask("柱状图 3 4")).answer, /还没有找到/);
+  assert.equal(calls.length, 2);
 });
