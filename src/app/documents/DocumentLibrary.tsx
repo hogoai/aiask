@@ -92,6 +92,7 @@ export default function DocumentLibrary({
   const captureRequestId = useRef<string | null>(null);
   const selectedFileIdentity = useRef<string | null>(null);
   const captureAutoTitle = useRef<string | null>(null);
+  const addingFiles = useRef(false);
   const capturePreviewObjectUrl = useRef<string | null>(null);
   const supabaseConfigured = isSupabaseConfigured();
   const [accountReady, setAccountReady] = useState(!supabaseConfigured || (!ownerId && authState !== "loading"));
@@ -105,6 +106,8 @@ export default function DocumentLibrary({
   const [noteText, setNoteText] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const [filePreviewUrl, setFilePreviewUrl] = useState<string | null>(null);
+  /** Files saved together with the first one. Each keeps its id, so a retry never saves it twice. */
+  const [moreFiles, setMoreFiles] = useState<Array<{ file: File; id: string; photo: boolean }>>([]);
   const [saving, setSaving] = useState(false);
   const [busyMessage, setBusyMessage] = useState("");
   const [error, setError] = useState("");
@@ -276,10 +279,21 @@ export default function DocumentLibrary({
     setBusyMessage(file ? "Saving to your private library…" : "Saving your note…");
     const requestId = captureRequestId.current ?? crypto.randomUUID();
     captureRequestId.current = requestId;
+    const total = moreFiles.length + 1;
+    let saved = 0;
     try {
       const defaultTitle = captureOrigin === "camera" ? localPhotoTitle() : "";
-      const data = await savePrivateCapture(userId, file, classification, title || defaultTitle, noteText, requestId);
-      setDocuments(previous => [data as DocumentRecord, ...previous]);
+      const firstTitle = title.trim() || defaultTitle;
+      // A title typed by the user, or the date of a photo, is numbered. Other files keep their own names.
+      const typed = Boolean(title.trim()) && title.trim() !== captureAutoTitle.current;
+      for (const [index, item] of [{ file, id: requestId, photo: captureOrigin === "camera" }, ...moreFiles].entries()) {
+        if (total > 1) setBusyMessage(`Saving file ${index + 1} of ${total}…`);
+        const data = await savePrivateCapture(userId, item.file, classification,
+          index === 0 ? firstTitle : typed || item.photo ? `${(typed ? firstTitle : localPhotoTitle()).slice(0, 174)} (${index + 1})` : "", noteText, item.id);
+        saved++;
+        setDocuments(previous => [data as DocumentRecord, ...previous.filter(document => document.id !== data.id)]);
+      }
+      setMoreFiles([]);
       setTitle("");
       captureAutoTitle.current = null;
       setNoteText("");
@@ -295,9 +309,9 @@ export default function DocumentLibrary({
       if (cameraInput.current) cameraInput.current.value = "";
       if (galleryInput.current) galleryInput.current.value = "";
       setCaptureOpen(false);
-      setNotice("Saved to your private Letters & Documents library.");
+      setNotice(total > 1 ? `Saved ${total} files to your private Letters & Documents library.` : "Saved to your private Letters & Documents library.");
     } catch (saveError) {
-      setError(errorMessage(saveError, "This capture could not be saved."));
+      setError((saved ? `${saved} of ${total} files were saved. Save again to continue with the rest. ` : "") + errorMessage(saveError, "This capture could not be saved."));
     } finally {
       setSaving(false);
       setBusyMessage("");
@@ -305,12 +319,20 @@ export default function DocumentLibrary({
   }
 
   function handleFileSelection(event: ChangeEvent<HTMLInputElement>) {
-    const selected = event.target.files?.[0] ?? null;
+    const picked = [...event.target.files ?? []];
     event.currentTarget.value = "";
-    if (!selected) return;
-    const mimeType = documentMimeType(selected);
-    if (!mimeType) { setError("Choose a PDF, image, Excel (.xls or .xlsx), or Word (.doc or .docx) file."); return; }
-    if (selected.size < 1 || selected.size > MAX_DOCUMENT_BYTES) { setError("Choose a file larger than 0 bytes and no larger than 10 MB."); return; }
+    if (!picked.length) return;
+    const wrongType = picked.find(item => !documentMimeType(item));
+    if (wrongType) { setError(`${picked.length > 1 ? `“${wrongType.name}” cannot be saved. ` : ""}Choose a PDF, image, Excel (.xls or .xlsx), or Word (.doc or .docx) file.`); return; }
+    const wrongSize = picked.find(item => item.size < 1 || item.size > MAX_DOCUMENT_BYTES);
+    if (wrongSize) { setError(`${picked.length > 1 ? `“${wrongSize.name}” cannot be saved. ` : ""}Choose a file larger than 0 bytes and no larger than 10 MB.`); return; }
+    const adding = addingFiles.current && Boolean(file);
+    const extra = (adding ? picked : picked.slice(1)).map(item => ({ file: item, id: crypto.randomUUID(), photo: event.currentTarget.id === "document-camera" }));
+    const list = [...(adding ? moreFiles : []), ...extra];
+    if (list.length > 19) { setError("Save up to 20 files at a time."); return; }
+    setMoreFiles(list);
+    if (adding) { setError(""); return; }
+    const selected = picked[0];
     const identity = `${selected.name}\u0000${selected.size}\u0000${selected.lastModified}\u0000${selected.type}`;
     if (selectedFileIdentity.current !== identity) captureRequestId.current = null;
     selectedFileIdentity.current = identity;
@@ -330,6 +352,7 @@ export default function DocumentLibrary({
   }
 
   function removeCaptureFile() {
+    setMoreFiles([]);
     setFile(null);
     setCaptureOrigin(null);
     if (capturePreviewObjectUrl.current) URL.revokeObjectURL(capturePreviewObjectUrl.current);
@@ -549,9 +572,9 @@ export default function DocumentLibrary({
       <form id="document-capture-form" onSubmit={saveCapture}>
         {!file ? <>
           <div className="documents-file-choices" role="group" aria-label="Choose a capture source">
-            <button type="button" onClick={() => cameraInput.current?.click()} disabled={saving}><Camera size={17}/>Camera</button>
-            <button type="button" onClick={() => galleryInput.current?.click()} disabled={saving}><ImageIcon size={17}/>Gallery</button>
-            <button type="button" onClick={() => fileInput.current?.click()} disabled={saving}><UploadCloud size={17}/>Upload file</button>
+            <button type="button" onClick={() => { addingFiles.current = false; cameraInput.current?.click(); }} disabled={saving}><Camera size={17}/>Camera</button>
+            <button type="button" onClick={() => { addingFiles.current = false; galleryInput.current?.click(); }} disabled={saving}><ImageIcon size={17}/>Gallery</button>
+            <button type="button" onClick={() => { addingFiles.current = false; fileInput.current?.click(); }} disabled={saving}><UploadCloud size={17}/>Upload files</button>
           </div>
           <small className="documents-capture-hint">Camera prefers the rear camera on mobile. If camera capture is unavailable, choose an image file.</small>
         </> : <div className="documents-file-preview">
@@ -559,12 +582,20 @@ export default function DocumentLibrary({
             ? <PrivateDocumentImage src={filePreviewUrl} alt={`Preview of ${safeFileName(file.name)}`} />
             : <span className="documents-file-preview-icon"><FileText size={23}/></span>}
           <div className="documents-file-preview-meta"><strong>{safeFileName(file.name)}</strong><small>{readableSize(file.size)}</small></div>
-          {file.type.startsWith("image/") && <button type="button" onClick={() => cameraInput.current?.click()} disabled={saving}><Camera size={15}/>Retake</button>}
-          <button type="button" onClick={() => file.type.startsWith("image/") ? galleryInput.current?.click() : fileInput.current?.click()} disabled={saving}><UploadCloud size={15}/>{file.type.startsWith("image/") ? "Replace" : "Replace file"}</button>
-          <button type="button" className="documents-remove-file" onClick={removeCaptureFile} disabled={saving}><X size={15}/>Remove</button>
+          {!moreFiles.length && file.type.startsWith("image/") && <button type="button" onClick={() => { addingFiles.current = false; cameraInput.current?.click(); }} disabled={saving}><Camera size={15}/>Retake</button>}
+          {!moreFiles.length && <button type="button" onClick={() => { addingFiles.current = false; (file.type.startsWith("image/") ? galleryInput : fileInput).current?.click(); }} disabled={saving}><UploadCloud size={15}/>{file.type.startsWith("image/") ? "Replace" : "Replace file"}</button>}
+          <button type="button" className="documents-remove-file" onClick={removeCaptureFile} disabled={saving}><X size={15}/>{moreFiles.length ? "Remove all" : "Remove"}</button>
+          {moreFiles.length > 0 && <ul className="documents-more-files" aria-label="More files to save">{moreFiles.map(item => <li key={item.id}>
+            <span>{safeFileName(item.file.name)}</span><small>{readableSize(item.file.size)}</small>
+            <button type="button" aria-label={`Remove ${safeFileName(item.file.name)}`} onClick={() => setMoreFiles(list => list.filter(other => other.id !== item.id))} disabled={saving}><X size={14}/></button>
+          </li>)}</ul>}
+          <div className="documents-add-files">
+            {captureOrigin === "camera" && <button type="button" onClick={() => { addingFiles.current = true; cameraInput.current?.click(); }} disabled={saving}><Camera size={15}/>Take another photo</button>}
+            <button type="button" onClick={() => { addingFiles.current = true; fileInput.current?.click(); }} disabled={saving}><UploadCloud size={15}/>Add more files</button>
+          </div>
         </div>}
-        <input ref={fileInput} className="documents-picker-input" id="document-file" type="file" accept="application/pdf,image/jpeg,image/png,image/webp,.doc,.docx,.xls,.xlsx" onChange={handleFileSelection} tabIndex={-1} aria-hidden="true" disabled={saving} />
-        <input ref={galleryInput} className="documents-picker-input" id="document-gallery" type="file" accept="image/*" onChange={handleFileSelection} tabIndex={-1} aria-hidden="true" disabled={saving} />
+        <input ref={fileInput} className="documents-picker-input" id="document-file" type="file" multiple accept="application/pdf,image/jpeg,image/png,image/webp,.doc,.docx,.xls,.xlsx" onChange={handleFileSelection} tabIndex={-1} aria-hidden="true" disabled={saving} />
+        <input ref={galleryInput} className="documents-picker-input" id="document-gallery" type="file" multiple accept="image/*" onChange={handleFileSelection} tabIndex={-1} aria-hidden="true" disabled={saving} />
         <input ref={cameraInput} className="documents-picker-input" id="document-camera" type="file" accept="image/*" capture="environment" onChange={handleFileSelection} tabIndex={-1} aria-hidden="true" disabled={saving} />
         <details className="documents-capture-classification"><summary>Classification · optional</summary>
           <label htmlFor="document-classification">Document classification</label><select id="document-classification" value={classification} onChange={event => setClassification(event.target.value as DocumentClassification)}>{DOCUMENT_CLASSIFICATIONS.map(value => <option key={value} value={value}>{value}</option>)}</select>
@@ -577,7 +608,7 @@ export default function DocumentLibrary({
         {accountReady && (!userId || userId !== ownerId) && !error && isSupabaseConfigured() && <div className="documents-auth-help" role="status"><p>Sign in to save this capture. After signing in, choose the file again.</p><button type="button" onClick={() => router.push(`/login?next=${encodeURIComponent("/?view=documents&captureDocument=1")}`)}>Sign in to continue <ArrowRight size={13}/></button></div>}
         {error && <p className="storage-error" role="alert">{error}</p>}
       </form>
-      <div className="form-foot"><span>Maximum file size: 10 MB.</span><button className="button button-dark" type="submit" form="document-capture-form" disabled={saving || !userId || userId !== ownerId || (!file && (classification !== "Note & Idea" || !noteText.trim())) || Boolean(file && (!documentMimeType(file) || file.size < 1 || file.size > MAX_DOCUMENT_BYTES))}>{saving ? busyMessage || "Saving…" : "Save capture"}<ArrowRight size={14}/></button></div>
+      <div className="form-foot"><span>Maximum file size: 10 MB.</span><button className="button button-dark" type="submit" form="document-capture-form" disabled={saving || !userId || userId !== ownerId || (!file && (classification !== "Note & Idea" || !noteText.trim())) || Boolean(file && (!documentMimeType(file) || file.size < 1 || file.size > MAX_DOCUMENT_BYTES))}>{saving ? busyMessage || "Saving…" : moreFiles.length ? `Save ${moreFiles.length + 1} files` : "Save capture"}<ArrowRight size={14}/></button></div>
     </section></div>, document.body)}
 
     {currentPreview && <div className="modal-backdrop" onClick={closePreview}><section className="document-preview-modal" role="dialog" aria-modal="true" aria-label={`Preview ${currentPreview.document.title}`} onClick={event => event.stopPropagation()}>
