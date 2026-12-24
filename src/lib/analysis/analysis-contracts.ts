@@ -33,16 +33,31 @@ export function isAnalysisSnapshot(value: unknown): value is AnalysisSnapshot {
 
 export type AnalysisIntent = "analyse" | "capability";
 // Flow charts and organisation charts show no figures.
-const CHART = String.raw`(?:(?:柱状|柱形|条形|折线|曲线|走势|趋势|饼|饼状|环形|圆环|玫瑰|堆叠|堆积|雷达|散点|面积|统计|数据)图表?|图表(?!示)|\b(?:bar|column|line|pie|donut|doughnut|rose|radar|scatter|area|stacked)[ -]?(?:charts?|graphs?|plots?|diagrams?)\b|\bcharts?\b|\bgraphs?\b|\b(?:balken|säulen|linien|kreis|torten|ring|kuchen)[ -]?diagramm(?:e|en|s)?\b|\bdiagramm(?:e|en|s)?\b)`;
+const CHART = String.raw`(?:(?:柱状?|柱形|条形|横条|直方|折线|曲线|走势|趋势|饼状?|环形|圆环|玫瑰|堆叠|堆积|雷达|散点|面积|统计|数据)(?:的|型|式)?(?:比较|对比|分析|统计|数据|堆叠|堆积|走势|趋势|直观)?图表?|图表(?!示)|\b(?:bar|column|line|pie|donut|doughnut|rose|radar|scatter|area|stacked)[ -]?(?:charts?|graphs?|plots?|diagrams?)\b|\bcharts?\b|\bgraphs?\b|\b(?:balken|säulen|linien|kreis|torten|ring|kuchen)[ -]?diagramm(?:e|en|s)?\b|\bdiagramm(?:e|en|s)?\b)`;
 const DATA = String.raw`(?:数据|表格|报表|工作表|excel|xlsx?|csv|销售|销量|销售额|营业额|收入|支出|开支|费用|业绩|订单|流水|库存|\bdata\b|\bdataset\b|\bspreadsheet\b|\bworksheet\b|\bsales\b|\brevenue\b|\bexpenses?\b|\bfigures\b|\bdaten\b|\btabelle\b|\bumsatz\w*|\bumsätze\b|\bverkaufs\w*|\bausgaben\b|\bzahlen\b)`;
 
 const drawn = (q: string) => new RegExp(CHART, "iu").test(q.replace(/(?:流程|组织|架构|结构|思维导|甘特)图表?|\b(?:flow|org|organi[sz]ation|gantt)[ -]?charts?\b|\b(?:fluss|ablauf|organisations)diagramm\w*/giu, " "));
 export const mentionsChart = (message: string) => drawn(message.normalize("NFKC"));
 
+/** How many figures a sentence gives as data. Years, months, ranks, pages and limits of a filter are not data. */
+export function sentenceFigures(message: string) {
+  const q = message.normalize("NFKC");
+  if (/大于|小于|超过|低于|高于|不足|至少|最多|以上|以下|\b(?:over|above|below|under|more than|less than|at least|at most|über|unter|mindestens|höchstens)\b/iu.test(q) && (q.match(/\d[\d.,]*/g) ?? []).length < 4) return 0;
+  return (q.replace(/(?:前|第|top|q|slide|folie)\s*\d+/giu, " ").replace(/\d+\s*(?:年|月|日|号|季度|页|张|幅|种颜色|slides?\b|pages?\b|folien\b|seiten\b)/giu, " ")
+    .replace(/\b20[0-3]\d(?:[-/.]\d{1,2}){0,2}\b(?!\s*[€$£¥%元万千个台人件])/gu, " ").match(/\d[\d.,]*/g) ?? []).length;
+}
+/** "Draw a comparison of A 90 and B 80": a picture is asked for, and there are figures for it. */
+const implied = (q: string) => sentenceFigures(q) >= 2 && !/流程图|组织图|架构图|结构图|导图|地图|平面图|图片|照片|截图/u.test(q) &&
+  /(?:比较|对比|直观|可视化)图|画[^，。,.;；\n]{0,8}图(?!片|像|标|书|纸|案)|可视化|\bvisuali[sz]e\b|\bvisualisier\w*/iu.test(q);
+/** The figures may be for something else, so an answer without a chart is left to the ordinary chat. */
+export const onlyImpliesChart = (message: string) => { const q = message.normalize("NFKC"); return !drawn(q) && implied(q); };
+/** A chart that only shows what one looks like. */
+export const asksForExample = (message: string) => /演示(?!文稿|文档)|示范|示例|样例|范例|举个?例|例子|虚构|随便|\b(?:demo|sample|example|dummy|beispiel\w*|muster)\b/iu.test(message.normalize("NFKC"));
+
 /** A request to calculate with a table or to draw a chart from figures. */
 export function classifyAnalysisIntent(message: string): AnalysisIntent | null {
   const q = message.normalize("NFKC").trim();
-  const chart = drawn(q);
+  const chart = drawn(q) || implied(q);
   const analyse = /(?:分析|统计|对比分析|数据透视)(?!师|学|报告的)|\b(?:analy[sz]e|analysis of|evaluate|break down)\b|\b(?:analysier\w*|auswert\w*|werte)\b/iu.test(q);
   if (!chart && !(analyse && new RegExp(DATA, "iu").test(q))) return null;
   if (/^(?:你|您|aiask)?.{0,6}(?:能|可以|会|支持).{0,8}(?:画|做|生成|制作|分析).{0,12}(?:吗|么)\s*[?？]*$/iu.test(q) && !/这|把|我的|按|\d/.test(q) ||
