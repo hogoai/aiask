@@ -230,7 +230,7 @@ for (const second of ["read again", "left out"]) test("several invoices become o
   assert.equal(saved.spreadsheetExport.warnings.some(note => /^未包含“Rechnung [12]”/.test(note)), !complete);
 });
 
-for (const failures of [1, 2]) test("a presentation from three pictures: one reading fails " + (failures === 1 ? "once and is repeated" : "twice and is reported"), async t => {
+for (const failures of [0, 1, 2]) test("a presentation of an exercise in three pictures: " + ["the solution fails and the answer says so", "one reading fails once and is repeated", "one reading fails twice and is reported"][failures], async t => {
   const ids = ["Blatt 1", "Blatt 2", "Blatt 3"].map(title => {
     const id = store(title, "");
     originals.set(id, { parts: [{ label: "Image", jpeg: Buffer.from(title) }], sourceBytes: Buffer.from(title) });
@@ -240,6 +240,7 @@ for (const failures of [1, 2]) test("a presentation from three pictures: one rea
   let failed = 0;
   const readings = [];
   let written;
+  let solving;
   const rules = [];
   t.mock.method(console, "info", () => {});
   t.mock.method(console, "warn", () => {});
@@ -249,7 +250,13 @@ for (const failures of [1, 2]) test("a presentation from three pictures: one rea
       readings.push(picture);
       return picture === second && failed < failures ? (failed++, reply("")) : reply("f(x,y) = (x²+2y²)·e^(−(x²+y²))");
     }
-    rules.push(JSON.parse(init.body).messages[0].content);
+    const body = JSON.parse(init.body);
+    if (/^You solve exercises/.test(body.messages[0].content)) {
+      solving = body;
+      return reply(failures ? { exercise: true, solution: "(0,±1): 2/e; (±1,0): SADDLE" } : { exercise: true, solution: "" });
+    }
+    rules.push(body.messages[0].content);
+    if (written) assert.equal(JSON.parse(body.messages[1].content).solution, written.solution, "the check compares with the same solution");
     if (!written) {
       written = JSON.parse(JSON.parse(init.body).messages[1].content);
       return reply({ work: "NOT_SHOWN f(0,1) = 2/e", action: "create", deck: { title: "极值", language: "zh", slides: [{ layout: "cover", title: "函数的极值", text: "学习展示" }, { layout: "bullets", title: "最大值是 2/e", items: ["在 (0,±1) 处取到"] }] }, verify: [] });
@@ -258,10 +265,14 @@ for (const failures of [1, 2]) test("a presentation from three pictures: one rea
   });
   const response = await send("分析下这三幅图上的内容，并写成一个PPT的学习展示", undefined, together(ids));
   const result = await response.json();
-  assert.equal(readings.length, 4, "only the failed picture is read again, and only once");
-  if (failures === 1) {
+  assert.equal(readings.length, failures ? 4 : 3, "only the failed picture is read again, and only once");
+  if (failures < 2) {
     assert.equal(response.status, 200, JSON.stringify(result));
     assert.equal(result.slideDeck.content.slides.length, 2);
+    assert.equal(solving.thinking, undefined, "the solution is calculated with thinking");
+    assert.match(JSON.parse(solving.messages[1].content).material, /e\^\(−\(x²\+y²\)\)/);
+    assert.equal(written.solution, failures ? "(0,±1): 2/e; (±1,0): SADDLE" : undefined);
+    assert.equal(/未能自动核对[^]*没能单独验算/.test(JSON.stringify(result)), !failures);
     assert.doesNotMatch(JSON.stringify(result), /NOT_SHOWN/, "the calculation stays out of the answer and the file");
     assert.match(rules[0], /then solve it, also when the original shows no solution/);
     assert.match(rules[1], /every part is solved with steps and results/);
