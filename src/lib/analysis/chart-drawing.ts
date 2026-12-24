@@ -120,11 +120,19 @@ export function drawChart(chart: Chart, options: { width: number; height: number
   if (isRound(type)) {
     const values = series[0].values.map(value => value ?? 0);
     const whole = values.reduce((sum, value) => sum + value, 0);
-    const legend = Math.min(width * 0.56, Math.max(...categories.map((name, index) => measure(name, font) + measure(figure(values[index]), font))) + font * 4);
-    const radius = Math.min(height / 2 - font * 0.6, (width - legend - font * 2) / 2);
+    const shares = values.map(value => exactFigure(value / whole * 100, "%", language));
+    const size = (notes: string[]) => {
+      const legend = Math.min(width * 0.56, Math.max(...categories.map((name, index) => measure(name, font) + measure(notes[index], font))) + font * 4);
+      return { notes, legend, radius: Math.min(height / 2 - font * 0.6, (width - legend - font * 2) / 2) };
+    };
+    const HOLE = 0.48;
+    const usual = size(values.map(figure));
+    // In a narrow place the ring is thinner than its labels, so the list shows the shares. The figures are in the table below the chart.
+    const inRing = type !== "doughnut" || usual.radius * (1 - HOLE) >= Math.max(...shares.map(share => measure(share, font))) * 1.1;
+    const { notes, legend, radius } = inRing ? usual : size(shares);
     const cx = (width - legend - radius * 2 - font * 2) / 2 + radius;
     const cy = height / 2;
-    const inner = type === "doughnut" ? radius * 0.58 : 0;
+    const inner = type === "doughnut" ? radius * HOLE : 0;
     const point = (angle: number, r: number) => `${at(cx + Math.sin(angle) * r)},${at(cy - Math.cos(angle) * r)}`;
     const [outer, hole] = [at(radius), at(inner)];
     const row = Math.min(line * 1.5, height / categories.length);
@@ -142,9 +150,9 @@ export function drawChart(chart: Chart, options: { width: number; height: number
       // Two arcs each, so that a whole circle needs no special case.
       path(`M${point(from, radius)}A${outer},${outer} 0 0 1 ${half}A${outer},${outer} 0 0 1 ${point(to, radius)}${share > 0.9999 && !inner ? "Z" : back}`, { fill: fill(index), stroke: "#ffffff", width: 2 });
       const reach = inner ? (radius + inner) / 2 : radius * 0.66;
-      if (share >= 0.06) write(cx + Math.sin(middle) * reach, cy - Math.cos(middle) * reach, exactFigure(share * 100, "%", language), { color: "#ffffff", bold: true, anchor: "middle", middle: true });
+      if (inRing && share >= 0.06) write(cx + Math.sin(middle) * reach, cy - Math.cos(middle) * reach, shares[index], { color: "#ffffff", bold: true, anchor: "middle", middle: true });
       path(barPath(left, top + row * index + row / 2 - font * 0.4, font * 0.8, font * 0.8, "none"), { fill: fill(index) });
-      write(left + font * 1.3, top + row * (index + 0.5), shorten(categories[index], legend - font * 2 - measure(figure(value), font)), { middle: true, rest: figure(value) });
+      write(left + font * 1.3, top + row * (index + 0.5), shorten(categories[index], legend - font * 2 - measure(notes[index], font)), { middle: true, rest: notes[index] });
       zones.push({ x: left, y: top + row * index, w: width - left, h: row });
       anchors.push({ x: left, y: top + row * index });
       from = to;
