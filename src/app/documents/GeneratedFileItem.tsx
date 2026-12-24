@@ -4,6 +4,7 @@ import { useState, type FormEvent } from "react";
 import Link from "next/link";
 import { ArrowRight, Download, FileSpreadsheet, FileText, LoaderCircle, MessageCircle, Pencil, Presentation, Trash2, X } from "lucide-react";
 import { openGeneratedFile } from "../../lib/documents/generated-files-client";
+import { saveToDevice } from "../../lib/documents/save-to-device";
 import { GENERATED_FILE_LABELS, GENERATED_FILE_MIME_TYPES, MAX_GENERATED_FILE_TITLE, type GeneratedFile, type GeneratedFileGroup } from "../../lib/documents/generated-file-types";
 import type { SlideDeck } from "../../lib/documents/slides-contracts";
 import OfficeDocumentPreview from "./OfficeDocumentPreview";
@@ -13,17 +14,6 @@ const dateFormat = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyl
 
 function size(bytes: number) {
   return bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function saveToDevice(file: File) {
-  const url = URL.createObjectURL(file);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = file.name;
-  document.body.append(link);
-  link.click();
-  link.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export default function GeneratedFileItem({ group, onDelete, onRename }: {
