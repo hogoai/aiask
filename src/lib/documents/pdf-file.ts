@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { createCanvas, GlobalFonts, PDFDocument, type SKRSContext2D } from "@napi-rs/canvas";
+import { createCanvas, GlobalFonts, Path2D, PDFDocument, type SKRSContext2D } from "@napi-rs/canvas";
+import { CHART_MUTED, chartHeight, drawChart } from "../analysis/chart-drawing";
+import { chartColors } from "./chart-shapes";
 import { rightAlignedColumns } from "./table-layout";
 import { isWordContent, wordBlockTexts, wordRuns, type WordBlock, type WordContent } from "./word-contracts";
 
@@ -374,6 +376,45 @@ function layout(content: WordContent) {
     y += 9;
   }
 
+  /** The same drawing as in the chat, as lines and areas. Its labels repeat the figures and are not part of the running text. */
+  function chart(block: Extract<WordBlock, { type: "chart" }>) {
+    const font = Math.max(8, base * 0.86);
+    const height = Math.min(chartHeight(block.chart, WIDTH, font), (BOTTOM - MARGIN) * 0.82);
+    const label = (text: string, size: number, bold = false) => unit(glyphs(clean(text), bold), "", size);
+    flow(block.title, { bold: true, color: INK, before: 6, after: 6, keep: height + 6 });
+    const { marks } = drawChart(block.chart, { width: WIDTH, height, font, colors: chartColors("green"), language: content.language, measure: (text, size, bold) => label(text, size, bold).width });
+    if (height > room()) nextPage();
+    const target = open();
+    const write = (text: string, x: number, baseline: number, color: string, bold = false) => {
+      target.fillStyle = color;
+      for (const piece of label(text, font, bold).pieces) {
+        target.font = piece.font;
+        target.fillText(piece.text, x, baseline);
+        x += piece.width;
+      }
+      return x;
+    };
+    for (const mark of marks) {
+      if (mark.kind === "path") {
+        const shape = new Path2D(mark.d);
+        target.save();
+        target.translate(MARGIN, y);
+        target.lineJoin = "round";
+        if (mark.fill) { target.fillStyle = mark.fill; target.fill(shape); }
+        if (mark.stroke) { target.strokeStyle = mark.stroke; target.lineWidth = mark.width ?? 1; target.stroke(shape); }
+        target.restore();
+        continue;
+      }
+      const gap = mark.rest ? font * 0.6 : 0;
+      const width = label(mark.text, font, mark.bold).width + (mark.rest ? gap + label(mark.rest, font).width : 0);
+      const x = MARGIN + mark.x - (mark.anchor === "end" ? width : mark.anchor === "middle" ? width / 2 : 0);
+      const baseline = y + mark.y + (mark.middle ? font * 0.36 : 0);
+      const end = write(mark.text, x, baseline, mark.color, mark.bold);
+      if (mark.rest) write(mark.rest, end + gap, baseline, CHART_MUTED);
+    }
+    y += height + 12;
+  }
+
   if (content.showTitle) flow(content.title, { size: base + 9, bold: true, color: INK, after: 12, keep: 2 * base });
   for (const block of content.blocks) {
     if (block.type === "pagebreak") { if (page && !atTop()) finishPage(); }
@@ -381,6 +422,7 @@ function layout(content: WordContent) {
       before: [16, 12, 9][block.level - 1], after: 4, keep: 3 * base });
     else if (block.type === "paragraph") flow(block.text, { align: block.align });
     else if (block.type === "table") table(block);
+    else if (block.type === "chart") chart(block);
     else block.items.forEach((item, index) => flow(item, { indent: 28.35, marker: block.ordered ? `${index + 1}.` : "•", after: 3 }));
   }
   open();

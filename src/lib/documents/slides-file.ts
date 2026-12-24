@@ -1,6 +1,7 @@
 import JSZip from "jszip";
 import { SLIDE_COLORS, isSlideDeck, slideTexts, type Slide, type SlideColor, type SlideDeck, type SlideLayout } from "./slides-contracts";
 import { CHART_ACCENTS, chartKey } from "../analysis/chart-contracts";
+import { describeChart, groupTransform, readRose, roseShapes } from "./chart-shapes";
 import { chartWorkbook, chartXml, readChartXml } from "./slides-chart";
 import { BOX, BULLET_INDENT, CARD_PADDING, CELL_PADDING, CHART_FONT, CONTENT_CIRCLE, COVER_CIRCLES, DEFAULT_SIZE, ITEM_GAP, SLIDE_HEIGHT, SLIDE_WIDTH, STEP_CIRCLE, STEP_SPACE, fitSlide, type Box, type SlideFit } from "./slides-layout";
 import { rightAlignedColumns } from "./table-layout";
@@ -125,9 +126,12 @@ function table(slide: Extract<Slide, { layout: "table" }>, fit: SlideFit, langua
     fit.widths.map(width => `<a:gridCol w="${emu(width)}"/>`).join("")}</a:tblGrid>${rows.join("")}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>`;
 }
 
-const chartFrame = (title: string, box: Box) => `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="3" name="Chart" descr="${xml(title).replace(/\s+/g, " ")}"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr>${transform(box, "p")}<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="rId2"/></a:graphicData></a:graphic></p:graphicFrame>`;
+const chartFrame = ({ title, chart }: Extract<Slide, { layout: "chart" }>, box: Box) => `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="3" name="Chart" descr="${describeChart(title, chart)}"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr>${transform(box, "p")}<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="rId2"/></a:graphicData></a:graphic></p:graphicFrame>`;
+/** A rose has no native form. Its shapes are one group. */
+const roseGroup = ({ title, chart }: Extract<Slide, { layout: "chart" }>, { x, y, w, h }: Box, language: string, theme: SlideColor) =>
+  `<p:grpSp><p:nvGrpSpPr><p:cNvPr id="3" name="Rose chart" descr="${describeChart(title, chart)}"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr>${groupTransform(w, h, x, y)}</p:grpSpPr>${roseShapes(chart, { width: w, height: h, font: CHART_FONT, color: theme, language, format: "pptx" })}</p:grpSp>`;
 
-function slideXml(slide: Slide, language: string) {
+function slideXml(slide: Slide, language: string, theme: SlideColor) {
   const fit = fitSlide(slide);
   // The usual size comes from the layout. Only a smaller one is written on the slide.
   const at = (points: number, usual: number): TextStyle => points === usual ? {} : { size: points };
@@ -155,7 +159,8 @@ function slideXml(slide: Slide, language: string) {
     else if (slide.layout === "table") parts.push(table(slide, fit, language));
     else if (slide.layout === "chart") {
       const text = slide.text.trim();
-      parts.push(chartFrame(slide.title, text ? BOX.chart : BOX.chartOnly));
+      const box = text ? BOX.chart : BOX.chartOnly;
+      parts.push(slide.chart.type === "rose" ? roseGroup(slide, box, language, theme) : chartFrame(slide, box));
       if (text) parts.push(card(4, "Text", "rect", BOX.chartText, "<a:noFill/>", { left: 0, right: 0 }, paragraph(slide.text, language, { size: fit.text, color: "tx1", paragraph: '<a:pPr algn="l"/>' })));
     }
     else {
@@ -183,7 +188,7 @@ export async function generateSlidesFile(deck: SlideDeck, createdAt: string) {
   const relations = (path: string, targets: Array<[string, string]>) => add(path, `${HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${
     targets.map(([type, target], index) => `<Relationship Id="rId${index + 1}" Type="${type.startsWith("http") ? type : RELS + type}" Target="${target}"/>`).join("")}</Relationships>`);
   const noted = deck.slides.flatMap((slide, index) => slide.notes?.trim() ? [index + 1] : []);
-  const charts = deck.slides.flatMap((slide, index) => slide.layout === "chart" ? [index + 1] : []);
+  const charts = deck.slides.flatMap((slide, index) => slide.layout === "chart" && slide.chart.type !== "rose" ? [index + 1] : []);
   const count = deck.slides.length;
   const override = (path: string, type: string) => `<Override PartName="/${path}" ContentType="${type.includes("/") ? type : TYPES + type}+xml"/>`;
   const theme = "application/vnd.openxmlformats-officedocument.theme";
@@ -226,8 +231,8 @@ export async function generateSlidesFile(deck: SlideDeck, createdAt: string) {
   deck.slides.forEach((slide, index) => {
     const id = index + 1;
     const notes = slide.notes?.trim();
-    add(`ppt/slides/slide${id}.xml`, slideXml(slide, language));
-    relations(`ppt/slides/_rels/slide${id}.xml.rels`, [["slideLayout", `../slideLayouts/slideLayout${LAYOUTS.indexOf(slide.layout === "bullets" && fitSlide(slide).cards.length ? "stats" : slide.layout) + 1}.xml`], ...(slide.layout === "chart" ? [["chart", `../charts/chart${id}.xml`] as [string, string]] : []), ...(notes ? [["notesSlide", `../notesSlides/notesSlide${id}.xml`] as [string, string]] : [])]);
+    add(`ppt/slides/slide${id}.xml`, slideXml(slide, language, deck.color));
+    relations(`ppt/slides/_rels/slide${id}.xml.rels`, [["slideLayout", `../slideLayouts/slideLayout${LAYOUTS.indexOf(slide.layout === "bullets" && fitSlide(slide).cards.length ? "stats" : slide.layout) + 1}.xml`], ...(charts.includes(id) ? [["chart", `../charts/chart${id}.xml`] as [string, string]] : []), ...(notes ? [["notesSlide", `../notesSlides/notesSlide${id}.xml`] as [string, string]] : [])]);
     if (!notes) return;
     add(`ppt/notesSlides/notesSlide${id}.xml`, `${HEAD}<p:notes ${NS}><p:cSld><p:spTree>${GROUP}${notesPlaceholders(notes.replace(/\*\*/g, "").split("\n").map(line => paragraph(line, language)).join(""))}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:notes>`);
     relations(`ppt/notesSlides/_rels/notesSlide${id}.xml.rels`, [["notesMaster", "../notesMasters/notesMaster1.xml"], ["slide", `../slides/slide${id}.xml`]]);
@@ -269,7 +274,7 @@ export async function readSlidesFile(bytes: Uint8Array | ArrayBuffer): Promise<S
         return value ? [{ value, label: named(name, true).slice(1).join("\n") }] : [];
       }).flat();
       slides.push({ layout, title, stats, text: named("Text", true).join("\n"), ...extra });
-    } else if (layout === "chart") slides.push({ layout, title, chart: readChartXml(await part(`ppt/charts/chart${id}.xml`)), text: named("Text", true).join("\n"), ...extra });
+    } else if (layout === "chart") slides.push({ layout, title, chart: zip.file(`ppt/charts/chart${id}.xml`) ? readChartXml(await part(`ppt/charts/chart${id}.xml`)) : readRose(/ name="Rose chart" descr="([^"]*)"/.exec(source)?.[1] ?? ""), text: named("Text", true).join("\n"), ...extra });
     else if (layout === "columns") {
       const side = (name: string) => ({ heading: named(`${name} heading`).join("\n"), items: named(`${name} list`, true) });
       slides.push({ layout, title, left: side("Left"), right: side("Right"), ...extra });
