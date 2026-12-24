@@ -172,5 +172,14 @@
 .ch-analysis table { min-width: 0; }
 .ch-email .ch-word-actions a { display: inline-flex; align-items: center; gap: 6px; min-height: 38px; padding: 0 12px; border: 1px solid var(--edge); border-radius: 12px; background: var(--brand-faint); font-weight: 600; text-decoration: none; }
 .ch-email .ch-word-actions .ch-email-primary { background: var(--brand); border-color: var(--brand); color: #fff; }
+.ch-email .ch-word-actions button { display: inline-flex; align-items: center; gap: 6px; border-radius: 12px; }
+.ch-email-files { margin-top: 10px; }
+.ch-email-files ul { display: grid; gap: 6px; margin: 0 0 6px; padding: 0; list-style: none; }
+.ch-email .ch-email-files li { display: flex; align-items: center; gap: 8px; margin: 0; padding: 0 0 0 10px; border: 1px solid var(--edge); border-radius: 9px; color: var(--ink); font-size: 13px; }
+.ch-email-files li span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.ch-email-files li small { color: var(--muted); }
+.ch-email .ch-email-files li button { display: grid; place-items: center; width: 40px; min-height: 40px; padding: 0; border: 0; background: none; color: var(--muted); }
+.ch-email .ch-email-files .ch-email-link { display: inline-flex; align-items: center; gap: 6px; }
+.ch-email-files select { width: 100%; min-width: 0; min-height: 40px; padding: 0 10px; border: 1px solid var(--edge); border-radius: 9px; background: #fff; color: var(--ink); font: 16px var(--sans); }
 .ch-email > .ch-export-note { margin: 10px 0 0; }
 .ch-email > .ch-export-note:empty { display: none; }
