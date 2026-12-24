@@ -1,0 +1,342 @@
+const assert = require("node:assert/strict");
+const { test, beforeEach } = require("node:test");
+const { readFileSync } = require("node:fs");
+const Module = require("node:module");
+const ts = require("typescript");
+const JSZip = require("jszip");
+const XLSX = require("xlsx");
+const { NextRequest } = require("next/server");
+
+const load = Module._load;
+const loader = require.extensions[".ts"];
+const owner = crypto.randomUUID();
+const sheetId = crypto.randomUUID();
+let account = owner;
+let access = true;
+let clock = Date.now();
+let failNextReply = false;
+let workbook;
+const db = { documents: [], ai_conversations: [], ai_conversation_messages: [], generated_files: [] };
+const storedFiles = new Map();
+
+function pick(row, key) {
+  const [column, field, ...rest] = key.split(/->>?/);
+  return [field, ...rest].filter(Boolean).reduce((value, name) => value?.[name], row[column]);
+}
+const client = {
+  auth: { getUser: async () => ({ data: { user: { id: account, user_metadata: { aiask_workspace_access_v1: access } } } }) },
+  storage: { from: () => ({ upload: async (path, bytes) => { storedFiles.set(path, Buffer.from(bytes)); return { error: null }; } }) },
+  from(table) {
+    const filters = [];
+    let change, ordering, count, selected = "";
+    const commit = () => {
+      let rows = db[table].filter(row => row.user_id === account && filters.every(check => check(row)));
+      if (change) {
+        const { method, record } = change;
+        if (method === "update") rows.forEach(row => Object.assign(row, structuredClone(record)));
+        else {
+          if (method === "upsert" && failNextReply) { failNextReply = false; return { data: null, error: { code: "synthetic" } }; }
+          const existing = method === "upsert" && db[table].find(row => row.reply_to_message_id === record.reply_to_message_id);
+          const created = { id: crypto.randomUUID(), created_at: new Date(clock += 1000).toISOString(), ...structuredClone(record) };
+          if (existing) Object.assign(existing, { ...created, id: existing.id });
+          else db[table].push(created);
+          rows = [existing || created];
+        }
+      }
+      if (ordering) rows = [...rows].sort((a, b) => String(a[ordering.key]).localeCompare(String(b[ordering.key])) * ordering.direction);
+      rows = structuredClone(rows.slice(0, count));
+      const alias = /artifact_id:([^,]+)/.exec(selected)?.[1];
+      return { data: alias ? rows.map(row => ({ ...row, artifact_id: pick(row, alias) ?? null })) : rows, error: null };
+    };
+    return {
+      select(value = "") { selected = value; return this; },
+      insert(record) { change = { method: "insert", record }; return this; },
+      upsert(record) { change = { method: "upsert", record }; return this; },
+      update(record) { change = { method: "update", record }; return this; },
+      eq(key, value) { filters.push(row => pick(row, key) === value); return this; },
+      in(key, values) { filters.push(row => values.includes(row[key])); return this; },
+      not(key) { filters.push(row => pick(row, key) != null); return this; },
+      order(key, { ascending }) { ordering ??= { key, direction: ascending ? 1 : -1 }; return this; },
+      limit(size) { count = size; return this; },
+      then(resolve, reject) { return Promise.resolve().then(commit).then(resolve, reject); },
+      async maybeSingle() { const outcome = commit(); return { ...outcome, data: outcome.data?.[0] ?? null }; },
+      single() { return this.maybeSingle(); },
+    };
+  },
+};
+require.extensions[".ts"] = (mod, path) => mod._compile(ts.transpileModule(readFileSync(path, "utf8"), {
+  compilerOptions: { module: ts.ModuleKind.NodeNext, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
+}).outputText, path);
+Module._load = function (request, ...args) {
+  if (request === "server-only") return {};
+  if (request.endsWith("/supabase/config")) return { isSupabaseConfigured: () => true };
+  if (request.endsWith("/supabase/server")) return { createClient: async () => client };
+  if (request.endsWith("/ai/workspace-context")) return { AIWorkspaceContextError: class extends Error {},
+    buildAuthenticatedAIWorkspaceContext: async () => ({ snapshot: undefined, proactiveEnabled: false, receipt: undefined }) };
+  if (request.endsWith("/vision")) return { ...load.call(this, request, ...args),
+    readPrivateSource: async () => ({ parts: [{ label: "Private Office source text", text: "Monat | Produkt | Umsatz" }], sourceBytes: workbook }) };
+  return load.call(this, request, ...args);
+};
+const { POST } = require("../src/app/api/ai/run/route.ts");
+const { GET: download } = require("../src/app/api/ai/conversations/[id]/slides/route.ts");
+const { classifyAnalysisIntent, isAnalysisSnapshot, mentionsChart } = require("../src/lib/analysis/analysis-contracts.ts");
+const { normalizePlan, runPlan } = require("../src/lib/analysis/compute.ts");
+const { numbersIn, parsePeriod, readPastedTable, readTable, readWorkbook } = require("../src/lib/analysis/table-data.ts");
+const { classifySlidesIntent } = require("../src/lib/documents/slides-contracts.ts");
+const { generateSlidesFile, readSlidesFile, validateSlidesBytes } = require("../src/lib/documents/slides-file.ts");
+const { normalizeDeck } = require("../src/lib/documents/slides-generation.ts");
+Module._load = load;
+if (loader) require.extensions[".ts"] = loader;
+else delete require.extensions[".ts"];
+
+const met = text => ({ text, met: true, note: "" });
+const reply = value => Response.json({ choices: [{ finish_reason: "stop", message: { content: typeof value === "string" ? value : JSON.stringify(value) } }],
+  usage: { prompt_tokens: 10, completion_tokens: 20, total_tokens: 30 } });
+
+function model(t, ...answers) {
+  const calls = [];
+  t.mock.method(console, "info", () => {});
+  t.mock.method(console, "warn", () => {});
+  t.mock.method(global, "fetch", async (_url, init) => {
+    const body = JSON.parse(init.body);
+    calls.push({ system: body.messages[0].content, input: JSON.parse(body.messages[1].content), body });
+    assert.ok(answers.length, "unexpected model call");
+    return reply(answers.shift());
+  });
+  return calls;
+}
+function send(userMessage, conversationId, extra = {}) {
+  const { requestId = crypto.randomUUID(), context, headers } = extra;
+  return POST(new NextRequest("https://example.invalid/api/ai/run", {
+    method: "POST", headers: { "content-type": "application/json", "X-AIASK-Home": "1", ...headers },
+    body: JSON.stringify({ requestId, userMessage, partnerRole: "guide", expectedUserId: account, ...(context ? { context } : {}),
+      ...(conversationId ? { conversationId, mode: "follow_up", originalIdea: "Start", perspectiveContext: "", history: [{ role: "user", content: userMessage }] } : {}) }),
+  }));
+}
+function getFile(snapshot, change = {}) {
+  const { conversationId, requestMessageId, id } = { ...snapshot.artifact, ...change };
+  return download(new NextRequest(`https://example.invalid/slides?message=${requestMessageId}&artifact=${id}`), { params: Promise.resolve({ id: conversationId }) });
+}
+beforeEach(() => {
+  process.env.DEEPSEEK_API_KEY = "fixture";
+  account = owner;
+  access = true;
+  for (const table of Object.values(db)) table.length = 0;
+  storedFiles.clear();
+});
+
+const pasted = `月份 | 产品 | 数量 | 单价 | 金额
+2026-01 | 台灯 | 10 | 20 € | 200 €
+2026-01 | 书架 | 2 | 100 € | 200 €
+2026-02 | 台灯 | 15 | 20 € | 300 €
+2026-02 | 书架 | 1 | 100 € | 100 €
+2026-04 | 台灯 | 30 | 20 € | 600 €
+2026-04 | 书架 | 3 | 100 € | 300 €
+2026-04 | 书架 | 3 | 100 € | 300 €
+合计 | | 64 | | 2000 €`;
+const table = () => readTable(readPastedTable(pasted));
+const run = (chart, source = table(), language = "zh", extra = {}) => {
+  const { charts, notes } = runPlan(source, normalizePlan({ ...extra, charts: [chart] }), language);
+  return { ...charts[0], notes };
+};
+const file = rows => { const book = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(rows), "Umsatz"); return new Uint8Array(XLSX.write(book, { type: "array", bookType: "xlsx" })); };
+const byMonth = { title: "每月销售额", chart: "column", groupBy: "月份", period: "month", measures: ["金额"] };
+
+test("requests for an analysis are recognized without taking over other requests", () => {
+  for (const q of ["分析这份销售表", "按月份画柱状图", "把这些数据做成饼图", "统计一下每个月的支出", "画一个玫瑰图", "改成折线图", "Analyse this sales data", "Show the revenue as a bar chart", "Make a pie chart of my expenses",
+    "Erstelle ein Balkendiagramm", "Werte diese Tabelle aus", "Zeig den Umsatz als Liniendiagramm"]) assert.equal(classifyAnalysisIntent(q), "analyse", q);
+  for (const q of ["画一个流程图", "什么是柱状图？", "怎么做折线图", "How do I create a chart in Excel?", "提醒我明天分析销售数据", "分析一下这封信", "Remind me to update the chart", "做一个带图表的Excel，导出成 Excel", "把第3页改成柱状图", "Turn slide 3 into a chart", "今天天气怎么样", "Create an org chart"])
+    assert.equal(classifyAnalysisIntent(q), null, q);
+  for (const q of ["你能画柱状图吗？", "Can you make charts?", "Kannst du Diagramme erstellen?"]) assert.equal(classifyAnalysisIntent(q), "capability", q);
+  assert.ok(mentionsChart("把第3页改成柱状图"));
+  assert.equal(classifySlidesIntent("分析这份销售表，按月份画柱状图，找出增长最快的产品，做成 PPT"), "write");
+});
+
+test("figures and dates are read in German, English and Chinese notation", () => {
+  for (const [text, key] of [["2026-03", "2026-03"], ["03/2026", "2026-03"], ["März 2026", "2026-03"], ["2026年3月", "2026-03"], ["15.03.2026", "2026-03-15"], ["Q1 2026", "2026-Q1"], ["三月", "M03"], ["Mar 2026", "2026-03"]]) assert.equal(parsePeriod(text)?.key, key, text);
+  for (const text of ["台灯", "12", "Mayer"]) assert.equal(parsePeriod(text), null, text);
+  const german = readTable({ name: "", rows: [["Filiale", "Umsatz"], ["Nord", "1.234,50 €"], ["Süd", "2.000,00 €"], ["West", "n/a"], ["Ost", "50 $"]] });
+  assert.deepEqual(german.columns[1].numbers, [1234.5, 2000, null, null]);
+  assert.equal(german.columns[1].unit, "€");
+  assert.ok(german.issues.some(issue => issue.kind === "units"));
+  assert.ok(numbersIn("Umsatz 1.234,50 € und 30%").has(1234.5));
+});
+
+test("totals, shares, averages and growth are calculated by the program", () => {
+  const month = run(byMonth);
+  // The total row is left out, the duplicate counts and both are reported.
+  assert.deepEqual(month.chart.categories, ["2026年1月", "2026年2月", "2026年3月", "2026年4月"]);
+  assert.deepEqual(month.chart.series[0].values, [400, 400, null, 1200]);
+  assert.equal(month.chart.unit, "€");
+  assert.match(month.findings.join("\n"), /2,000/);
+  assert.match(month.findings.join("\n"), /\+200%/);
+  assert.ok(month.notes.some(note => /合计/.test(note)) && month.notes.some(note => /完全相同/.test(note)) && month.notes.some(note => /2026年3月/.test(note)));
+  const clean = run(byMonth, table(), "zh", { dropDuplicates: true });
+  assert.deepEqual(clean.chart.series[0].values, [400, 400, null, 900]);
+
+  const share = run({ chart: "pie", groupBy: "产品", measures: ["金额"], title: "占比" });
+  assert.deepEqual([share.chart.type, share.chart.categories, share.chart.series[0].values], ["pie", ["台灯", "书架"], [1100, 900]]);
+  assert.match(share.findings.join("\n"), /55%/);
+  assert.deepEqual(run({ chart: "bar", groupBy: "产品", measures: ["单价"], aggregate: "average", title: "单价" }).chart.series[0].values, [20, 100]);
+  assert.deepEqual(run({ chart: "bar", groupBy: "产品", measures: ["数量"], times: "单价", title: "销售额" }).chart.series[0].values, [1100, 900]);
+  assert.deepEqual(run({ chart: "bar", groupBy: "产品", measures: [], aggregate: "count", title: "记录" }).chart.series[0].values, [3, 4]);
+
+  const growth = run({ chart: "bar", groupBy: "产品", measures: ["金额"], show: "growth", over: "月份", period: "month", title: "增长" });
+  assert.deepEqual([growth.chart.categories, growth.chart.series[0].values, growth.chart.unit], [["台灯", "书架"], [200, 200], "%"]);
+  assert.match(growth.findings[0], /增长最快/);
+  const steps = run({ ...byMonth, show: "growth", filters: [{ column: "月份", op: "atMost", values: ["2026-02"] }] });
+  assert.deepEqual([steps.chart.categories, steps.chart.series[0].values], [["2026年2月"], [0]]);
+
+  const split = run({ ...byMonth, chart: "line", series: "产品" });
+  assert.deepEqual(split.chart.series.map(item => [item.name, item.values]), [["台灯", [200, 300, null, 600]], ["书架", [200, 100, null, 600]]]);
+  assert.deepEqual(run({ ...byMonth, period: "quarter" }).chart.series[0].values, [800, 1200]);
+});
+
+test("unsuitable plans are rejected or drawn in a form that fits", () => {
+  assert.throws(() => run({ ...byMonth, groupBy: "地区" }), /There is no column/);
+  assert.throws(() => run({ ...byMonth, measures: ["产品"] }), /has no numbers/);
+  assert.throws(() => run({ ...byMonth, filters: [{ column: "产品", op: "is", values: ["沙发"] }] }), /No row matches/);
+  const several = run({ ...byMonth, chart: "pie", series: "产品" });
+  assert.equal(several.chart.type, "column");
+  assert.ok(several.notes.some(note => /饼图/.test(note)));
+  const many = readTable({ name: "", rows: [["Ort", "Betrag"], ...Array.from({ length: 30 }, (_, index) => [`Ort ${index + 1}`, index + 1])] });
+  const pie = run({ chart: "pie", groupBy: "Ort", measures: ["Betrag"], title: "Orte" }, many, "de");
+  assert.equal(pie.chart.categories.at(-1), "Sonstige");
+  assert.equal(pie.chart.series[0].values.reduce((sum, value) => sum + value, 0), 465);
+  const bar = run({ chart: "column", groupBy: "Ort", measures: ["Betrag"], sort: "desc", title: "Orte" }, many, "de");
+  assert.deepEqual([bar.chart.type, bar.chart.categories.length, bar.chart.categories[0]], ["bar", 20, "Ort 30"]);
+  assert.match(bar.findings[0], /465/);
+  const wide = readTable({ name: "", rows: [["Produkt", "Jan 2026", "Feb 2026"], ["Lampe", 10, 20], ["Regal", 30, 15]] });
+  const grown = run({ chart: "bar", groupBy: "Produkt", measures: [wide.columns.find(column => column.type === "number").name], show: "growth", title: "W" }, wide, "de");
+  assert.deepEqual([grown.chart.categories, grown.chart.series[0].values], [["Lampe", "Regal"], [100, -50]]);
+});
+
+const charts = {
+  column: { type: "column", categories: ["Jan", "Feb & März", "Apr <neu>"], series: [{ name: "Umsatz", values: [1200.5, null, -300] }], unit: "€" },
+  several: { type: "column", categories: ["Jan", "Feb"], series: [{ name: "Nord", values: [1, 2] }, { name: "Süd", values: [3, 4] }], unit: "" },
+  line: { type: "line", categories: ["1月", "2月", "3月"], series: [{ name: "销售额", values: [10, 12.5, 30] }], unit: "万元" },
+  bar: { type: "bar", categories: ["A", "B"], series: [{ name: "Anteil", values: [60, 40] }], unit: "%" },
+  pie: { type: "pie", categories: ["A", "B", "Sonstige"], series: [{ name: "Betrag", values: [60, 30, 1] }], unit: "€" },
+  doughnut: { type: "doughnut", categories: ["A", "B"], series: [{ name: "Betrag", values: [6, 3] }], unit: "" },
+};
+test("charts in a presentation are native, editable and read back unchanged", async () => {
+  const deck = { title: "Diagramme", language: "de", color: "blue", slides: Object.entries(charts).map(([name, chart]) => ({ layout: "chart", title: name, chart, text: name === "bar" ? "" : "Wichtigster Befund" })) };
+  const bytes = await generateSlidesFile(deck, "2026-12-24T10:00:00.000Z");
+  await validateSlidesBytes(deck, bytes);
+  assert.deepEqual(Buffer.from(await generateSlidesFile(deck, "2026-12-24T10:00:00.000Z")), Buffer.from(bytes));
+  assert.deepEqual(await readSlidesFile(bytes), deck);
+  const changed = structuredClone(deck);
+  changed.slides[0].chart.series[0].values[0] = 1300;
+  await assert.rejects(validateSlidesBytes(changed, bytes), /missing part/);
+  const zip = await JSZip.loadAsync(bytes);
+  // Every axis includes zero, so that differences are not exaggerated.
+  assert.match(await zip.file("ppt/charts/chart3.xml").async("string"), /<c:orientation val="minMax"\/><c:min val="0"\/>/);
+  assert.doesNotMatch(await zip.file("ppt/charts/chart1.xml").async("string"), /<c:min /);
+  const book = XLSX.read(await zip.file("ppt/embeddings/chart1.xlsx").async("uint8array"), { type: "array" });
+  assert.deepEqual(XLSX.utils.sheet_to_json(book.Sheets.Sheet1, { header: 1 }).map(row => [...row].map(cell => cell ?? null)), [[null, "Umsatz"], ["Jan", 1200.5], ["Feb & März"], ["Apr <neu>", -300]]);
+});
+
+test("only calculated figures reach a chart slide, and missing figures are not shown large", () => {
+  const list = new Map([["chart1", { chart: charts.pie, title: "Anteile", findings: ["Insgesamt 91 €", "A liegt bei 60 €"] }]]);
+  const close = { layout: "closing", title: "Ende", text: "" };
+  const deck = slides => normalizeDeck({ deck: { title: "T", language: "de", slides } }, list, ["chart1"]);
+  const [good] = deck([{ layout: "chart", title: "A führt", chart: "chart1", text: "A liegt bei 60 €", chartType: "doughnut" }]).slides;
+  assert.deepEqual([good.chart.type, good.chart.series, good.text], ["doughnut", charts.pie.series, "A liegt bei 60 €"]);
+  const [bad] = deck([{ layout: "chart", title: "Um 75 % gestiegen", chart: "chart1", text: "A stieg auf 99 €" }]).slides;
+  assert.deepEqual([bad.title, bad.text], ["Anteile", "Insgesamt 91 €\nA liegt bei 60 €"]);
+  assert.deepEqual(deck([{ layout: "cover", title: "Start", text: "" }, close]).slides.map(slide => slide.layout), ["cover", "chart", "closing"]);
+  assert.throws(() => deck([{ layout: "chart", title: "X", chart: "chart7" }]), /There is no chart/);
+  assert.throws(() => normalizeDeck({ slides: [{ layout: "chart", title: "X", chart: { values: [1] } }] }), /There are no charts/);
+
+  const stats = value => normalizeDeck({ deck: { title: "T", language: "zh", slides: [{ layout: "stats", title: "数据", stats: value, text: "" }] } }).slides[0];
+  assert.deepEqual(stats([{ value: "约70场", label: "展会" }, { value: "[待补充]", label: "展馆面积" }]), { layout: "stats", title: "数据", stats: [{ value: "约70场", label: "展会" }], text: "展馆面积: [待补充]" });
+  assert.deepEqual(stats([{ value: "[待补充]", label: "展馆面积" }]).items, ["展馆面积: [待补充]"]);
+  assert.equal(stats([{ value: "三万", label: "参展商" }]).layout, "stats");
+});
+
+const plan = (...list) => ({ action: "analyse", title: "销售分析", charts: list, cannot: [] });
+test("pasted figures are analysed and changed", async t => {
+  const calls = model(t, plan(byMonth), plan({ ...byMonth, chart: "line" }));
+  const first = await (await send("分析这些销售数据，按月份画柱状图\n" + pasted)).json();
+  assert.ok(isAnalysisSnapshot(first.dataAnalysis), JSON.stringify(first));
+  assert.deepEqual(first.dataAnalysis.charts[0].chart.series[0].values, [400, 400, null, 1200]);
+  assert.match(first.answer, /数据说明/);
+  // The model sees columns and examples, and never does the sums.
+  assert.deepEqual(calls[0].input.tables[0].columns.map(column => column.type), ["time", "text", "number", "number", "number"]);
+  const second = await (await send("改成折线图", first.conversationId)).json();
+  assert.equal(second.dataAnalysis.charts[0].chart.type, "line");
+  assert.equal(calls[1].input.previousPlan.charts[0].groupBy, "月份");
+});
+
+test("an analysis becomes a presentation with the same figures", async t => {
+  const calls = model(t, plan(byMonth),
+    { action: "create", deck: { title: "销售", language: "zh", color: "blue", slides: [{ layout: "cover", title: "销售", text: "" }, { layout: "closing", title: "谢谢", text: "" }] } },
+    { requirements: [met("PPT")], unsupported: [{ quote: "每月销售额", replacement: "x", about: "x" }] });
+  const first = await (await send("分析这些销售数据，按月份画柱状图\n" + pasted)).json();
+  const result = await (await send("把图表做成 PPT", first.conversationId)).json();
+  assert.deepEqual(result.slideDeck.content.slides.map(slide => slide.layout), ["cover", "chart", "closing"]);
+  assert.deepEqual(result.slideDeck.content.slides[1].chart, first.dataAnalysis.charts[0].chart);
+  assert.equal(calls[1].input.charts[0].id, "chart1");
+});
+
+test("a selected workbook needs access, and one request can end in a presentation", async t => {
+  db.documents.push({ id: sheetId, user_id: owner, title: "Umsatz 2026", mime_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+  workbook = file([["Monat", "Produkt", "Umsatz"], ["2026-01", "Lampe", 100], ["2026-01", "Regal", 300], ["2026-02", "Lampe", 250], ["2026-02", "Regal", 330]]);
+  assert.equal(readWorkbook(workbook)[0].rows.length, 5);
+  const context = { selectedDocumentId: sheetId, readOriginal: true };
+  const growth = { title: "Wachstum", chart: "bar", groupBy: "Produkt", measures: ["Umsatz"], show: "growth", over: "Monat" };
+  const calls = model(t, plan(growth), plan(growth),
+    { action: "create", deck: { title: "Umsatz", language: "de", slides: [{ layout: "cover", title: "Umsatz", text: "" }, { layout: "chart", title: "Lampen wachsen am stärksten", chart: "chart1", text: "Ein Plus von 80 %" }] } },
+    { requirements: [met("PowerPoint")], unsupported: [] });
+  access = false;
+  assert.equal((await send("Werte diese Tabelle aus", undefined, { context })).status, 403);
+  access = true;
+  const only = await (await send("Welches Produkt wächst am schnellsten? Werte diese Daten aus", undefined, { context })).json();
+  assert.deepEqual([only.dataAnalysis.charts[0].chart.series[0].values, only.dataAnalysis.source.name, only.dataAnalysis.data], [[150, 10], "Umsatz 2026", undefined]);
+  const result = await (await send("Werte diese Umsätze aus und mach daraus eine PowerPoint mit Balkendiagramm", undefined, { context })).json();
+  const slide = result.slideDeck.content.slides[1];
+  assert.deepEqual(slide.chart.series[0].values, [150, 10]);
+  // 80 % was not calculated, so the findings are shown instead.
+  assert.match(slide.text, /\+150/);
+  assert.deepEqual(result.slideDeck.sourceDocumentIds, [sheetId]);
+  assert.equal(calls.length, 4);
+});
+
+test("figures in a sentence are only used as written", async t => {
+  const data = (value) => ({ ...plan({ title: "支出", chart: "pie", groupBy: "类别", measures: ["金额"] }), data: { columns: ["类别", "金额"], rows: [["房租", "900 €"], ["吃饭", value], ["交通", "80 €"], ["其他", "120 €"]] } });
+  const calls = model(t, data("410 €"), data("400 €"));
+  const result = await (await send("这个月房租900欧，吃饭400欧，交通80欧，其他120欧，画个饼图")).json();
+  assert.match(calls[1].system, /410/);
+  assert.deepEqual(result.dataAnalysis.charts[0].chart.series[0].values, [900, 400, 120, 80]);
+});
+
+test("without data AIASK asks for it, and unrelated messages stay ordinary chat", async t => {
+  const calls = model(t);
+  const result = await (await send("画一个柱状图")).json();
+  assert.match(result.answer, /还没有找到可以分析的数据/);
+  assert.match((await (await send("你能画柱状图吗？")).json()).answer, /玫瑰图.*暂不支持/s);
+  assert.equal(calls.length, 0);
+});
+
+test("a table on a slide becomes a chart, and later changes keep its figures", async t => {
+  const cover = { layout: "cover", title: "Kurse", text: "" };
+  const chart = { layout: "chart", title: "Teilnehmer je Kurs", chart: "chart1", text: "" };
+  const checked = { requirements: [met("PPT")], unsupported: [] };
+  const calls = model(t,
+    { action: "create", deck: { title: "Kurse", language: "zh", slides: [cover, { layout: "table", title: "人数", columns: ["课程", "人数"], rows: [["瑜伽", "12"], ["绘画", "30"], ["合唱", "18"]] }] } }, checked,
+    plan({ title: "人数", chart: "column", groupBy: "课程", measures: ["人数"] }),
+    { action: "revise", deck: { title: "Kurse", language: "zh", slides: [cover, chart] } }, checked,
+    { action: "revise", deck: { title: "Kurse", language: "zh", color: "red", slides: [cover, { ...chart, chart: "kept1", chartType: "bar", text: "绘画有 30 人" }] } }, checked);
+  const first = await (await send("做一份关于课程的 PPT，用表格列出人数")).json();
+  assert.equal(first.slideDeck.content.slides[1].layout, "table");
+  const second = await (await send("把第2页的表格改成柱状图", first.conversationId)).json();
+  assert.deepEqual(second.slideDeck.content.slides[1].chart.series[0].values, [12, 30, 18], JSON.stringify(second));
+  // A database may return the fields of a chart in another order.
+  const saved = db.ai_conversation_messages.find(row => row.metadata?.slideDeck?.artifact.version === 2).metadata.slideDeck.content.slides[1];
+  saved.chart = Object.fromEntries(Object.entries(saved.chart).reverse());
+  const third = await (await send("第2页改成条形图，整体用红色", first.conversationId)).json();
+  assert.equal(calls[5].input.previousDeck.slides[1].chart, "kept1");
+  const slide = third.slideDeck.content.slides[1];
+  assert.deepEqual([slide.chart.type, slide.chart.series[0].values, slide.text], ["bar", [12, 30, 18], "绘画有 30 人"]);
+  assert.equal(calls.length, 7);
+});

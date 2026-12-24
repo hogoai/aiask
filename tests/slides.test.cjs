@@ -222,7 +222,7 @@ test("key figures are drawn large, kept complete and read back", async () => {
   const value = normalizeDeck({ title: "Z", slides: [
     { layout: "stats", title: "Fünf", stats: [...four, { number: 7, text: "Orte" }], source: "Quelle" },
     { layout: "stats", title: "Lang", stats: [{ value: "Ein sehr langer Satz statt einer Zahl, der nicht in eine Karte passt", label: "Text" }, { value: "5", label: "" }] }] });
-  assert.deepEqual(value.slides.filter(slide => slide.layout === "stats").flatMap(slide => slide.stats.map(stat => stat.value)), [...four.map(stat => stat.value), "7"]);
+  assert.deepEqual(value.slides.filter(slide => slide.layout === "stats").flatMap(slide => slide.stats.map(stat => stat.value)), [...four.map(stat => stat.value), "7", "5"]);
   assert.match(JSON.stringify(value.slides.at(-1)), /Ein sehr langer Satz statt einer Zahl/);
   assert.equal(isSlideDeck(value), true);
   const result = removeFromDeck({ ...deck, slides: [{ layout: "stats", title: "Z", stats: four, text: "" }] }, [{ quote: "Bauzeit", replacement: "", about: "Bauzeit" }]);
