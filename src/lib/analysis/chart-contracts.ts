@@ -1,7 +1,8 @@
 // Shared by the server and the browser: a chart is only its finished figures.
-export const CHART_TYPES = ["column", "bar", "line", "pie", "doughnut"] as const;
+export const CHART_TYPES = ["column", "bar", "line", "pie", "doughnut", "stacked", "combo", "rose"] as const;
 export type ChartType = typeof CHART_TYPES[number];
 export type ChartSeries = { name: string; values: Array<number | null> };
+/** In a combination chart the last series is the line; the others are columns on the same axis. */
 export type Chart = { type: ChartType; categories: string[]; series: ChartSeries[]; /** Written after each figure, such as € or %. */ unit: string };
 
 export const MAX_CHART_CATEGORIES = 60;
@@ -18,6 +19,8 @@ export const CHART_ACCENTS = {
 /** The slice that gathers the small rest. */
 export const OTHER_COLOR = "9AA5AB";
 export const MAX_SLICES = 6;
+export const MIN_PETALS = 3;
+export const MAX_PETALS = 12;
 
 export const isRound = (type: ChartType) => type === "pie" || type === "doughnut";
 
@@ -31,7 +34,11 @@ export function isChart(value: unknown): value is Chart {
       name(item.name, 80) && Array.isArray(item.values) && item.values.length === categories.length &&
       item.values.every((entry: unknown) => entry === null || Number.isFinite(entry)) && item.values.some((entry: unknown) => entry !== null)) &&
     (!isRound(type as ChartType) || (series.length === 1 && categories.length <= MAX_SLICES &&
-      series[0].values.every((entry: number | null) => entry !== null && entry >= 0) && series[0].values.some((entry: number) => entry > 0)));
+      series[0].values.every((entry: number | null) => entry !== null && entry >= 0) && series[0].values.some((entry: number) => entry > 0))) &&
+    (type !== "rose" || (series.length === 1 && categories.length >= MIN_PETALS && categories.length <= MAX_PETALS &&
+      series[0].values.every((entry: number | null) => entry === null || entry >= 0) && series[0].values.some((entry: number | null) => entry !== null && entry > 0))) &&
+    (type !== "combo" || series.length > 1) &&
+    (type !== "stacked" || (series.length > 1 && series.every(item => item.values.every((entry: number | null) => entry === null || entry >= 0)) && series.some(item => item.values.some((entry: number | null) => entry !== null && entry > 0))));
 }
 
 /** Decimals for the labels: none for large or whole figures. */
@@ -54,7 +61,8 @@ export function exactFigure(value: number, unit: string, language: string) {
 
 /** Round axis values around the data. The axis always contains zero, so that bar lengths can be compared. */
 export function axisTicks(chart: Chart) {
-  const values = chart.series.flatMap(item => item.values).filter((value): value is number => value !== null);
+  const values = chart.type === "stacked" ? chart.categories.map((_, index) => chart.series.reduce((sum, item) => sum + (item.values[index] ?? 0), 0))
+    : chart.series.flatMap(item => item.values).filter((value): value is number => value !== null);
   const [low, high] = [Math.min(0, ...values), Math.max(0, ...values)];
   const raw = (high - low || 1) / 5;
   const power = 10 ** Math.floor(Math.log10(raw));
@@ -63,6 +71,10 @@ export function axisTicks(chart: Chart) {
   const last = Math.max(first + 1, Math.ceil(high / step - 1e-9));
   return Array.from({ length: last - first + 1 }, (_, index) => Number(((first + index) * step).toPrecision(12)));
 }
+
+/** The figures of a chart as text, one line for each category. */
+export const chartRows = ({ categories, series, unit }: Chart) => categories.map((name, index) =>
+  `${name}: ${series.map(item => `${series.length > 1 ? `${item.name} ` : ""}${item.values[index] ?? "–"}${item.values[index] === null ? "" : unit}`).join(", ")}`);
 
 /** The data of a chart in one fixed order. A database may return the fields in another one. */
 export const chartKey = ({ categories, series, unit }: Chart) => JSON.stringify([categories, series.map(item => [item.name, item.values]), unit]).replace(/\\[nrtbf]|\\u00[01][0-9a-f]/g, " ");

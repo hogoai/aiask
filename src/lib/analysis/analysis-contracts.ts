@@ -33,7 +33,7 @@ export function isAnalysisSnapshot(value: unknown): value is AnalysisSnapshot {
 
 export type AnalysisIntent = "analyse" | "capability";
 // Flow charts and organisation charts show no figures.
-const CHART = String.raw`(?:(?:柱状?|柱形|条形|横条|直方|折线|曲线|走势|趋势|饼状?|环形|圆环|玫瑰|堆叠|堆积|雷达|散点|面积|统计|数据)(?:的|型|式)?(?:比较|对比|分析|统计|数据|堆叠|堆积|走势|趋势|直观)?图表?|图表(?!示)|\b(?:bar|column|line|pie|donut|doughnut|rose|radar|scatter|area|stacked)[ -]?(?:charts?|graphs?|plots?|diagrams?)\b|\bcharts?\b|\bgraphs?\b|\b(?:balken|säulen|linien|kreis|torten|ring|kuchen)[ -]?diagramm(?:e|en|s)?\b|\bdiagramm(?:e|en|s)?\b)`;
+const CHART = String.raw`(?:(?:柱状?|柱形|条形|横条|直方|折线|曲线|走势|趋势|饼状?|环形|圆环|玫瑰|堆叠|堆积|雷达|散点|面积|统计|数据)(?:的|型|式)?(?:比较|对比|分析|统计|数据|堆叠|堆积|走势|趋势|直观)?图表?|(?:组合|混合|复合|双轴|南丁格尔)图表?(?!片|像)|图表(?!示)|\b(?:bar|column|line|pie|donut|doughnut|rose|radar|scatter|area|stacked|combo|combination|mixed|nightingale)[ -]?(?:charts?|graphs?|plots?|diagrams?)\b|\bcharts?\b|\bgraphs?\b|\b(?:balken|säulen|linien|kreis|torten|ring|kuchen|rosen|stapel|kombi|kombinations|streu|netz)[ -]?diagramm(?:e|en|s)?\b|\bdiagramm(?:e|en|s)?\b)`;
 const DATA = String.raw`(?:数据|表格|报表|工作表|excel|xlsx?|csv|销售|销量|销售额|营业额|收入|支出|开支|费用|业绩|订单|流水|库存|\bdata\b|\bdataset\b|\bspreadsheet\b|\bworksheet\b|\bsales\b|\brevenue\b|\bexpenses?\b|\bfigures\b|\bdaten\b|\btabelle\b|\bumsatz\w*|\bumsätze\b|\bverkaufs\w*|\bausgaben\b|\bzahlen\b)`;
 
 const drawn = (q: string) => new RegExp(CHART, "iu").test(q.replace(/(?:流程|组织|架构|结构|思维导|甘特)图表?|\b(?:flow|org|organi[sz]ation|gantt)[ -]?charts?\b|\b(?:fluss|ablauf|organisations)diagramm\w*/giu, " "));
@@ -55,6 +55,10 @@ export const onlyImpliesChart = (message: string) => { const q = message.normali
 export const asksForExample = (message: string) => /演示(?!文稿|文档)|示范|示例|样例|范例|举个?例|例子|虚构|随便|\b(?:demo|sample|example|dummy|beispiel\w*|muster)\b/iu.test(message.normalize("NFKC"));
 
 /** A request to calculate with a table or to draw a chart from figures. */
+/** "Make the chart a line chart" names no new data: it changes a chart that is already there. */
+export const restylesChart = (question: string) => question.length <= 120 && !question.includes("\n") && mentionsChart(question) && sentenceFigures(question) === 0
+  && /改|换|变成|\b(?:change|turn|switch|instead)\b|\bmake (?:it|the chart|this)\b|\b(?:änder\w*|wandle|statt)\b/iu.test(question);
+
 export function classifyAnalysisIntent(message: string): AnalysisIntent | null {
   const q = message.normalize("NFKC").trim();
   const chart = drawn(q) || implied(q);
@@ -67,6 +71,8 @@ export function classifyAnalysisIntent(message: string): AnalysisIntent | null {
   if (/如何|怎么(?!样变)|怎样|为什么|是什么|什么是|有什么区别|^(?:how (?:do|can|to|does)|what is|what are|why|which chart|wie (?:kann|erstell|mach)|was ist|warum)\b/iu.test(q)) return null;
   // "Turn slide 3 into a chart" changes the presentation of this conversation.
   if (/第\s*[\d一二三四五六七八九十]+\s*[页张]|\b(?:slide|folie)\s*\d/iu.test(q)) return null;
+  // "Add a chart to the document" changes the document of this conversation.
+  if (/(?:在|往|给)(?:这(?:份|个|篇))?(?:文档|报告|正文)(?:里|中|内|后面|最后|末尾)?[^，。,]{0,4}(?:加|插|放|补|画)|(?:放|加|插)(?:进|入|到)(?:这(?:份|个|篇))?(?:文档|报告|正文)|\b(?:in|into|to) (?:the|this) (?:document|report)\b|\b(?:in|ins|im) (?:(?:das|dem|den|dieses|diesem) )?(?:dokument|bericht)\b/iu.test(q)) return null;
   // A chart inside another kind of file is handled, or declined, there.
   if (/(?:成|为|到|用|在)\s*(?:一份|一个|个)?\s*(?:excel|xlsx)|\b(?:in|to|into|as|als)\s+(?:an?\s+|eine?[nmr]?\s+)?(?:excel|xlsx|spreadsheet)\b/iu.test(q)) return null;
   if (chart) return /演示(?!文稿|文档)|示范|示例|样例|举个?例|画|绘|做|生成|制作|创建|用|换|改|变|展示|显示|看|转|来|要|加|分析|统计|呈现|比较|对比|\b(?:draw|make|create|show|plot|as|with|into|to|a|need|want|use|change|turn|compare|analy[sz]e|generate|mach\w*|erstell\w*|zeig\w*|zeichne\w*|als|mit|ein\w*|vergleich\w*|stell\w*)\b/iu.test(q) || q.length <= 12 ? "analyse" : null;
