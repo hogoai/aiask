@@ -5,10 +5,11 @@ import { AIProviderError } from "../ai/openai";
 import { spreadsheetLanguage } from "./conversation-context";
 import { loadPersistentDocumentContext, trustedDocumentContextText } from "./persistent-context";
 import { originalsText } from "./originals";
+import { asksToCorrect, looksLikeExercise, notSolved, solveExercise } from "./exercise-solution";
 import { generatedFileDownloadName } from "./generated-file-types";
 import { generateSlidesFile, validateSlidesBytes } from "./slides-file";
 import { addUsage, writeSlides } from "./slides-generation";
-import { deckPlaceholders, isSlideSnapshot, type SlideSnapshot } from "./slides-contracts";
+import { deckPlaceholders, deckPlainText, isSlideSnapshot, type SlideSnapshot } from "./slides-contracts";
 import { WordRequestError, checkedAnswer } from "./word-request";
 import { isWordSnapshot, requestsCurrentFile, wordPlainText, type WordIntent } from "./word-contracts";
 import { classifyAnalysisIntent, mentionsChart } from "../analysis/analysis-contracts";
@@ -104,10 +105,17 @@ export async function answerSlidesRequest(input: {
   if (deadline - Date.now() < 12_000) throw new AIProviderError("The request took too long.", 504);
   const wanted = mentionsChart(question) || classifyAnalysisIntent(question) !== null;
   const analysis = await chartsForFile({ ...input, access }, messages, wanted, { deck: previous?.content });
-  const result = await writeSlides(question, { previous: previous?.content, conversation, evidence, currentDate: input.currentDate,
+  // A new version is solved again only if the message itself is about the calculation.
+  const material = previous ? `${deckPlainText(previous.content)}\n\n${evidence}` : [evidence, ...conversation.filter(message => message.role === "user").map(message => message.content)].join("\n\n");
+  const solved = !analysis && (intent || asksToCorrect(question)) && looksLikeExercise(question, previous ? "" : material) ? await solveExercise({ request: question, material, deadline, signal: input.signal }) : null;
+  const result = await writeSlides(question, { previous: previous?.content, conversation, evidence, solution: solved?.solution, currentDate: input.currentDate,
     ...(analysis ? { charts: analysis.charts, chartsRequired: analysis.fresh || (!previous && Boolean(newest?.metadata?.dataAnalysis)) } : {}) },
     { explicit: intent === "write", deadline, signal: input.signal });
   if (!result) return null;
+  if (solved) {
+    result.usage = addUsage(result.usage, solved.usage);
+    if (!solved.solution) result.requirements = [...result.requirements.slice(0, 9), notSolved(language)];
+  }
 
   if (analysis) for (const source of analysis.sources) if (!sources.some(item => item.id === source.id)) sources.push(source);
   const usage = analysis ? addUsage(result.usage, analysis.usage) : result.usage;

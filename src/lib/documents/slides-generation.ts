@@ -17,6 +17,8 @@ export type SlidesSource = {
   previous?: SlideDeck;
   conversation?: Array<{ role: "user" | "assistant"; content: string }>;
   evidence?: string;
+  /** An exercise from the material, solved before. */
+  solution?: string;
   currentDate?: string;
   /** Finished charts from the user's data. required means that the request is about them. */
   charts?: AnalysisChart[]; chartsRequired?: boolean;
@@ -282,7 +284,7 @@ const WRITE = [
   "Keep slides short: 3 to 6 items, each one line or two, at most about 90 characters or 40 Chinese characters. Tables have at most 7 rows and 5 columns with short cells. Titles have at most about 60 characters or 26 Chinese characters and no full stop. The cover subtitle and closing text are at most three short lines.",
   "Items may start with a **bold** key phrase. No other Markdown, no HTML, no emoji, and no bullet signs or numbers at the start of an item.",
   'Add "notes" with speaker notes to a slide only when the request asks for notes, a script or a talk. Do not mention notes, layouts or slide numbers in the slide text.',
-  '"title" of the deck is a short, natural file title with normal spaces. "language" is the main language code, such as de, en or zh. Choose green unless the request names a colour or clearly suits another one.',
+  '"title" of the deck is a short, natural file title with normal spaces, in the language of the slides. "language" is the main language code, such as de, en or zh. Choose green unless the request names a colour or clearly suits another one.',
   "Write only what the user or the supplied material actually says about the user, their company, other people, results and plans. Never invent figures, dates, names, prices, customers, quotes, sources, promises or achievements about them. A shorter deck is better than an invented detail.",
   "For school, study and general topics, explain the subject itself with concrete, well-established facts: definitions, rules, laws, conditions, durations, dates and a short worked example, instead of phrases such as varies from year to year. Give only facts you are sure of. Rates, limits, laws and statistics can change: name the year they refer to, and list each such statement that stands on a slide or in the notes in verify, and no others, in the language of the request, at most 6. verify is empty if there are none. Statements taken from sourceText do not belong in verify.",
   EXERCISES_WRITE,
@@ -343,7 +345,7 @@ export async function writeSlides(request: string, source: SlidesSource, options
     return options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
   };
   const material = { request: request.slice(0, 4000), currentDate: source.currentDate,
-    ...(source.conversation?.length ? { conversation: source.conversation } : {}), ...(source.evidence ? { sourceText: source.evidence } : {}) };
+    ...(source.conversation?.length ? { conversation: source.conversation } : {}), ...(source.evidence ? { sourceText: source.evidence } : {}), ...(source.solution ? { solution: source.solution } : {}) };
   const list: ChartList = new Map();
   source.charts?.forEach((item, index) => list.set(`chart${index + 1}`, { chart: item.chart, title: item.title, findings: item.findings, shares: shareLines(item, spreadsheetLanguage(request)) }));
   const required = source.chartsRequired ? [...list.keys()] : [];
