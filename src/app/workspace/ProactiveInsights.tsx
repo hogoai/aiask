@@ -273,7 +273,7 @@ export function TaskCaseCard({ item, current, showQuestion, priorityReasons = []
   const closed = item.workflowStatus === "dismissed" || item.workflowStatus === "resolved";
   return <article className="proactive-case">
     <div className="proactive-case-meta"><span>AI Partner</span><small>{statusText[item.workflowStatus]}</small></div>
-    <h3><Link href={item.sourceType === "calendar" ? "/?view=calendar" : item.sourceType === "conversation" ? "/partners" : "/?view=todos"}>{item.sourceSnapshot.title}</Link></h3><p className="proactive-reason">{item.triggerReason}</p>
+    <h3><Link href={item.sourceType === "calendar" ? "/?view=calendar" : item.sourceType === "conversation" ? "/home" : "/?view=todos"}>{item.sourceSnapshot.title}</Link></h3><p className="proactive-reason">{item.triggerReason}</p>
     {showQuestion && priorityReasons.length > 0 && <small className="proactive-priority-reasons">Prioritized because: {priorityReasons.join(" · ")}</small>}
     {!current && !closed && <div className="proactive-review-required" role="status"><p>{sourceStatus === "completed" ? "This item is complete. Follow-up has stopped."
       : sourceStatus === "missing" ? "The linked item is no longer available. Follow-up is paused."

@@ -13,7 +13,7 @@ function serviceError(error: unknown) {
   if (error instanceof NotesServiceError) return errorResponse(error.status, error.code, error.message);
   const value = error as { code?: string };
   console.error("workspace.ideas.import.preview.failed", { code: value?.code ?? null });
-  if (isMissingNotesSchemaError(error)) return errorResponse(503, "workspace_notes_unavailable", "The Notes & Ideas import ledger is not ready. Apply the reviewed Notes & Ideas migration, then retry.");
+  if (isMissingNotesSchemaError(error)) return errorResponse(503, "workspace_notes_unavailable", "The Notes import ledger is not ready. Apply the reviewed Notes migration, then retry.");
   return errorResponse(503, "workspace_notes_unavailable", "The migration preview could not be loaded. Your browser notes are unchanged.");
 }
 

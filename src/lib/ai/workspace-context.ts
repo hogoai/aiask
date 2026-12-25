@@ -165,7 +165,7 @@ export async function buildAuthenticatedAIWorkspaceContext(input: {
     }
     if (noteError) {
       reportFailure("notes", noteError);
-      throw new AIWorkspaceContextError("workspace_unavailable", 503, "Selected Notes & Ideas context could not be loaded, so no AI request was sent.");
+      throw new AIWorkspaceContextError("workspace_unavailable", 503, "Selected Notes context could not be loaded, so no AI request was sent.");
     }
     const rows = noteRows as {
       id: string;

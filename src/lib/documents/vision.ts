@@ -203,7 +203,7 @@ export async function readPrivateSource(client: Awaited<ReturnType<typeof create
   const { data: row, error } = await client.from("documents").select("id,user_id,mime_type,byte_size,storage_path,file_name")
     .eq("user_id", owner).eq("id", id).maybeSingle();
   if (error || !row || row.user_id !== owner || row.id !== id || !row.storage_path)
-    throw new DocumentError(404, "This private file is unavailable. Select it again in Letters & Documents.");
+    throw new DocumentError(404, "This private file is unavailable. Select it again in Files.");
   if (!Number.isSafeInteger(row.byte_size) || row.byte_size <= 0 || row.byte_size > MAX_DOCUMENT_BYTES)
     throw new DocumentError(413, "Select a file up to 10 MB.");
   const ext = extensions[row.mime_type];

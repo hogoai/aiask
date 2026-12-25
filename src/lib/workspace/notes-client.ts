@@ -7,20 +7,20 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   try {
     response = await fetch(url, { ...init, cache: "no-store" });
   } catch {
-    throw new Error("A network error stopped this Notes & Ideas request. Your changes are still here; check your connection and retry.");
+    throw new Error("A network error stopped this Notes request. Your changes are still here; check your connection and retry.");
   }
   const payload: unknown = await response.json().catch(() => null);
   if (!response.ok) {
     const error = payload && typeof payload === "object" ? (payload as ApiErrorPayload).error : undefined;
-    throw new Error(error?.message || "Notes & Ideas could not be saved. Check your connection and try again.");
+    throw new Error(error?.message || "Notes could not be saved. Check your connection and try again.");
   }
   return payload as T;
 }
 
 export async function loadCloudIdeas(expectedUserId: string) {
   const result = await requestJson<{ userId: string; accountEmail: string | null; notes: IdeaRecord[]; complete: boolean; totalCount: number }>("/api/workspace/ideas");
-  if (result.userId !== expectedUserId || !Array.isArray(result.notes)) throw new Error("The signed-in account changed while Notes & Ideas was loading. Reload and try again.");
-  if (!result.complete) throw new Error(`This Workspace has more than 500 notes. The complete Notes & Ideas list could not be loaded.`);
+  if (result.userId !== expectedUserId || !Array.isArray(result.notes)) throw new Error("The signed-in account changed while your notes were loading. Reload and try again.");
+  if (!result.complete) throw new Error(`This Workspace has more than 500 notes. The complete Notes list could not be loaded.`);
   return result;
 }
 

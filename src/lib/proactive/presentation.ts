@@ -9,7 +9,7 @@ export type InsightCardModel = {
   category: "Needs attention" | "Coming up" | "Opportunity" | "Follow-up";
   detail: string;
   date: string | null;
-  source: "Calendar" | "To-do" | "Notes & Ideas" | "AI Partner";
+  source: "Calendar" | "To-do" | "Notes" | "AI Partner";
   href: string;
   status: ProactiveCase["workflowStatus"];
   trigger: ProactiveCase["triggerType"];
@@ -24,7 +24,7 @@ function category(item: ProactiveCase): InsightCardModel["category"] {
 
 function sourceLabel(item: ProactiveCase): InsightCardModel["source"] {
   return item.sourceType === "calendar" ? "Calendar" : item.sourceType === "task" ? "To-do"
-    : item.sourceType === "idea" ? "Notes & Ideas" : "AI Partner";
+    : item.sourceType === "idea" ? "Notes" : "AI Partner";
 }
 
 function sourceHref(item: ProactiveCase) {

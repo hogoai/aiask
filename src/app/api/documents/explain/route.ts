@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "../../../../lib/supabase/server";
 import { isSupabaseConfigured } from "../../../../lib/supabase/config";
+import { metered, refuseUsage } from "../../../../lib/ai/usage";
 import { AIConfigurationError } from "../../../../lib/ai/openai";
 import { analyzeDocument } from "../../../../lib/documents/vision";
 import { DocumentError } from "../../../../lib/documents/visual-source";
@@ -54,7 +55,7 @@ async function readLimitedJson(request: NextRequest) {
   return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
 }
 
-export async function POST(request: NextRequest) {
+async function explain(request: NextRequest) {
   if (!isSupabaseConfigured()) return jsonError(503, "auth_not_configured", "Connect Supabase before explaining a document.");
   if (!request.headers.get("content-type")?.toLowerCase().includes("application/json")) {
     return jsonError(415, "content_type_required", "Send this request as JSON.");
@@ -86,7 +87,8 @@ export async function POST(request: NextRequest) {
     || (body.officeText !== undefined && (typeof body.officeText !== "string" || body.officeText.length > MAX_EXTRACTED_CHARACTERS))) {
     return jsonError(400, "invalid_document", "Select one of your saved files to explain.");
   }
-  if (!consumeRateLimit(userId)) return jsonError(429, "rate_limited", "You have reached the current document explanation limit. Try again later.");
+  const refused = await refuseUsage(supabase, "file", () => ({ allowed: consumeRateLimit(userId), retryAfter: RATE_LIMIT_WINDOW_MS / 1000 }));
+  if (refused) return jsonError(refused.status, refused.code, refused.message);
   try {
     const completion = await analyzeDocument(supabase, userId, body.documentId,
       "Explain this file in plain English. Highlight key details and any required action.", { officeText: body.officeText, serverZone: request.headers.get("X-AIASK-Zone") ?? undefined });
@@ -97,3 +99,5 @@ export async function POST(request: NextRequest) {
     return jsonError(502, "ai_unavailable", "The document could not be explained right now.");
   }
 }
+
+export const POST = metered(explain);

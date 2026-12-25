@@ -16,8 +16,8 @@ function serviceError(error: unknown, operation: string) {
   if (error instanceof NotesServiceError) return errorResponse(error.status, error.code, error.message);
   const dbError = error as { code?: string };
   console.error(`workspace.ideas.${operation}.failed`, { code: dbError?.code ?? null });
-  if (isMissingNotesSchemaError(error)) return errorResponse(503, "workspace_notes_unavailable", "Cloud Notes & Ideas are not ready in this Supabase environment yet. Apply the reviewed Notes & Ideas migration, then retry.");
-  return errorResponse(503, "workspace_notes_unavailable", "Notes & Ideas could not be saved right now. Your unsaved changes are still available to retry.");
+  if (isMissingNotesSchemaError(error)) return errorResponse(503, "workspace_notes_unavailable", "Cloud Notes are not ready in this Supabase environment yet. Apply the reviewed Notes migration, then retry.");
+  return errorResponse(503, "workspace_notes_unavailable", "Notes could not be saved right now. Your unsaved changes are still available to retry.");
 }
 
 export async function PATCH(request: Request, context: RouteContext<"/api/workspace/ideas/[id]">) {

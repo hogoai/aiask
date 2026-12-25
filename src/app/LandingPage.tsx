@@ -2,9 +2,12 @@
 
 import { SIMPLE_MODE } from "../lib/ai/simple-mode";
 import { useTranslations } from "next-intl";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import Link from "next/link";
-import { HomeLink } from "./ApplicationShell";
+import { HomeLink, useApplication } from "./ApplicationShell";
+import { isSupabaseConfigured } from "../lib/supabase/config";
+import TourExperience from "./tour/TourExperience";
+import { tourUrl, type TourView } from "./tour/tour-data";
 import {
   ArrowDown, ArrowRight, ArrowUpRight, BrainCircuit, CalendarDays, ChartNoAxesCombined,
   CheckCheck, Compass, FileText, Lightbulb, ListTodo, MessageCircleQuestion, MessageSquare, Sparkles,
@@ -43,6 +46,16 @@ const ideaSteps = [
 
 export default function LandingPage({ onOpenView, capture }: LandingPageProps) {
   const t = useTranslations("simple");
+  const { owner } = useApplication();
+  const [tourView, setTourView] = useState<TourView>("home");
+  // Without an account the private pages only lead to the sign-in form, so visitors get the examples.
+  const visitor = !owner && isSupabaseConfigured();
+  const workspaceUrl = visitor ? tourUrl("workspace") : "/workspace";
+  function openTool(view: HomeView & TourView) {
+    if (!visitor) { onOpenView(view); return; }
+    setTourView(view);
+    document.getElementById("tour")?.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+  }
   return <div className="lp-page">
     <section className="lp-hero" id="top">
       <div className="lp-container">
@@ -50,7 +63,7 @@ export default function LandingPage({ onOpenView, capture }: LandingPageProps) {
         <h1>{t("headline")}<br /><em>{t("forward")}</em></h1>
         <p className="lp-hero-description">{t("subtitle")}</p>
         <div className="lp-actions">
-          <a className="lp-button lp-button-primary" href="#workflow">{t("try")} <ArrowRight size={16} /></a>
+          <a className="lp-button lp-button-primary" href="#tour">{t("look")} <ArrowRight size={16} /></a>
           <a className="lp-button lp-button-secondary" href="#tools">{t("explore")} <ArrowDown size={15} /></a>
         </div>
         <ul className="lp-highlights" aria-label="AIASK capabilities">
@@ -58,7 +71,14 @@ export default function LandingPage({ onOpenView, capture }: LandingPageProps) {
           <li><CheckCheck size={14} aria-hidden="true" />{t("daily")}</li>
           <li><ArrowUpRight size={14} aria-hidden="true" />{t("follow")}</li>
         </ul>
-        <Link className="lp-workspace-hero-link" href="/workspace">{t("open")} <ArrowRight size={14} aria-hidden="true" /></Link>
+        <Link className="lp-workspace-hero-link" href={workspaceUrl}>{t("open")} <ArrowRight size={14} aria-hidden="true" /></Link>
+      </div>
+    </section>
+
+    <section className="lp-section" id="tour">
+      <div className="lp-container">
+        <div className="lp-section-heading"><h2>{t("lookTitle")}</h2><p>{t("lookText")}</p></div>
+        <TourExperience view={tourView} onView={setTourView}/>
       </div>
     </section>
 
@@ -66,7 +86,7 @@ export default function LandingPage({ onOpenView, capture }: LandingPageProps) {
       <div className="lp-container">
         <div className="lp-section-heading"><span className="lp-eyebrow">{t("tools")}</span><h2>{t("start")}</h2><p>{t("intro")}</p></div>
         <div className="lp-tool-grid">
-          {tools.map(({ view, icon: Icon }) => <button type="button" key={view} className="lp-tool-card" onClick={() => onOpenView(view)}>
+          {tools.map(({ view, icon: Icon }) => <button type="button" key={view} className="lp-tool-card" onClick={() => openTool(view)}>
             <div className="lp-card-top"><span className="lp-card-icon"><Icon size={22} aria-hidden="true" /></span><ArrowUpRight size={18} aria-hidden="true" /></div>
             <h3>{t(`${view}Title`)}</h3><strong>{t(`${view}Label`)}</strong><p>{t(`${view}Text`)}</p>
           </button>)}
@@ -79,7 +99,7 @@ export default function LandingPage({ onOpenView, capture }: LandingPageProps) {
         <span className="lp-eyebrow">{t("partner")}</span>
         <h2>{t("askTitle")}</h2>
         <p>{t("askExamples")}</p>
-        <Link className="lp-button lp-button-primary" href="/home">{t("ask")} <ArrowRight size={16} /></Link>
+        <Link className="lp-button lp-button-primary" href={visitor ? tourUrl("home") : "/home"}>{t("ask")} <ArrowRight size={16} /></Link>
       </div>
     </section> : <section className="lp-section lp-team" id="roles" aria-labelledby="lp-team-title">
       <div className="lp-container">
@@ -111,7 +131,7 @@ export default function LandingPage({ onOpenView, capture }: LandingPageProps) {
             <li><MessageSquare size={18} aria-hidden="true" /><div><strong>{t("resume")}</strong><span>{t("resumeText")}</span></div></li>
             <li><CheckCheck size={18} aria-hidden="true" /><div><strong>{t("next")}</strong><span>{t("nextText")}</span></div></li>
           </ul>
-          <Link className="lp-button lp-button-primary" href="/workspace">{t("openWorkspace")} <ArrowRight size={16} aria-hidden="true" /></Link>
+          <Link className="lp-button lp-button-primary" href={workspaceUrl}>{t("openWorkspace")} <ArrowRight size={16} aria-hidden="true" /></Link>
         </div>
         <div className="lp-workspace-preview" aria-label="Example of a Workspace follow-up">
           <div className="lp-workspace-preview-header"><span><Sparkles size={16} aria-hidden="true" />{t("insights")}</span><small>{t("sample")}</small></div>
@@ -128,8 +148,8 @@ export default function LandingPage({ onOpenView, capture }: LandingPageProps) {
     <section className="lp-workflow lp-section" id="workflow">
       <div className="lp-container" id="how">
         <div className="lp-section-heading"><span className="lp-eyebrow">{t("workflow")}</span><h2>{t("task")}</h2><p>{t("demoText")}</p></div>
-        <ProactiveWorkflow />
-        <p className="lp-workspace-demo-link">{t("own")} <Link href="/workspace">{t("continue")} <ArrowRight size={14} aria-hidden="true" /></Link></p>
+        <ProactiveWorkflow workspaceUrl={workspaceUrl}/>
+        <p className="lp-workspace-demo-link">{t("own")} <Link href={workspaceUrl}>{t("continue")} <ArrowRight size={14} aria-hidden="true" /></Link></p>
       </div>
     </section>
 
@@ -146,14 +166,14 @@ export default function LandingPage({ onOpenView, capture }: LandingPageProps) {
           </li>)}
         </ol>
         <div className="lp-capture">{capture}</div>
-        <button type="button" className="lp-idea-link" onClick={() => onOpenView("inbox")}>{t("moreNotes")} <ArrowUpRight size={15} aria-hidden="true" /></button>
+        <button type="button" className="lp-idea-link" onClick={() => openTool("inbox")}>{t("moreNotes")} <ArrowUpRight size={15} aria-hidden="true" /></button>
       </div>
     </section>
 
     <footer className="lp-footer lp-container">
       <HomeLink className="lp-wordmark">AI<span>ASK</span><small>.app</small></HomeLink>
       <span>© {new Date().getFullYear()} AIASK</span>
-      <nav aria-label="Footer"><Link href="/about">{t("aboutUs")}</Link><Link href="/partners">{t("partner")}</Link><Link href="/workspace">{t("workspace")}</Link></nav>
+      <nav aria-label="Footer"><Link href="/about">{t("aboutUs")}</Link><Link href={workspaceUrl}>{t("workspace")}</Link></nav>
     </footer>
   </div>;
 }

@@ -1,5 +1,6 @@
 import { temporalInstructions } from "./temporal";
 import { withOutputBudget } from "./output-budget";
+import { recordModelCall } from "./usage";
 import { capabilityInstructions, isStandaloneHelp, requestsChange, needsIntentCheck, registryIntroduction } from "./capabilities";
 import { partnerInstructions, routeRoles } from "./role-router";
 import { AI_ROLE_REGISTRY } from "./roles";
@@ -306,7 +307,7 @@ const dailyFacts: Record<DailyQuestionKind, string> = {
   calendarConflict: "Two or more calendar events have the same recorded start time. Consider a possible conflict, not a confirmed overlap or attendance.",
   calendarFollowUp: "A calendar event was scheduled for a previous day. There is no evidence it took place or had an outcome.",
   staleTodo: "A to-do marked important is still marked open. Its last recorded task update was at least two weeks ago; actual progress is unknown.",
-  ideaPlanNoProgress: "An idea has a next step or linked task but no progress check-in is recorded in Notes & Ideas. Actual progress is unknown.",
+  ideaPlanNoProgress: "An idea has a next step or linked task but no progress check-in is recorded in Notes. Actual progress is unknown.",
   staleIdea: "The latest recorded update for an idea in progress was at least two weeks ago. Actual progress is unknown.",
 };
 
@@ -335,6 +336,7 @@ export async function rephraseDailyQuestion(kind: DailyQuestionKind, signal: Abo
     });
     if (!response.ok) throw new AIProviderError("The provider could not rephrase the daily question.", response.status);
     const payload: unknown = await response.json();
+    recordModelCall(payload);
     const incompleteError = getIncompleteResponseError(payload);
     if (incompleteError) throw incompleteError;
     const output: unknown = JSON.parse(getOutputText(payload) ?? "null");
@@ -371,6 +373,7 @@ export async function summarizeWeeklyReview(facts: WeeklyCoachFacts, signal: Abo
     });
     if (!response.ok) throw new AIProviderError("The provider could not summarize this review.", response.status);
     const payload: unknown = await response.json();
+    recordModelCall(payload);
     const incompleteError = getIncompleteResponseError(payload);
     if (incompleteError) throw incompleteError;
     const summary = parseWeeklyCoachSummary(JSON.parse(getOutputText(payload) ?? "null"));
@@ -397,7 +400,9 @@ export async function classifyOverview(message: string, signal: AbortSignal) {
       }),
     });
     if (!response.ok) return;
-    const label = getOutputText(await response.json())?.trim().toLowerCase();
+    const payload: unknown = await response.json();
+    recordModelCall(payload);
+    const label = getOutputText(payload)?.trim().toLowerCase();
     if (label === "zh" || label === "en" || label === "de") return registryIntroduction(label);
   } catch { /* Optional classification must not block a regular reply. */ }
 }
@@ -523,6 +528,7 @@ export async function extractWorkMemoryWithOpenAI(memoText: string, zone?: strin
     if (!response.ok) throw new AIProviderError("The model provider rejected or could not complete the request.", response.status);
 
     const payload: unknown = await response.json();
+    recordModelCall(payload);
     const incompleteError = getIncompleteResponseError(payload);
     if (incompleteError) throw incompleteError;
     const outputText = getOutputText(payload);

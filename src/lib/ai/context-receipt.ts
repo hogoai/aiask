@@ -2,7 +2,7 @@ import type { AIContextReceipt, AIContextSource, AIContextSourceStatus } from ".
 import type { PartnerRole } from "./contracts";
 
 const CONTEXT_SOURCE_LABELS: Record<AIContextSource, string> = {
-  notes: "Notes & Ideas", tasks: "To-do", calendar: "Calendar", proactive: "Proactive follow-up", document: "Files",
+  notes: "Notes", tasks: "To-do", calendar: "Calendar", proactive: "Proactive follow-up", document: "Files",
 };
 
 export function readAIContextReceipt(value: unknown): AIContextReceipt | null {

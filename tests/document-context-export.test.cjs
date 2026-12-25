@@ -1006,7 +1006,7 @@ test("conversation route requires persistent AI consent and stores document expo
   assert.match(route, /documentFieldsMissing\(question, document\)/);
   assert.match(route, /resolvedSpreadsheetIntent === "document" && original/);
   assert.match(route, /classifySelectedDocumentSpreadsheetIntent\(question, Boolean\(selectedOriginal\)\)/);
-  assert.match(route, /Select the invoice or receipt in Letters & Documents so AIASK can read its authorized original/);
+  assert.match(route, /Select the invoice or receipt in Files so AIASK can read its authorized original/);
   assert.match(route, /prepareDirectSpreadsheetSource\(supabase, userId, original, question/);
   assert.match(route, /selectedDocumentId: original/);
   assert.doesNotMatch(route, /reviewedFields: \[\.\.\.new Set/);

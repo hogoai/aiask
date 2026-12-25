@@ -26,6 +26,7 @@ import { answerEmailRequest } from "../../../../lib/email/email-request";
 import { classifyEmailIntent, sendsFile, emailPlainText, isEmailSnapshot } from "../../../../lib/email/email-contracts";
 import type { SpreadsheetArtifactReference, SpreadsheetExportSnapshot, SpreadsheetPreview } from "../../../../lib/documents/spreadsheet-contracts";
 import { calculateArithmeticQuestion } from "../../../../lib/tools/calculator";
+import { metered, refuseUsage, setUsageFeature } from "../../../../lib/ai/usage";
 import { createRequestTrace } from "../../../../lib/ai/orchestrator/trace";
 import { spreadsheetServerEnabled } from "../../../../lib/ai/experimental-features";
 
@@ -186,7 +187,7 @@ async function saveAssistantMessage(
   return true;
 }
 
-export async function POST(request: NextRequest) {
+async function answer(request: NextRequest) {
   if (!isSupabaseConfigured()) {
     return jsonError(503, "auth_not_configured", "Connect Supabase before using live AI.");
   }
@@ -226,10 +227,8 @@ export async function POST(request: NextRequest) {
       return jsonError(400, "invalid_daily_question", "Choose a supported question type and language.");
     }
     if (body.expectedUserId !== userId) return jsonError(409, "account_changed", "Reopen My Workspace after changing accounts.");
-    const limit = consumeRateLimit(userId, requestLimitForAccount(userEmail));
-    if (!limit.allowed) {
-      return jsonError(429, "rate_limited", "The current AI request limit has been reached.", { "Retry-After": String(limit.retryAfter) });
-    }
+    const refused = await refuseUsage(await createClient(), "daily_question", () => consumeRateLimit(userId, requestLimitForAccount(userEmail)));
+    if (refused) return jsonError(refused.status, refused.code, refused.message, refused.retryAfter ? { "Retry-After": String(refused.retryAfter) } : undefined);
     try {
       const { question, model, usage } = await rephraseDailyQuestion(kind, request.signal, zone);
       console.info("ai.daily_question.completed", { kind, model, ...usage });
@@ -248,8 +247,8 @@ export async function POST(request: NextRequest) {
       return jsonError(400, "invalid_weekly_review", "The review must contain supported dates, counts, and language.");
     }
     if (body.expectedUserId !== userId) return jsonError(409, "account_changed", "Reopen My Workspace after changing accounts.");
-    const limit = consumeRateLimit(userId, requestLimitForAccount(userEmail));
-    if (!limit.allowed) return jsonError(429, "rate_limited", "The current AI request limit has been reached.", { "Retry-After": String(limit.retryAfter) });
+    const refused = await refuseUsage(await createClient(), "weekly_review", () => consumeRateLimit(userId, requestLimitForAccount(userEmail)));
+    if (refused) return jsonError(refused.status, refused.code, refused.message, refused.retryAfter ? { "Retry-After": String(refused.retryAfter) } : undefined);
     try {
       const { summary, model, usage } = await summarizeWeeklyReview(facts, request.signal, zone);
       console.info("ai.weekly_review.completed", { model, ...usage });
@@ -324,7 +323,7 @@ export async function POST(request: NextRequest) {
   if (photoNote && (!isObject(body) || body.expectedUserId !== userId))
     return jsonError(409, "account_changed", "Select the note again.");
   if (original && (!isObject(body) || body.expectedUserId !== userId || followUp?.notesChat || followUp?.plannerChat || followUp?.workspaceNotesScope)) {
-    return jsonError(400, "invalid_document_context", "Select the file in Letters & Documents.");
+    return jsonError(400, "invalid_document_context", "Select the file in Files.");
   }
   if (original && access !== true) {
     return jsonError(403, "access_required", "Enable AI Data Access in Settings before sharing this private file with the AI service.");
@@ -467,7 +466,7 @@ export async function POST(request: NextRequest) {
   }
   if (followUp?.notesChat && !followUp.workspaceNotesScope
     && (!followUp.notesContextKey || !verifiedNotesContextNoteIds(followUp.perspectiveContext, followUp.notesContextKey))) {
-    return jsonError(400, "invalid_notes_context", "The selected note or visible Notes & Ideas view could not be verified. Reload the view and try again.");
+    return jsonError(400, "invalid_notes_context", "The selected note or visible Notes view could not be verified. Reload the view and try again.");
   }
   const requestRole = runRequest.input.partnerRole;
   const notesContextNoteIds = followUp?.notesChat
@@ -638,12 +637,13 @@ export async function POST(request: NextRequest) {
   }
 
   const supabase = await createClient();
-  const limit = consumeRateLimit(userId, requestLimitForAccount(userEmail));
-  if (!limit.allowed) {
+  const feature = emailIntent ? "email" : slidesIntent ? "slides" : analysisIntent ? "analysis" : wordIntent ? "document"
+    : spreadsheetRequest ? "spreadsheet" : original || photoNote ? "file" : followUp?.plannerChat ? "planner" : followUp?.notesChat ? "notes" : "chat";
+  const refused = await refuseUsage(supabase, feature, () => consumeRateLimit(userId, requestLimitForAccount(userEmail)));
+  if (refused) {
     await setUserMessageStatus(supabase, userId, userMessageId, "failed");
-    return jsonError(429, "rate_limited", "You've reached the current AI request limit. Your question was saved; try again later.", {
-      "Retry-After": String(limit.retryAfter),
-    }, { conversationId, userMessageId, historySaved: true });
+    return jsonError(refused.status, refused.code, refused.message + " Your question was saved.",
+      refused.retryAfter ? { "Retry-After": String(refused.retryAfter) } : undefined, { conversationId, userMessageId, historySaved: true });
   }
 
   const startedAt = Date.now();
@@ -660,6 +660,7 @@ export async function POST(request: NextRequest) {
         requestMessageId: userMessageId, access: access === true, originals, now, currentDate: clock.date, startedAt, signal: request.signal })
       : null;
     if (emailReply) {
+      setUsageFeature("email");
       const { snapshot, sourceDocuments } = emailReply;
       const saved = await saveAssistantMessage(supabase, userId, conversationId, userMessageId, "follow_up", emailReply.answer, {
         ...(snapshot ? { emailDraft: snapshot } : {}),
@@ -681,6 +682,7 @@ export async function POST(request: NextRequest) {
         requestMessageId: userMessageId, access: access === true, originals, now, currentDate: clock.date, startedAt, signal: request.signal })
       : null;
     if (slidesReply) {
+      setUsageFeature("slides");
       const { snapshot, bytes, sourceDocuments } = slidesReply;
       const saved = await saveAssistantMessage(supabase, userId, conversationId, userMessageId, "follow_up", slidesReply.answer, {
         ...(snapshot ? { slideDeck: snapshot } : {}),
@@ -710,6 +712,7 @@ export async function POST(request: NextRequest) {
         requestMessageId: userMessageId, access: access === true, originals, now, currentDate: clock.date, startedAt, signal: request.signal })
       : null;
     if (analysisReply) {
+      setUsageFeature("analysis");
       const { snapshot, sourceDocuments } = analysisReply;
       const ids = snapshot?.sourceDocumentIds ?? [];
       const saved = await saveAssistantMessage(supabase, userId, conversationId, userMessageId, "follow_up", analysisReply.answer, {
@@ -732,6 +735,7 @@ export async function POST(request: NextRequest) {
         requestMessageId: userMessageId, access: access === true, originals, now, currentDate: clock.date, startedAt, signal: request.signal })
       : null;
     if (wordReply) {
+      setUsageFeature("document");
       const { snapshot, bytes, sourceDocuments } = wordReply;
       const saved = await saveAssistantMessage(supabase, userId, conversationId, userMessageId, "follow_up", wordReply.answer, {
         ...(snapshot ? { wordDocument: snapshot } : {}),
@@ -883,7 +887,7 @@ export async function POST(request: NextRequest) {
           persistentDocuments = restored.documents;
           if (resolvedSpreadsheetIntent === "document" && !restored.referenced && !original) {
             await setUserMessageStatus(supabase, userId, userMessageId, "failed");
-            return jsonError(409, "document_context_required", "Select the invoice or receipt in Letters & Documents so AIASK can read its authorized original and create the spreadsheet.", undefined,
+            return jsonError(409, "document_context_required", "Select the invoice or receipt in Files so AIASK can read its authorized original and create the spreadsheet.", undefined,
               { conversationId, userMessageId, historySaved: true });
           }
           if (persistentDocuments.length && !original) {
@@ -1503,9 +1507,9 @@ export async function POST(request: NextRequest) {
       const outputErrors: Record<string, string> = {
         "The model provider could not be reached.": "DeepSeek could not be reached. Your question was saved and can be retried.",
         "The model provider returned invalid planner JSON.": "DeepSeek responded, but the Planner answer was not valid JSON. Your question was saved and can be retried.",
-        "The model provider returned invalid Notes chat JSON.": "DeepSeek responded, but the Notes & Ideas answer was not valid JSON. Your question was saved and can be retried.",
-        "The model provider returned no Notes chat response.": "DeepSeek returned no Notes & Ideas answer. Your question was saved and can be retried.",
-        "The model provider returned an invalid Notes chat response.": "DeepSeek's Notes & Ideas answer did not match the required format. Your question was saved and can be retried.",
+        "The model provider returned invalid Notes chat JSON.": "DeepSeek responded, but the Notes answer was not valid JSON. Your question was saved and can be retried.",
+        "The model provider returned no Notes chat response.": "DeepSeek returned no Notes answer. Your question was saved and can be retried.",
+        "The model provider returned an invalid Notes chat response.": "DeepSeek's Notes answer did not match the required format. Your question was saved and can be retried.",
         "The model provider returned no planner response.": "DeepSeek responded without the required Planner answer. Your question was saved and can be retried.",
         "The model provider returned an invalid planner response.": "DeepSeek responded, but its Planner answer did not match the required format. Your question was saved and can be retried.",
         "The model provider returned no follow-up text.": "DeepSeek returned an empty answer. Your question was saved and can be retried.",
@@ -1518,3 +1522,5 @@ export async function POST(request: NextRequest) {
     return jsonError(500, "unexpected_error", "Something went wrong while preparing the AI response. Your question was saved and can be retried.", undefined, retryDetails);
   }
 }
+
+export const POST = metered(answer);

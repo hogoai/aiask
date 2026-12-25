@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { createClient } from "../../lib/supabase/client";
+import { REGISTRATION_OPEN } from "../../lib/registration";
 import { RESEND_SECONDS, parseCode, rateLimited, remainingSeconds, verificationError } from "./email-otp";
 
 export default function LoginForm({ configured, nextPath, errorCode }: { configured: boolean; nextPath: string; errorCode?: string }) {
@@ -146,7 +147,7 @@ export default function LoginForm({ configured, nextPath, errorCode }: { configu
       <label htmlFor="auth-email">EMAIL ADDRESS</label>
       <input id="auth-email" type="email" readOnly={busy} autoComplete="email" required value={email} onChange={event => setEmail(event.target.value)} placeholder="you@example.com" />
       <button type="submit" disabled={busy}>{busy ? "Sending…" : "Send verification code"}</button>
-      <small className="auth-form-note">New to AIASK? You can create an account by entering the code and verifying your email.</small>
+      {REGISTRATION_OPEN && <small className="auth-form-note">New to AIASK? You can create an account by entering the code and verifying your email.</small>}
     </form> : <div className="auth-sent-card">
       <h2 id="auth-code-title">Check your email</h2>
       <p>Enter the verification code for <strong>{email}</strong>.</p>

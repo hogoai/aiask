@@ -68,7 +68,7 @@ function missingNotesSchema(error: { code?: string; message?: string } | null) {
 async function verifyExpectedUser(expectedUserId: string) {
   const context = await getCurrentPersonalWorkspace();
   if (context.userId !== expectedUserId) {
-    throw new NotesServiceError("account_changed", 401, "Your signed-in account changed. Reload Notes & Ideas and try again.");
+    throw new NotesServiceError("account_changed", 401, "Your signed-in account changed. Reload Notes and try again.");
   }
   return context;
 }
@@ -131,7 +131,7 @@ export async function updateCloudIdea(id: string, input: NoteWrite, expectedUser
   }).eq("id", id).eq("workspace_id", workspace.id).eq("updated_at", expectedUpdatedAt)
     .select("id,body,status,note_type,next_step,progress_updated_at,created_at,updated_at").maybeSingle();
   if (error) throw error;
-  if (!data) throw new NotesServiceError("note_conflict", 409, "This note changed on another device or was deleted. Reload Notes & Ideas and review the latest copy before trying again.");
+  if (!data) throw new NotesServiceError("note_conflict", 409, "This note changed on another device or was deleted. Reload Notes and review the latest copy before trying again.");
   return toIdea(data);
 }
 
