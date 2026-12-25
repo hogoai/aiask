@@ -13,7 +13,7 @@ import { extractPrivateOfficeText } from "./extract-private";
 import { DocumentError, visualSource, type SourcePart } from "./visual-source";
 import type { DocumentEvidenceState } from "./conversation-context";
 import { add, formatDecimal, multiply, parseCurrencyAmount, roundCurrency, subtract, validateFinancialValues } from "../tools/calculator";
-import { parseDocumentLineAmount } from "./financial-consistency";
+import { parseDocumentLineAmount, settleQuantity } from "./financial-consistency";
 
 const extensions: Record<string, string> = {
   "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "application/pdf": "pdf",
@@ -138,7 +138,7 @@ export function financialDocumentSummary(fields: Record<string, string>, lineIte
   const gross = fields["gross amount"] ?? fields.total ?? fields.amount;
   const normalizedLines = lineItems.map(item => {
     const parsed = parseDocumentLineAmount(item.amount ?? "", item.quantity, item.unitPrice);
-    return { ...item, amount: parsed.amount === null ? item.amount : String(parsed.amount), ambiguousSourceText: parsed.ambiguousSourceText };
+    return { ...item, printedQuantity: item.quantity, quantity: settleQuantity(item.quantity, item.unitPrice, item.amount), amount: parsed.amount === null ? item.amount : String(parsed.amount), ambiguousSourceText: parsed.ambiguousSourceText };
   });
   const validation = validateFinancialValues({ lines: normalizedLines.map(item => ({
     quantity: item.quantity, unitPrice: item.unitPrice, printedAmount: item.amount,
@@ -150,22 +150,25 @@ export function financialDocumentSummary(fields: Record<string, string>, lineIte
   const netAmount = parseCurrencyAmount(net);
   const vatAmount = parseCurrencyAmount(vat);
   const grossAmount = parseCurrencyAmount(gross);
+  const words = language === "zh" ? { printed: "（原文金额）", missing: "金额未确认", differs: "（与原文金额不同）" }
+    : language === "de" ? { printed: "(gedruckt)", missing: "Betrag nicht bestätigt", differs: " (weicht vom gedruckten Betrag ab)" }
+      : { printed: "(printed)", missing: "amount not confirmed", differs: " (differs from printed amount)" };
   const lines = normalizedLines.length ? normalizedLines.map(item => {
     const printed = parseCurrencyAmount(item.amount);
     const qty = parseCurrencyAmount(item.quantity);
     const price = parseCurrencyAmount(item.unitPrice);
     const calculated = qty && price ? roundCurrency(multiply(qty, price)) : null;
     const discrepancy = printed && calculated && subtract(roundCurrency(printed), calculated).coefficient !== BigInt(0);
-    return `- ${item.description}${printed ? ` — ${display(printed)} (printed)` : " — amount not confirmed"}${calculated && item.quantity && item.unitPrice
-      ? `; ${item.quantity} × ${item.unitPrice} = ${display(calculated)}${discrepancy ? " (differs from printed amount)" : ""}` : ""}`;
+    return `- ${item.description}${printed ? ` — ${display(printed)} ${words.printed}` : ` — ${words.missing}`}${calculated && item.quantity && item.unitPrice
+      ? `; ${item.printedQuantity} × ${item.unitPrice} = ${display(calculated)}${discrepancy ? words.differs : ""}` : ""}`;
   }).join("\n") : "";
   const mathLines: string[] = [];
   if (completePrintedTotal) mathLines.push(language === "zh" ? `按明细中打印的金额确定性合计：${display(completePrintedTotal)}。`
-    : language === "de" ? `Deterministic sum of the printed line amounts: ${display(completePrintedTotal)}.`
+    : language === "de" ? `Summe der gedruckten Positionsbeträge: ${display(completePrintedTotal)}.`
       : `Deterministic sum of the printed line amounts: ${display(completePrintedTotal)}.`);
   if (validation.calculatedLineTotal) mathLines.push(language === "zh"
     ? `按数量 × 单价计算的明细合计：${display(validation.calculatedLineTotal)}。`
-    : language === "de" ? `Calculated line-item total from quantity × unit price: ${display(validation.calculatedLineTotal)}.`
+    : language === "de" ? `Berechnete Summe aus Menge × Stückpreis: ${display(validation.calculatedLineTotal)}.`
       : `Calculated line-item total from quantity × unit price: ${display(validation.calculatedLineTotal)}.`);
   if (normalizedLines.some(item => item.ambiguousSourceText)) mathLines.push(language === "zh"
     ? "含义不明确的金额末尾标记已保留供核对，未作为金额的一部分。"
@@ -176,7 +179,7 @@ export function financialDocumentSummary(fields: Record<string, string>, lineIte
     mathLines.push(language === "zh"
       ? `原文金额：未税 ${display(netAmount)} + 增值税 ${display(vatAmount)} = ${display(validation.netPlusVat)}；打印总额 ${display(grossAmount)}${matches ? "，一致。" : "，与计算结果不一致；保留原文金额。"}`
       : language === "de"
-        ? `Printed totals: netto ${display(netAmount)} + MwSt. ${display(vatAmount)} = ${display(validation.netPlusVat)}; printed gross ${display(grossAmount)}${matches ? " (matches)." : " (does not match; printed values are preserved)."}`
+        ? `Gedruckte Beträge: netto ${display(netAmount)} + MwSt. ${display(vatAmount)} = ${display(validation.netPlusVat)}; gedruckter Bruttobetrag ${display(grossAmount)}${matches ? " (stimmt überein)." : " (weicht ab; die gedruckten Werte bleiben erhalten)."}`
         : `Printed totals: net ${display(netAmount)} + VAT ${display(vatAmount)} = ${display(validation.netPlusVat)}; printed gross ${display(grossAmount)}${matches ? " (matches)." : " (does not match; printed values are preserved)."}`);
   }
   const merchant = fields.merchant ?? fields.issuer ?? fields.vendor;

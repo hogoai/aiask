@@ -59,11 +59,17 @@ export function parseDecimal(value: string | number | null | undefined): Decimal
   try { return checked(result); } catch { return null; }
 }
 
+/** "7,71 EUR/1 M2" is 7,71 and "579,6 m²" is 579,6: digits that belong to a unit are not part of the number. */
+function withoutUnits(text: string) {
+  return text.replace(/(\d[^/]*?)\s*(?:\/|\b(?:per|pro|je)\b|每).*$/iu, "$1")
+    .replace(/(?<!\p{L})(?:[mcdk]?m|qm|ft|in)\s?[23](?!\d)/giu, "");
+}
+
 /** Parse a printed currency/amount string with German or English separators. */
 export function parseCurrencyAmount(raw: string | number | null | undefined): Decimal | null {
   if (typeof raw === "number") return parseDecimal(raw);
   if (typeof raw !== "string" || raw.length > 100) return null;
-  let text = raw.normalize("NFKC").trim();
+  let text = withoutUnits(raw.normalize("NFKC")).trim();
   const negative = /^\s*\(.*\)\s*$/.test(text) || /^\s*-/.test(text);
   text = text.replace(/[()]/g, "").replace(/[^\d.,]/g, "");
   if (!/\d/.test(text)) return null;

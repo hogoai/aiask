@@ -3,7 +3,7 @@ import "server-only";
 import * as XLSX from "xlsx";
 import JSZip from "jszip";
 import type { PersistedDocumentAnalysis } from "./conversation-context";
-import { lineItemsGap, parseDocumentLineAmount as parseSourceLineAmount, validateDocumentLineItems } from "./financial-consistency";
+import { lineItemsGap, parseDocumentLineAmount as parseSourceLineAmount, settleQuantity, validateDocumentLineItems } from "./financial-consistency";
 import { add, decimalNumber, formatDecimal, parseCurrencyAmount, roundCurrency, subtract, validateFinancialValues } from "../tools/calculator";
 import { isSpreadsheetExportSnapshot, type InvoiceExportField, type InvoiceExportLine, type InvoiceExportRecord, type SpreadsheetColumnSpec,
   type SpreadsheetColumnType, type SpreadsheetExportSnapshot, type SpreadsheetPreview, type SpreadsheetWorkbookSpec } from "./spreadsheet-contracts";
@@ -174,9 +174,12 @@ export function buildInvoiceExport(documents: readonly PersistedDocumentAnalysis
     const invoiceNumber = value(document.fields, "invoice number", "reference number", "receipt number");
     const grossText = value(document.fields, "gross amount", "total", "amount");
     const financialType = /invoice|bill|rechnung|receipt|quittung|kassenbon|expense|账单|发票|收据|小票/i.test(type);
+    // An offer, order confirmation or delivery note with priced lines goes into the same table.
+    const priced = !/letter|brief|schreiben|contract|vertrag|statement|kontoauszug|信|合同|对账单/iu.test(type) && (document.lineItems.some(item => item.amount || item.unitPrice) ||
+      Boolean(grossText && value(document.fields, "net amount", "subtotal", "vat", "vat amount")));
     const financialFields = Boolean(invoiceNumber || grossText ||
       value(document.fields, "merchant", "issuer", "vendor", "product", "unit price", "net amount", "vat", "vat amount", "payment method"));
-    const invoiceLike = financialType || (!type && (financialFields || document.lineItems.length > 0));
+    const invoiceLike = financialType || priced || (!type && (financialFields || document.lineItems.length > 0));
     if (!invoiceLike) return null;
     const dateText = value(document.fields, "invoice date", "date");
     const record: InvoiceExportRecord = {
@@ -184,7 +187,7 @@ export function buildInvoiceExport(documents: readonly PersistedDocumentAnalysis
       issuer: value(document.fields, "issuer", "merchant", "vendor"), invoiceNumber,
       invoiceDate: normalizeDocumentDate(dateText),
       description: value(document.fields, "description", "product", "required action"),
-      quantity: parseQuantity(value(document.fields, "quantity")),
+      quantity: parseQuantity(settleQuantity(value(document.fields, "quantity"), value(document.fields, "unit price"), value(document.fields, "net amount", "subtotal"))),
       unitPrice: parseDocumentAmount(value(document.fields, "unit price")),
       netAmount: parseDocumentAmount(value(document.fields, "net amount", "subtotal")),
       vatRate: parseRate(value(document.fields, "vat rate", "tax rate", "mwst rate", "mwst satz", "umsatzsteuersatz")),
@@ -199,7 +202,7 @@ export function buildInvoiceExport(documents: readonly PersistedDocumentAnalysis
     const rawLines = document.lineItems.length ? document.lineItems.map(item => {
       const parsedLineAmount = parseDocumentLineAmount(item.amount ?? "", item.quantity, item.unitPrice);
       return { document: record.document, invoiceNumber: record.invoiceNumber, description: item.description.slice(0, 240),
-        quantity: parseQuantity(item.quantity), unitPrice: parseDocumentAmount(item.unitPrice ?? ""),
+        quantity: parseQuantity(settleQuantity(item.quantity, item.unitPrice, item.amount)), unitPrice: parseDocumentAmount(item.unitPrice ?? ""),
         amount: parsedLineAmount.amount, ...(parsedLineAmount.ambiguousSourceText ? { ambiguousSourceText: parsedLineAmount.ambiguousSourceText } : {}) };
     }) : record.description ? [{ document: record.document, invoiceNumber: record.invoiceNumber,
       description: record.description, quantity: record.quantity, unitPrice: record.unitPrice, amount: singleRowAmount(record) }] : [];
@@ -365,7 +368,9 @@ export function buildConversationTableExport(content: string, now = new Date(), 
   const date = now.toISOString().slice(0, 10).replace(/-/g, "");
   return { version: 1, kind: "table", language, fileName: `AIASK-table-${date}.xlsx`,
     sourceDocumentIds: [...new Set(sourceDocumentIds)], records: [], lineItems: [], fields: [], table,
-    warnings: ["Converted from the previous conversation response. Check the original content before relying on or sharing the spreadsheet."] };
+    warnings: [language === "zh" ? "表格内容来自之前的对话回复，使用或转发前请对照原件核对。"
+      : language === "de" ? "Aus einer früheren Antwort übernommen. Bitte vor der Verwendung mit dem Original vergleichen."
+        : "Converted from the previous conversation response. Check the original content before relying on or sharing the spreadsheet."] };
 }
 
 function excelSerial(value: string) {

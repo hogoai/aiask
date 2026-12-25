@@ -20,13 +20,15 @@ import { classifySlidesIntent, isSlideSnapshot, type SlideSnapshot } from "../..
 import { classifyAnalysisIntent, isAnalysisSnapshot, type AnalysisSnapshot } from "../../lib/analysis/analysis-contracts";
 import { classifyEmailIntent, isEmailSnapshot, type EmailContent, type EmailSnapshot } from "../../lib/email/email-contracts";
 import { settleEmailEdits } from "../../lib/email/email-client";
+import { isLetterSnapshot, type LetterSnapshot } from "../../lib/letters/letter-contracts";
 
 export type Source = File | DocumentRecord;
-type Message = { role: "user" | "assistant"; content: string; detail?: string; receipt?: string; sourceDocuments?: Array<{ id: string; title: string }>; plan?: DraftPlan; wordDocument?: WordSnapshot; slideDeck?: SlideSnapshot; dataAnalysis?: AnalysisSnapshot; emailDraft?: EmailSnapshot; spreadsheetPreview?: SpreadsheetPreview; spreadsheetConversationId?: string; spreadsheetArtifactReference?: SpreadsheetArtifactReference; requestMessageId?: string };
+type Message = { role: "user" | "assistant"; content: string; detail?: string; receipt?: string; sourceDocuments?: Array<{ id: string; title: string }>; plan?: DraftPlan; wordDocument?: WordSnapshot; slideDeck?: SlideSnapshot; dataAnalysis?: AnalysisSnapshot; emailDraft?: EmailSnapshot; letter?: LetterSnapshot; letterConversationId?: string; automatic?: boolean; spreadsheetPreview?: SpreadsheetPreview; spreadsheetConversationId?: string; spreadsheetArtifactReference?: SpreadsheetArtifactReference; requestMessageId?: string };
 type Thread = { lastFile?: { id: string; title: string }; id: string; role: PartnerRole; original: string; perspective: string };
 type Turn = {
   text: string; requestId: string;
   sources: Source[]; thread?: Thread; retryId?: string; role: PartnerRole;
+  letterReply?: { form: "email" | "word"; id: string };
 };
 type Failure = { message: string; retry?: () => void; saveOnly?: boolean; draft?: Turn };
 
@@ -46,6 +48,7 @@ function receiptText(raw: unknown, locale: AppLocale) {
 
 export function useConversation(owner: string | null) {
   const t = useTranslations("chat");
+  const letterText = useTranslations("letter");
   const locale = useLocale();
   const [messages, setMessages] = useState<Message[]>([]);
   const [thread, setThread] = useState<Thread>();
@@ -83,10 +86,25 @@ export function useConversation(owner: string | null) {
     } finally { finish(signal); }
   }
 
+  /** The answer is asked for in words, so that the conversation shows what was wanted. */
+  function replyTurn(letter: LetterSnapshot, option: string, role: PartnerRole, target: Thread): Turn {
+    const form = letter.email ? "email" : "word";
+    let language = letter.language;
+    try { language = new Intl.DisplayNames([locale], { type: "language" }).of(letter.language) ?? language; } catch { /* The code itself is still understood. */ }
+    return { text: letterText(form === "email" ? "askEmail" : "askWord", { language, option }), sources: [], role, thread: target, requestId: crypto.randomUUID(), letterReply: { form, id: letter.id } };
+  }
+  function answerLetter(letter: LetterSnapshot, option: string) {
+    if (!owner || request.current || !thread) return;
+    const turn = replyTurn(letter, option, thread.role, thread);
+    setMessages(previous => [...previous, { role: "user", content: turn.text }]);
+    void run(turn);
+  }
+
   async function run(turn: Turn) {
     if (request.current || !owner) return;
     const signal = begin();
-    const working = classifySlidesIntent(turn.text) === "write" ? t("slides") :
+    let next: Turn | undefined;
+    const working = turn.letterReply ? t("letterReply") : classifySlidesIntent(turn.text) === "write" ? t("slides") :
       classifyPdfIntent(turn.text) === "write" ? t("pdf") :
       classifyWordIntent(turn.text) === "write" ? t("word") :
       classifyEmailIntent(turn.text) === "write" ? t("email") :
@@ -112,7 +130,7 @@ export function useConversation(owner: string | null) {
       await settleEmailEdits().catch(() => { throw new Error(t("emailEdits")); });
       if (signal.aborted) return;
       const response = await fetch("/api/ai/run", {
-        method: "POST", signal: boundedSignal(signal, 82_000), headers: { "X-AIASK-Zone": Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", "X-AIASK-Home": "1", "Content-Type": "application/json" },
+        method: "POST", signal: boundedSignal(signal, 82_000), headers: { "X-AIASK-Zone": Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", "X-AIASK-Home": "1", ...(turn.letterReply ? { "X-AIASK-Letter-Reply": turn.letterReply.form, "X-AIASK-Letter": turn.letterReply.id } : {}), "Content-Type": "application/json" },
         body: JSON.stringify({
           expectedUserId: owner, partnerRole: turn.role, userMessage: turn.text,
           requestId: turn.retryId ?? turn.requestId, retryMessageId: turn.retryId,
@@ -156,8 +174,12 @@ export function useConversation(owner: string | null) {
         : undefined;
       const linked = doc ?? (referencesPreviousDocument(turn.text) ? turn.thread?.lastFile : undefined) ??
         (restoredDocument ? { id: restoredDocument.id, title: restoredDocument.title } : undefined);
-      setThread({ id, lastFile: doc ? { id: doc.id, title: doc.title } : linked ?? turn.thread?.lastFile, role: turn.role, original: turn.thread?.original || turn.text,
-        perspective: result.result ? JSON.stringify(result.result) : turn.thread?.perspective ?? "" });
+      const current: Thread = { id, lastFile: doc ? { id: doc.id, title: doc.title } : linked ?? turn.thread?.lastFile, role: turn.role, original: turn.thread?.original || turn.text,
+        perspective: result.result ? JSON.stringify(result.result) : turn.thread?.perspective ?? "" };
+      setThread(current);
+      const letter = result.saved === true && isLetterSnapshot(payload.letter) ? payload.letter : undefined;
+      // The usual answer is drafted at once. With legal consequences the user decides first what to say.
+      if (letter?.reply.needed && !letter.legal) next = replyTurn(letter, letter.reply.options[0], turn.role, current);
       const proposal = payload.proposal;
       const plan = draftPlanFromProposal(proposal, turn.requestId, id, linked);
       const style = presentationFor(turn.text, { introduction: result.model === "aiask-registry", action: !!plan, document: !!doc });
@@ -178,6 +200,7 @@ export function useConversation(owner: string | null) {
         ...(result.saved === true && isSlideSnapshot(payload.slideDeck) ? { slideDeck: payload.slideDeck } : {}),
         ...(result.saved === true && isAnalysisSnapshot(payload.dataAnalysis) ? { dataAnalysis: payload.dataAnalysis } : {}),
         ...(result.saved === true && isEmailSnapshot(payload.emailDraft) ? { emailDraft: payload.emailDraft } : {}),
+        ...(letter ? { letter, letterConversationId: id } : {}),
         ...(spreadsheetPreview && result.saved === true ? { spreadsheetPreview, spreadsheetConversationId,
           ...(spreadsheetArtifactReference ? { spreadsheetArtifactReference } : {}) } : {}),
         ...(sourceDocuments.length ? { sourceDocuments } : {}), requestMessageId: result.userMessageId,
@@ -215,6 +238,11 @@ export function useConversation(owner: string | null) {
           ...(retryable ? { retry: () => run(turn) } : {}), draft: turn });
       }
     } finally { finish(signal); }
+    if (next && !signal.aborted) {
+      const content = next.text;
+      setMessages(previous => [...previous, { role: "user", content, automatic: true }]);
+      void run(next);
+    }
   }
 
   function send(text: string, sources: readonly Source[] = []) {
@@ -267,7 +295,8 @@ export function useConversation(owner: string | null) {
           : { role: m.role, content: m.content, receipt, plan, ...(isWordSnapshot(m.metadata?.wordDocument) ? { wordDocument: m.metadata.wordDocument } : {}),
             ...(isSlideSnapshot(m.metadata?.slideDeck) ? { slideDeck: m.metadata.slideDeck } : {}),
             ...(isAnalysisSnapshot(m.metadata?.dataAnalysis) ? { dataAnalysis: m.metadata.dataAnalysis } : {}),
-            ...(isEmailSnapshot(m.metadata?.emailDraft) ? { emailDraft: m.metadata.emailDraft } : {}), ...(sourceDocuments.length ? { sourceDocuments } : {}), ...spreadsheet };
+            ...(isEmailSnapshot(m.metadata?.emailDraft) ? { emailDraft: m.metadata.emailDraft } : {}),
+            ...(isLetterSnapshot(m.metadata?.letter) ? { letter: m.metadata.letter, letterConversationId: id } : {}), ...(sourceDocuments.length ? { sourceDocuments } : {}), ...spreadsheet };
       }));
       const last = history.at(-1);
       if (last?.role === "user" && (last.status === "failed" || last.status === "save_failed")) {
@@ -323,5 +352,5 @@ export function useConversation(owner: string | null) {
     setProgress(undefined);
     reset();
   }
-  return { messages, updateEmail, updatePlan, savePlan, send, resume, busy, progress, failure, reset, forget, dismissFailure: () => setFailure(undefined), limit: thread ? 1200 : 4000 };
+  return { messages, answerLetter, updateEmail, updatePlan, savePlan, send, resume, busy, progress, failure, reset, forget, dismissFailure: () => setFailure(undefined), limit: thread ? 1200 : 4000 };
 }

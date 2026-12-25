@@ -80,6 +80,21 @@ test("a file is explained in the language of the interface", () => {
   for (const locale of appLocales) assert.match(route, new RegExp(`^  ${locale}: ".+",$`, "m"));
 });
 
+test("the details of an explained file have names in every language", () => {
+  const { FIELD_NAMES, fieldName, documentKind, explanationText } = require("../src/i18n/document-fields.ts");
+  const groups = read("src/lib/documents/vision.ts").split("const fieldGroups = {")[1].split("};")[0];
+  const fields = [...groups.matchAll(/"(\w+)"/g)].map(match => match[1].replace(/[A-Z]/g, letter => " " + letter.toLowerCase()));
+  assert.ok(fields.length > 40);
+  for (const field of ["document type", ...fields]) assert.ok(Object.hasOwn(FIELD_NAMES, field), field);
+  assert.equal(fieldName("deadline", "de"), "Frist");
+  assert.equal(fieldName("deadline", "en"), "deadline");
+  assert.equal(documentKind("Letter", "zh"), "信件");
+  assert.equal(documentKind("Mietbrief", "zh"), "Mietbrief");
+  assert.equal(explanationText("Kurz.\n\nPage 1/3 · Page 2/3", "de"), "Kurz.\n\nSeite 1/3 · Seite 2/3");
+  assert.equal(explanationText("一封信。\n\nImage", "zh"), "一封信。\n\n图片");
+  assert.equal(explanationText("Short.\n\nImage", "en"), "Short.\n\nImage");
+});
+
 test("every translated sentence is still used in the code", () => {
   const walk = dir => readdirSync(dir, { withFileTypes: true }).flatMap(entry => entry.isDirectory() ? walk(path.join(dir, entry.name)) : [path.join(dir, entry.name)]);
   const code = walk(path.join(__dirname, "../src")).filter(file => /\.tsx?$/.test(file) && !file.endsWith("phrases.ts")).map(file => readFileSync(file, "utf8")).join("\n");

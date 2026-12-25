@@ -11,6 +11,7 @@ import WordDocumentCard from "./WordDocumentCard";
 import SlideDeckCard from "./SlideDeckCard";
 import AnalysisCard from "./AnalysisCard";
 import EmailDraftCard from "./EmailDraftCard";
+import LetterCard from "./LetterCard";
 import { spreadsheetUIEnabled } from "../../lib/ai/experimental-features";
 import Link from "next/link";
 import { ArrowUp, CalendarDays, Camera, CheckSquare, ChevronRight, MessageCircle, Paperclip, SlidersHorizontal, Sparkles, StickyNote, X } from "lucide-react";
@@ -56,6 +57,8 @@ export default function Home() {
   const noteHandoff = useRef("");
   const failedDraft = useRef<{ text: string; sources: Source[]; messageCount: number } | undefined>(undefined);
   const talking = chat.messages.length > 0;
+  const letterAt = chat.messages.findLastIndex(message => message.letter);
+  const draftsItself = Boolean(chat.messages[letterAt + 1]?.automatic);
   const blocked = chat.busy || Boolean(chat.failure) || loading;
   useEffect(() => {
     const refresh = () => setNow(new Date());
@@ -127,8 +130,16 @@ export default function Home() {
     return () => window.clearTimeout(timer);
   }, [owner, router, chat, notes, text, setText, t]);
   useEffect(() => {
-    if (feed.current) feed.current.scrollTop = feed.current.scrollHeight;
-  }, [chat.messages.length, chat.failure, chat.busy]);
+    const list = feed.current;
+    if (!list) return;
+    // The explanation of a letter comes first. The draft that follows by itself does not move the page.
+    const after = chat.messages.length - letterAt - 1;
+    if (letterAt >= 0 && (after === 0 || (draftsItself && after <= 2))) {
+      if (after < 2) list.querySelectorAll(":scope > article")[letterAt]?.scrollIntoView({ block: "start" });
+      return;
+    }
+    list.scrollTop = list.scrollHeight;
+  }, [chat.messages.length, chat.failure, chat.busy, letterAt, draftsItself]);
   useEffect(() => {
     const draft = chat.failure?.draft;
     if (draft) {
@@ -225,6 +236,8 @@ export default function Home() {
             {m.plan && <PlanCard plan={m.plan} update={plan => chat.updatePlan(m.plan!.id, plan)}
               save={() => void chat.savePlan(m.plan!, tasks)}/>}
             {spreadsheetUIEnabled() && m.spreadsheetPreview && m.spreadsheetConversationId && <SpreadsheetExportCard preview={m.spreadsheetPreview} conversationId={m.spreadsheetConversationId}/>}
+            {m.letter && owner && <LetterCard key={m.letter.id} letter={m.letter} conversation={m.letterConversationId!} owner={owner} tasks={tasks} busy={chat.busy || Boolean(chat.failure)}
+              answered={chat.messages.slice(i + 1).some(later => later.emailDraft || later.wordDocument)} answer={option => chat.answerLetter(m.letter!, option)}/>}
             {m.wordDocument && <WordDocumentCard document={m.wordDocument}/>}
             {m.dataAnalysis && <AnalysisCard key={m.dataAnalysis.artifact.id} analysis={m.dataAnalysis}/>}
             {m.slideDeck && <SlideDeckCard key={m.slideDeck.artifact.id} deck={m.slideDeck}/>}

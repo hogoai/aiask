@@ -1,5 +1,24 @@
 import { add, decimalNumber, formatDecimal, lineItemTotal, parseCurrencyAmount, roundCurrency, subtract } from "../tools/calculator";
 
+const MEASURED = /(?<!\p{L})(?:[mcdk]?m[23²³]?|qm|cbm|lfm|kg|g|t|l|ml|to|std|h)(?!\p{L})/iu;
+
+/**
+ * "579,600 M2" is 579.6 and "1,000 pieces" may be a thousand. The printed amount
+ * decides; without one, a measured unit with a comma means decimals.
+ */
+export function settleQuantity(quantity?: string, unitPrice?: string, amount?: string) {
+  const shape = /^\s*(\d{1,3})([.,])(\d{3})(?![\d.,])/.exec(quantity?.normalize("NFKC") ?? "");
+  if (!quantity || !shape) return quantity;
+  const decimal = `${shape[1]}.${shape[3]}0`;
+  const price = parseCurrencyAmount(unitPrice), printed = parseCurrencyAmount(amount);
+  if (!price || !printed || !decimalNumber(price) || !decimalNumber(printed))
+    return shape[2] === "," && MEASURED.test(quantity.slice(shape[0].length)) ? decimal : quantity;
+  const target = Math.abs(decimalNumber(printed)), each = Math.abs(decimalNumber(price));
+  const distance = (count: number) => Math.abs(count * each - target) / target;
+  const asDecimal = distance(Number(decimal)), asThousands = distance(Number(shape[1] + shape[3]));
+  return asDecimal < asThousands ? decimal : quantity;
+}
+
 export type SourceLineItem = { description: string; quantity?: string; unitPrice?: string; amount?: string };
 export type LineValidationStatus = "matches" | "discrepancy" | "rounding" | "possible-adjustment" | "incomplete";
 export type LineValidation = {
@@ -21,7 +40,7 @@ export function parseDocumentLineAmount(raw: string, quantityRaw?: string, unitP
   const marker = /^(.+[.,]\d{2})\s*([0-9])\s*(?:€|EUR)?$/iu.exec(normalized);
   if (!marker || !quantityRaw || !unitPriceRaw) return { amount: parsed ? decimalNumber(parsed) : null };
   const prefix = parseCurrencyAmount(marker[1]);
-  const quantity = parseCurrencyAmount(quantityRaw);
+  const quantity = parseCurrencyAmount(settleQuantity(quantityRaw, unitPriceRaw, marker[1]));
   const unitPrice = parseCurrencyAmount(unitPriceRaw);
   if (!prefix || !quantity || !unitPrice || roundCurrency(prefix).coefficient !== lineItemTotal(quantity, unitPrice).coefficient)
     return { amount: parsed ? decimalNumber(parsed) : null };
@@ -32,7 +51,7 @@ const ADJUSTMENT_TERMS = /\b(?:discount|rebate|coupon|deposit|return|refund|roun
 
 export function validateDocumentLineItems(items: readonly SourceLineItem[]): LineValidation[] {
   return items.slice(0, 120).map((item, index) => {
-    const quantity = parseCurrencyAmount(item.quantity);
+    const quantity = parseCurrencyAmount(settleQuantity(item.quantity, item.unitPrice, item.amount));
     const unitPrice = parseCurrencyAmount(item.unitPrice);
     const parsedLineAmount = parseDocumentLineAmount(item.amount ?? "", item.quantity, item.unitPrice);
     const printedAmount = parsedLineAmount.amount === null ? null : parseCurrencyAmount(parsedLineAmount.amount);
@@ -85,7 +104,7 @@ export function lineItemsGap(items: readonly SourceLineItem[], fields: Record<st
   let sum = roundCurrency({ coefficient: BigInt(0), scale: 0 });
   for (const item of items) {
     const printed = parseDocumentLineAmount(item.amount ?? "", item.quantity, item.unitPrice).amount;
-    const quantity = parseCurrencyAmount(item.quantity);
+    const quantity = parseCurrencyAmount(settleQuantity(item.quantity, item.unitPrice, item.amount));
     const unitPrice = parseCurrencyAmount(item.unitPrice);
     const amount = printed !== null ? parseCurrencyAmount(printed) : quantity && unitPrice ? lineItemTotal(quantity, unitPrice) : null;
     if (!amount) return "incomplete";
