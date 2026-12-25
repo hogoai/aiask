@@ -11,10 +11,13 @@ type Answer = "drawings" | "ready" | "custom";
 type Action = "draft" | "later" | "checklist";
 type Outcome = "received" | "waiting";
 
+const checklistItems = ["lineItems", "prices", "delivery"] as const;
+type CheckIn = "tomorrow" | "nextWeek";
+
 export default function ProactiveWorkflow({ workspaceUrl }: { workspaceUrl: string }) {
   const t = useTranslations("simple");
+  const labels = useTranslations("landing");
   const steps = [t("requirements"), t("choose"), t("followAction")];
-  const checklistItems = [t("lineItems"), t("prices"), t("delivery")];
   const [step, setStep] = useState<Step>(0);
   const [answer, setAnswer] = useState<Answer | null>(null);
   const [blocker, setBlocker] = useState("");
@@ -22,7 +25,7 @@ export default function ProactiveWorkflow({ workspaceUrl }: { workspaceUrl: stri
   const [customAnswer, setCustomAnswer] = useState("");
   const [action, setAction] = useState<Action | null>(null);
   const [message, setMessage] = useState("");
-  const [checkIn, setCheckIn] = useState(t("tomorrow"));
+  const [checkIn, setCheckIn] = useState<CheckIn>("tomorrow");
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const [checkedItems, setCheckedItems] = useState<string[]>([]);
   const questionRef = useRef<HTMLHeadingElement>(null);
@@ -30,6 +33,8 @@ export default function ProactiveWorkflow({ workspaceUrl }: { workspaceUrl: stri
   const previousView = useRef(view);
   const ready = answer === "ready" || outcome === "received";
   const partner = t("partner");
+  // Inside a sentence only the first letter changes: German nouns keep their capital.
+  const checkInTime = t(checkIn).charAt(0).toLowerCase() + t(checkIn).slice(1);
   const canContinue = action !== null && (action !== "draft" || Boolean(message.trim()));
   const hasPlan = answer !== null && canContinue;
 
@@ -46,7 +51,7 @@ export default function ProactiveWorkflow({ workspaceUrl }: { workspaceUrl: stri
     setCustomAnswer("");
     setAction(null);
     setMessage("");
-    setCheckIn(t("tomorrow"));
+    setCheckIn("tomorrow");
     setOutcome(null);
     setCheckedItems([]);
   }
@@ -59,7 +64,7 @@ export default function ProactiveWorkflow({ workspaceUrl }: { workspaceUrl: stri
     setMessage("");
     setOutcome(null);
     setCheckedItems([]);
-    setCheckIn(t("tomorrow"));
+    setCheckIn("tomorrow");
     setStep(1);
   }
 
@@ -79,7 +84,7 @@ export default function ProactiveWorkflow({ workspaceUrl }: { workspaceUrl: stri
         <input type="checkbox" checked={checkedItems.includes(item)} onChange={event => {
           setCheckedItems(items => event.target.checked ? [...items, item] : items.filter(checked => checked !== item));
         }} />
-        <span>{item}</span>
+        <span>{t(item)}</span>
       </label>)}
       <p>{t("checked", { count: checkedItems.length, total: checklistItems.length })}</p>
     </div>;
@@ -88,7 +93,7 @@ export default function ProactiveWorkflow({ workspaceUrl }: { workspaceUrl: stri
   const taskStatus = answer === null ? t("quick") : ready ? t("readyNext") : t("waitInfo");
   const nextStep = outcome === "received" || action === "checklist"
     ? t("reviewQuote")
-    : action === "draft" ? t("missingFollow") : action === "later" ? t("checkTime", { time: checkIn.toLowerCase() }) : null;
+    : action === "draft" ? t("missingFollow") : action === "later" ? t("checkTime", { time: checkInTime }) : null;
 
   return <div className="lp-demo lp-workflow-demo">
     <div className="lp-workflow-header">
@@ -96,7 +101,7 @@ export default function ProactiveWorkflow({ workspaceUrl }: { workspaceUrl: stri
       <button type="button" className="lp-workflow-reset" onClick={restart}><RotateCcw size={14} aria-hidden="true" />{t("reset")}</button>
     </div>
 
-    <ol className="lp-workflow-steps" aria-label="Example workflow">
+    <ol className="lp-workflow-steps" aria-label={labels("exampleWorkflow")}>
       {steps.map((label, index) => {
         const available = index === 0 || (index === 1 && answer !== null) || (index === 2 && hasPlan);
         return <li key={label}>
@@ -113,7 +118,7 @@ export default function ProactiveWorkflow({ workspaceUrl }: { workspaceUrl: stri
     </ol>
 
     <div className="lp-workflow-layout">
-      <aside className="lp-workflow-context" aria-label="Example task details">
+      <aside className="lp-workflow-context" aria-label={labels("taskDetails")}>
         <span className="lp-workflow-context-label"><ListTodo size={14} aria-hidden="true" />{t("sampleTask")}</span>
         <h3>{t("submitQuote")}</h3>
         <dl className="lp-workflow-meta">
@@ -165,7 +170,7 @@ export default function ProactiveWorkflow({ workspaceUrl }: { workspaceUrl: stri
         {step === 1 && <>
           <h3 id="lp-workflow-question" ref={questionRef} tabIndex={-1}>{ready ? t("prepare") : t("how")}</h3>
           <p className="lp-workflow-explanation">{ready ? t("short") : t("recorded", { blocker })}</p>
-          <div className="lp-workflow-action-options" role="group" aria-label="Choose support">
+          <div className="lp-workflow-action-options" role="group" aria-label={labels("support")}>
             {ready ? <button type="button" aria-pressed={action === "checklist"} onClick={() => chooseAction("checklist")}><CheckCheck size={16} />{t("checklist")}</button> : <>
               <button type="button" aria-pressed={action === "draft"} onClick={() => chooseAction("draft")}><FileText size={16} />{t("draft")}</button>
               <button type="button" aria-pressed={action === "later"} onClick={() => chooseAction("later")}><Clock3 size={16} />{t("later")}</button>
@@ -178,10 +183,10 @@ export default function ProactiveWorkflow({ workspaceUrl }: { workspaceUrl: stri
           </div>}
           {action === "later" && <div className="lp-workflow-action-result">
             <h4>{t("when")}</h4>
-            <div className="lp-workflow-timing" role="group" aria-label="Example check-in timing">
-              {[t("tomorrow"), t("nextWeek")].map(time => <button type="button" key={time} aria-pressed={checkIn === time} onClick={() => setCheckIn(time)}>{time}</button>)}
+            <div className="lp-workflow-timing" role="group" aria-label={labels("timing")}>
+              {(["tomorrow", "nextWeek"] as const).map(time => <button type="button" key={time} aria-pressed={checkIn === time} onClick={() => setCheckIn(time)}>{t(time)}</button>)}
             </div>
-            <p>{t("nextTime", { time: checkIn.toLowerCase() })}</p>
+            <p>{t("nextTime", { time: checkInTime })}</p>
           </div>}
           {action === "checklist" && checklist()}
           <div className="lp-workflow-navigation">

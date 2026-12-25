@@ -389,6 +389,7 @@ export default function Home() {
 
 function HomeContent() {
   const ui = useTranslations("simple");
+  const captureText = useTranslations("capture");
   const { account: workflowAccount, tasks: taskCloud } = useApplication();
   const plannerSnapshot = useSyncExternalStore(subscribeToPlanner, getPlannerSnapshot, getServerPlannerSnapshot);
   const parsedPlannerSnapshot = useMemo(() => parsePlannerSnapshot(plannerSnapshot), [plannerSnapshot]);
@@ -2038,14 +2039,14 @@ function HomeContent() {
 
   const quickCapture = <form className="idea-quick-capture" onSubmit={event => captureFromHome(event, "Quick Note")}>
           <div className="idea-quick-capture-heading">
-            <button type="button" className="quick-capture-icon" aria-label="Focus quick note text box" onClick={() => homeIdeaInputRef.current?.focus()}><Plus size={15}/></button>
-            <div><b id="capture-title">Quick Capture</b></div>
+            <button type="button" className="quick-capture-icon" aria-label={captureText("focus")} onClick={() => homeIdeaInputRef.current?.focus()}><Plus size={15}/></button>
+            <div><b id="capture-title">{ui("capture")}</b></div>
           </div>
-          <label className="sr-only" htmlFor="idea-inbox-capture">Capture a note, thought, or idea</label>
-          <textarea ref={homeIdeaInputRef} id="idea-inbox-capture" disabled={ideasSaving || uploading || !!photo?.saved} value={homeIdea} onChange={event => { setHomeIdea(event.target.value); setHomeIdeaSaved(false); setDocumentSaved(false); }} placeholder="What's on your mind? Capture a note, thought, or idea…" rows={2}/>
+          <label className="sr-only" htmlFor="idea-inbox-capture">{captureText("label")}</label>
+          <textarea ref={homeIdeaInputRef} id="idea-inbox-capture" disabled={ideasSaving || uploading || !!photo?.saved} value={homeIdea} onChange={event => { setHomeIdea(event.target.value); setHomeIdeaSaved(false); setDocumentSaved(false); }} placeholder={captureText("placeholder")} rows={2}/>
           {photo?.document ? <div className="note-photo">
             <span>{photo.file.name} · {Math.ceil(photo.file.size / 1024)} KB</span>
-            <button type="button" disabled={uploading} onClick={() => { setPhotoDraft(undefined); setStorageError(""); }}>Remove file</button>
+            <button type="button" disabled={uploading} onClick={() => { setPhotoDraft(undefined); setStorageError(""); }}>{captureText("removeFile")}</button>
           </div> : workflowOwnerId ? <PhotoPicker key={workflowOwnerId} file={photo?.file} busy={ideasSaving || uploading}
             onDocument={file => {
               setPhotoDraft({ owner: workflowOwnerId, file, document: true, id: crypto.randomUUID() });
@@ -2058,22 +2059,22 @@ function HomeContent() {
               setPhotoDraft(file ? { owner: workflowOwnerId, file, id: crypto.randomUUID() } : undefined);
               setHomeIdeaSaved(false); setDocumentSaved(false);
               setStorageError("");
-            }}/> : <small>Demo Mode saves text on this device only. Sign in to save photos across devices.</small>}
-          {photo?.saved && <small role="status">{uploading ? "Uploading private photo…" : "Note saved. Retry the photo upload before leaving."}</small>}
+            }}/> : <small>{captureText("demo")}</small>}
+          {photo?.saved && <small role="status">{captureText(uploading ? "uploadingPhoto" : "retryPhoto")}</small>}
           <div className="idea-quick-capture-footer">
-            <span>{photo?.document ? "Files" : "Notes"}</span>
-            <button className="button button-dark" type="submit" disabled={(!homeIdea.trim() && !photo) || (!photo?.document && (!storageReady || notesReadFailed || ideasIncomplete)) || ideasSaving || uploading}>{uploading ? "Uploading…" : ideasSaving ? "Saving…" : photo?.document ? "Save file" : photo?.saved ? "Retry upload" : "Save note"} <ArrowUpRight size={15}/></button>
+            <span>{ui(photo?.document ? "documentsTitle" : "inboxTitle")}</span>
+            <button className="button button-dark" type="submit" disabled={(!homeIdea.trim() && !photo) || (!photo?.document && (!storageReady || notesReadFailed || ideasIncomplete)) || ideasSaving || uploading}>{captureText(uploading ? "uploading" : ideasSaving ? "saving" : photo?.document ? "saveFile" : photo?.saved ? "retryUpload" : "saveNote")} <ArrowUpRight size={15}/></button>
           </div>
           {captureOpen && storageError && <p role="alert" className="storage-error">{storageError}</p>}
-          {captureOpen && homeIdeaSaved && <small role="status">Note saved.</small>}
-          {documentSaved && <small role="status">Document saved to Files.</small>}
+          {captureOpen && homeIdeaSaved && <small role="status">{captureText("noteSaved")}</small>}
+          {documentSaved && <small role="status">{captureText("fileSaved")}</small>}
         </form>;
 
   return <main>
     {!cloudTaskMode && activeReminder && <ReminderBanner key={activeReminder.id} title={activeReminder.title}
       start={startReminder} done={() => { togglePlannerTodo(activeReminder.id); dismissReminder(); }} schedule={rescheduleLocalReminder}/>}
 
-    {!hydrated || (isSupabaseConfigured() && !authReady) ? <div className="wrap auth-gate-loading" role="status">Checking your sign-in…</div> : <>
+    {!hydrated || (isSupabaseConfigured() && !authReady) ? <div className="wrap auth-gate-loading" role="status">{captureText("checking")}</div> : <>
     {view !== "documents" && !workflowOwnerId && <div className="wrap local-data-notice" role="status"><b>{ui("storage")}</b>
       <span>{ui(workflowAccount.status === "unavailable" ? "storageAuth" : "storageLocal")}</span></div>}
     {(view === "calendar" || view === "todos") && <TaskCreationBridge workspaceData={unifiedData} />}
@@ -2153,7 +2154,7 @@ function HomeContent() {
                       <button type="button" role="menuitem" onClick={() => { setOpenIdeaMenuId(null); setSelectedIdea(item); }}>Open details</button>
                       <button type="button" role="menuitem" onClick={() => addNoteToTodo(item)}>Add to To-do</button>
                       <button type="button" role="menuitem" onClick={() => scheduleNoteInCalendar(item)}>Schedule in Calendar</button>
-                      <button type="button" role="menuitem" onClick={() => { selectNoteForAIChat(item.id); setOpenIdeaMenuId(null); }}>{ui("ask")}</button>
+                      <button type="button" role="menuitem" onClick={() => { setOpenIdeaMenuId(null); router.push(`/home?ideaId=${encodeURIComponent(item.id)}`); }}>{ui("ask")}</button>
                       <button type="button" role="menuitem" onClick={() => { setOpenIdeaMenuId(null); setSelectedIdea(item); void analyzeIdea(item); }}>Organize with AI</button>
                       <button type="button" role="menuitem" onClick={() => { setOpenIdeaMenuId(null); openEditor(item); }}>Edit note</button>
                       <button type="button" role="menuitem" className="danger" disabled={ideasIncomplete || ideasSaving} onClick={() => { setOpenIdeaMenuId(null); void deleteIdea(item); }}>Delete note</button>

@@ -418,7 +418,7 @@ function layout(content: WordContent) {
   if (content.showTitle) flow(content.title, { size: base + 9, bold: true, color: INK, after: 12, keep: 2 * base });
   for (const block of content.blocks) {
     if (block.type === "pagebreak") { if (page && !atTop()) finishPage(); }
-    else if (block.type === "heading") flow(block.text, { size: base + [5, 2.5, 1][block.level - 1], bold: true, color: INK,
+    else if (block.type === "heading") flow(block.text, { size: base + [5, 2.5, 1][block.level - 1], bold: true, color: INK, align: block.align,
       before: [16, 12, 9][block.level - 1], after: 4, keep: 3 * base });
     else if (block.type === "paragraph") flow(block.text, { align: block.align });
     else if (block.type === "table") table(block);

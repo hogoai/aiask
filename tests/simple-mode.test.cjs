@@ -54,10 +54,7 @@ test("multiple intents are synthesized in one provider call, without changing th
   assert.equal(request.mock.callCount(), 1);
 });
 
-test("V0.1 loads English UI copy without browser or cookie negotiation", () => {
-  const config = readFileSync(require.resolve("../src/i18n/request.ts"), "utf8");
-  assert.match(config, /messages\/en\.json/);
-  assert.doesNotMatch(config, /next\/headers|accept-language|cookies|zh\.json/i);
+test("the English UI copy is plain text", () => {
   const en = require("../messages/en.json").simple;
   assert.equal(en.forward, "AI that helps you move forward.");
   for (const value of Object.values(en)) assert.doesNotMatch(value, /<[^>]+>/);

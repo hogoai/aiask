@@ -4,7 +4,8 @@ import type { ModelUsage } from "../ai/contracts";
 import { AIProviderError } from "../ai/openai";
 import { spreadsheetLanguage } from "./conversation-context";
 import { loadPersistentDocumentContext, trustedDocumentContextText } from "./persistent-context";
-import { originalsText } from "./originals";
+import { originalsText, refersToPicture } from "./originals";
+import { DocumentError } from "./visual-source";
 import { generatedFileDownloadName } from "./generated-file-types";
 import { generateDocumentFile } from "./document-file";
 import { addUsage } from "./slides-generation";
@@ -14,7 +15,7 @@ import { classifyAnalysisIntent, mentionsChart } from "../analysis/analysis-cont
 import { chartsForFile } from "../analysis/analysis-request";
 import { emailPlainText, isEmailSnapshot } from "../email/email-contracts";
 import { deckPlainText, isSlideSnapshot } from "./slides-contracts";
-import { isWordSnapshot, requestsCurrentFile, requestsExport, wordFormat, wordPlainText, wordPlaceholders, type DocumentFormat, type WordContent, type WordIntent, type WordRequirement, type WordSnapshot } from "./word-contracts";
+import { isWordSnapshot, requestsCurrentFile, requestsExport, requestsPoster, wordFormat, wordPlainText, wordPlaceholders, type DocumentFormat, type WordContent, type WordIntent, type WordRequirement, type WordSnapshot } from "./word-contracts";
 
 type Supabase = Awaited<ReturnType<typeof createClient>>;
 type Language = "en" | "zh" | "de";
@@ -180,8 +181,17 @@ export async function answerWordRequest(input: {
 
   const sources: Array<{ id: string; title: string }> = [];
   let evidence = "";
-  if (input.originals?.length) {
-    const read = await originalsText(supabase, userId, input.originals, question);
+  // "Make a poster of it" needs all of the picture that was discussed, not only what an earlier answer said about it.
+  const discussed = messages.find(message => message.role === "assistant" && typeof message.metadata?.sourceDocumentId === "string")?.metadata;
+  const again = access && !previous && !input.originals?.length && discussed && (refersToPicture(question) || requestsPoster(question))
+    ? (Array.isArray(discussed.sourceDocumentIds) ? discussed.sourceDocumentIds : [discussed.sourceDocumentId]).filter((id): id is string => typeof id === "string").slice(0, 6) : [];
+  const originals = input.originals?.length ? input.originals : again;
+  const read = originals.length ? await originalsText(supabase, userId, originals, question).catch((error: unknown) => {
+    // The conversation still holds what was said about an earlier file.
+    if (again.length && error instanceof DocumentError) return null;
+    throw error;
+  }) : null;
+  if (read) {
     evidence = read.evidence;
     sources.push(...read.sources);
   } else if (input.continued && access) {

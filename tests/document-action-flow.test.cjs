@@ -109,5 +109,5 @@ test("Files hands its selected source to the authenticated Home conversation", (
   assert.match(documents, /documentId=\$\{encodeURIComponent\(document\.id\)\}/);
   assert.match(home, /listPrivateDocuments\(owner\)/);
   assert.match(home, /addAttachments\(sources, \[selected\]\)/);
-  assert.match(home, /Explain this document and help me identify practical next steps\./);
+  assert.match(home, /current\.trim\(\) \? current : t\("explainDocument"\)/);
 });

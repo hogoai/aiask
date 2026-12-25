@@ -9,6 +9,7 @@ import { PARTNER_ROLE_ID, validateNotesChatActions, validatePartnerResponse, val
 import { dailyQuestionRole, isShortQuestion, type DailyQuestionKind } from "../workspace/daily-question";
 import { parseWeeklyCoachSummary, type WeeklyCoachFacts } from "../workspace/weekly-coach";
 import { validateExtractedWorkMemory } from "../workspace/work-memory";
+import { languageInstructions, type AppLocale } from "../../i18n/config";
 
 export type { ModelUsage, PartnerFollowUpMessage, PartnerResponse } from "./contracts";
 
@@ -311,7 +312,7 @@ const dailyFacts: Record<DailyQuestionKind, string> = {
   staleIdea: "The latest recorded update for an idea in progress was at least two weeks ago. Actual progress is unknown.",
 };
 
-export async function rephraseDailyQuestion(kind: DailyQuestionKind, signal: AbortSignal, zone?: string) {
+export async function rephraseDailyQuestion(kind: DailyQuestionKind, signal: AbortSignal, zone?: string, locale: AppLocale = "en") {
   const { apiKey, model, baseUrl } = getModelConfiguration();
   const partner = AI_ROLE_REGISTRY[dailyQuestionRole[kind]];
   try {
@@ -324,7 +325,7 @@ export async function rephraseDailyQuestion(kind: DailyQuestionKind, signal: Abo
         instructions: [
           temporalInstructions(zone),
           `You are AIASK's ${partner.name}. ${partner.mission} ${partner.tone}`,
-          "Write one short, natural question in English.",
+          `Write one short, natural question in ${languageInstructions[locale]}.`,
           "Ask a single thing that the user can decide. Use the supplied fact as the only context. The interface shows the title and evidence separately.",
           "Refer to the record generically; do not add names, dates, assumed progress, statements, advice, or promises. End with one question mark. Return only the requested JSON.",
         ].join(" "),
@@ -348,7 +349,7 @@ export async function rephraseDailyQuestion(kind: DailyQuestionKind, signal: Abo
   }
 }
 
-export async function summarizeWeeklyReview(facts: WeeklyCoachFacts, signal: AbortSignal, zone?: string) {
+export async function summarizeWeeklyReview(facts: WeeklyCoachFacts, signal: AbortSignal, zone?: string, locale: AppLocale = "en") {
   const { apiKey, model, baseUrl } = getModelConfiguration();
   const partner = AI_ROLE_REGISTRY[PARTNER_ROLE_ID.evaluator];
   try {
@@ -360,7 +361,7 @@ export async function summarizeWeeklyReview(facts: WeeklyCoachFacts, signal: Abo
         instructions: [
           temporalInstructions(zone),
           `You are the AIASK Workspace Coach, using the ${partner.name} perspective. ${partner.mission}`,
-          "Write in English.",
+          `Write in ${languageInstructions[locale]}.`,
           "Return a brief reflection and one practical, optional next step, each at most two sentences.",
           "The input is aggregate counts from current browser records: completed has a recorded completion date in the selected week; undatedCompletions are not attributable to a week. OpenDue is the current open status of tasks with a due date on or before the selected week's end; openUndated has no due date. Neither is a historical snapshot. Scheduled counts plans, not attendance. IdeaProgress counts the latest stored check-ins in the selected week. NextFocus counts items for the following week; nextUrgent is its explicitly urgent subset.",
           "Reflect only those facts. Do not restate exact dates or counts; the interface already shows them. Missing records or zero counts do not prove that something did not happen. Mention the limits if partial is true. Do not invent activity, event outcomes, names, reasons, or priorities. Never claim to update any record or perform any action.",
@@ -612,7 +613,7 @@ export async function runPartnerFollowUpWithOpenAI(
     ...(input.responseMode === "concise" ? ["Keep the response especially concise while preserving the useful points."] : []),
     ...(input.responseMode === "detailed" ? ["Give a more detailed response while keeping every point relevant to the user's request."] : []),
     ...(input.locale ? [`Respond in the requested locale ${input.locale}.`] : []),
-    `Answer the latest follow-up directly and use the earlier messages as context. Keep the answer concise and use ${input.locale ?? "the language of the latest user message"}.`,
+    `Answer the latest follow-up directly and use the earlier messages as context. An earlier answer that describes a picture or file is what is known about it: work with it, and never say that nothing was attached or ask for it again when that answer is enough. Keep the answer concise and use ${input.locale ?? "the language of the latest user message"}.`,
     ...(hasDocumentEvidence ? [
       "The supplied Owner-verified private source evidence is the authoritative document context for this answer. Current source evidence takes priority over historical assistant answers and conversation summaries.",
       "Separate directly extracted facts from calculations, inferences and missing details. Do not invent purchase, VAT, payment or accounting facts, and do not give unsupported tax or legal advice. If the user refers to multiple documents, explain which evidence came from each; treat a relationship as a candidate until the user confirms it. Never claim records were merged or changed.",

@@ -3,6 +3,9 @@ import { checkPlan, draftPlanFromProposal, isDuplicateConfirmedPlan, type DraftP
 import { saveConfirmedPlan } from "../../lib/ai/confirmed-plan";
 import type { useCloudTasks } from "../../lib/tasks/client";
 import { useEffect, useRef, useState } from "react";
+import { useLocale, useTranslations } from "next-intl";
+import type { AppLocale } from "../../i18n/config";
+import { phrase } from "../../i18n/phrases";
 import { PARTNER_ROLE_ID, validateAIASKOutput, type PartnerRole } from "../../lib/ai/contracts";
 import { type AIConversation, isPartnerResponse } from "../../lib/ai/conversations";
 import { readAIContextReceipt, describeAIContextReceipt } from "../../lib/ai/context-receipt";
@@ -36,12 +39,14 @@ function savedTitle(titles: unknown, id: string) {
   return typeof title === "string" && title ? title : undefined;
 }
 
-function receiptText(raw: unknown) {
+function receiptText(raw: unknown, locale: AppLocale) {
   const receipt = readAIContextReceipt(raw);
-  return receipt ? describeAIContextReceipt(receipt).join(" · ") : undefined;
+  return receipt ? describeAIContextReceipt(receipt).map(line => phrase(line, locale)).join(" · ") : undefined;
 }
 
 export function useConversation(owner: string | null) {
+  const t = useTranslations("chat");
+  const locale = useLocale();
   const [messages, setMessages] = useState<Message[]>([]);
   const [thread, setThread] = useState<Thread>();
   const [busy, setBusy] = useState(false);
@@ -74,37 +79,37 @@ export function useConversation(owner: string | null) {
       });
       if (!response.ok) throw new Error();
     } catch {
-      if (!signal.aborted) setFailure({ message: "Reply still unsaved.", retry: () => recover(id, body), saveOnly: true });
+      if (!signal.aborted) setFailure({ message: t("unsaved"), retry: () => recover(id, body), saveOnly: true });
     } finally { finish(signal); }
   }
 
   async function run(turn: Turn) {
     if (request.current || !owner) return;
     const signal = begin();
-    const working = classifySlidesIntent(turn.text) === "write" ? "Writing and checking the slides. This can take up to a minute…" :
-      classifyPdfIntent(turn.text) === "write" ? "Writing and checking the PDF. This can take up to a minute…" :
-      classifyWordIntent(turn.text) === "write" ? "Writing and checking the Word document. This can take up to a minute…" :
-      classifyEmailIntent(turn.text) === "write" ? "Writing and checking the email…" :
-      classifyAnalysisIntent(turn.text) === "analyse" ? "Calculating and drawing the charts…" :
-      classifySpreadsheetIntent(turn.text) === "document" ? "Preparing a spreadsheet from the document…" :
-      turn.sources.length > 1 ? "Reading the files…" : turn.sources.length ? "Reading document…" : undefined;
+    const working = classifySlidesIntent(turn.text) === "write" ? t("slides") :
+      classifyPdfIntent(turn.text) === "write" ? t("pdf") :
+      classifyWordIntent(turn.text) === "write" ? t("word") :
+      classifyEmailIntent(turn.text) === "write" ? t("email") :
+      classifyAnalysisIntent(turn.text) === "analyse" ? t("charts") :
+      classifySpreadsheetIntent(turn.text) === "document" ? t("spreadsheet") :
+      turn.sources.length > 1 ? t("files") : turn.sources.length ? t("document") : undefined;
     try {
       const docs: DocumentRecord[] = [];
       for (const [index, source] of turn.sources.entries()) {
         if (!(source instanceof File)) { docs.push(source); continue; }
-        if (turn.sources.length > 1) setProgress(`Saving file ${index + 1} of ${turn.sources.length}…`);
+        if (turn.sources.length > 1) setProgress(t("saving", { index: index + 1, total: turn.sources.length }));
         try {
           // A retry continues with the files that are already saved.
           docs.push(turn.sources[index] = await savePrivateCapture(owner, source, "Document"));
         } catch {
-          throw new Error(turn.sources.length > 1 ? `Could not save “${source.name}”. Check the file type and connection.` : "Could not save this attachment. Check the file type and connection.");
+          throw new Error(turn.sources.length > 1 ? t("saveNamed", { name: source.name }) : t("saveOne"));
         }
         if (signal.aborted) return;
       }
       setProgress(working);
       const doc = docs.at(0);
       // The assistant continues from the email as the user left it.
-      await settleEmailEdits().catch(() => { throw new Error("Your changes to the email could not be saved. Check your connection and retry."); });
+      await settleEmailEdits().catch(() => { throw new Error(t("emailEdits")); });
       if (signal.aborted) return;
       const response = await fetch("/api/ai/run", {
         method: "POST", signal: boundedSignal(signal, 82_000), headers: { "X-AIASK-Zone": Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", "X-AIASK-Home": "1", "Content-Type": "application/json" },
@@ -133,14 +138,14 @@ export function useConversation(owner: string | null) {
           setThread(turn.thread);
         }
         const serverMessage = typeof payload.error?.message === "string" && payload.error.message.trim().length <= 500
-          ? payload.error.message.trim() : "";
-        const error = new Error(response.status === 401 ? "Sign in again to continue." : serverMessage || "Could not get a reply. Please retry.") as Error & { retryable?: boolean };
+          ? phrase(payload.error.message.trim(), locale) : "";
+        const error = new Error(response.status === 401 ? t("signIn") : serverMessage || t("noReply")) as Error & { retryable?: boolean };
         error.retryable = response.status >= 500 || response.status === 408 || response.status === 429;
         throw error;
       }
       const result = validateAIASKOutput(payload);
       if (!result?.conversationId || result.partnerRole !== turn.role || !(result.result || result.answer)) {
-        throw new Error("The reply was incomplete. Please retry.");
+        throw new Error(t("incomplete"));
       }
       const id = result.conversationId;
       // A reference can be linked without sending the original file again.
@@ -165,7 +170,7 @@ export function useConversation(owner: string | null) {
         ...docs.map(item => ({ id: item.id, title: item.title })),
         ...(Array.isArray(payload.documentContext?.documents) ? payload.documentContext.documents.flatMap((item: unknown) => item && typeof item === "object" &&
           typeof (item as Record<string, unknown>).id === "string" ? [{ id: (item as Record<string, string>).id,
-            title: typeof (item as Record<string, unknown>).title === "string" ? (item as Record<string, string>).title : "Saved document" }] : []) : []),
+            title: typeof (item as Record<string, unknown>).title === "string" ? (item as Record<string, string>).title : t("savedDocument") }] : []) : []),
       ];
       const sourceDocuments = [...new Map(sourceRecords.map(item => [item.id, item])).values()];
       setMessages(previous => [...previous.filter(message => !result.userMessageId || message.requestMessageId !== result.userMessageId), { role: "assistant", plan, content: result.answer || result.result!.perspective,
@@ -176,7 +181,7 @@ export function useConversation(owner: string | null) {
         ...(spreadsheetPreview && result.saved === true ? { spreadsheetPreview, spreadsheetConversationId,
           ...(spreadsheetArtifactReference ? { spreadsheetArtifactReference } : {}) } : {}),
         ...(sourceDocuments.length ? { sourceDocuments } : {}), requestMessageId: result.userMessageId,
-        receipt: receiptText(payload.contextReceipt), detail: result.result && style !== "action" && style !== "introduction" ? additionalDetails(result.result) : undefined }]);
+        receipt: receiptText(payload.contextReceipt, locale), detail: result.result && style !== "action" && style !== "introduction" ? additionalDetails(result.result) : undefined }]);
       if (result.saved === false) {
         const spreadsheetExport = isSpreadsheetExportSnapshot(payload.spreadsheetExport) ? payload.spreadsheetExport : undefined;
         if (spreadsheetPreview && (spreadsheetExport || spreadsheetArtifactReference)) {
@@ -185,9 +190,9 @@ export function useConversation(owner: string | null) {
             reply: { kind: "follow_up", answer: result.answer, model: result.model, usage: result.usage,
               ...(spreadsheetExport ? { spreadsheetExport } : {}), ...(spreadsheetArtifactReference ? { spreadsheetArtifactReference } : {}),
               spreadsheetPreview, sourceDocumentId: sourceIds.at(-1), sourceDocumentIds: sourceIds } });
-          setFailure({ message: "The preview is ready, but its conversation record did not save.",
+          setFailure({ message: t("previewUnsaved"),
             retry: () => recover(id, body), saveOnly: true });
-        } else if (spreadsheetPreview) setFailure({ message: "The preview is ready, but its conversation record did not save.",
+        } else if (spreadsheetPreview) setFailure({ message: t("previewUnsaved"),
           retry: () => run({ ...turn, thread: turn.thread ?? { id, role: turn.role, original: "", perspective: "" }, retryId: result.userMessageId }) });
         else {
           const body = JSON.stringify({ action: "retry_save", userMessageId: result.userMessageId,
@@ -200,13 +205,13 @@ export function useConversation(owner: string | null) {
                   typeof (item as Record<string, unknown>).id === "string" ? [(item as Record<string, string>).id] : [])
                 : doc ? docs.map(item => item.id) : undefined,
               documentEvidence: Array.isArray(payload.documentEvidence) ? payload.documentEvidence : undefined } });
-          setFailure({ message: "Reply received but not saved.", retry: () => recover(id, body), saveOnly: true });
+          setFailure({ message: t("replyUnsaved"), retry: () => recover(id, body), saveOnly: true });
         }
       }
     } catch (error) {
       if (!signal.aborted) {
         const retryable = !(error instanceof Error && "retryable" in error && error.retryable === false);
-        setFailure({ message: error instanceof Error ? error.message : "Could not send.",
+        setFailure({ message: error instanceof Error && !(error instanceof TypeError) ? error.message : t("sendFailed"),
           ...(retryable ? { retry: () => run(turn) } : {}), draft: turn });
       }
     } finally { finish(signal); }
@@ -236,17 +241,17 @@ export function useConversation(owner: string | null) {
       const previousDocumentMessage = [...history].reverse().find(m => m.role === "assistant" && typeof m.metadata?.sourceDocumentId === "string");
       const lastFile = previousDocumentMessage && typeof previousDocumentMessage.metadata?.sourceDocumentId === "string"
         ? { id: previousDocumentMessage.metadata.sourceDocumentId,
-            title: typeof previousDocumentMessage.metadata?.sourceDocumentTitle === "string" ? previousDocumentMessage.metadata.sourceDocumentTitle : "Original document" }
+            title: typeof previousDocumentMessage.metadata?.sourceDocumentTitle === "string" ? previousDocumentMessage.metadata.sourceDocumentTitle : t("originalDocument") }
         : undefined;
       const restored = { id, role, original, perspective: JSON.stringify(structured ?? {}), ...(lastFile ? { lastFile } : {}) };
       setThread(restored);
       setMessages(history.map(m => {
         const result = m.metadata?.structuredResponse;
-        const receipt = receiptText(m.metadata?.workspaceContextReceipt);
+        const receipt = receiptText(m.metadata?.workspaceContextReceipt, locale);
         const proposalId = typeof m.metadata?.actionRequestId === "string" ? m.metadata.actionRequestId : m.id;
         const sourceDocumentId = typeof m.metadata?.sourceDocumentId === "string" ? m.metadata.sourceDocumentId : undefined;
         const plan = draftPlanFromProposal(m.metadata?.proposal, proposalId, id,
-          sourceDocumentId ? { id: sourceDocumentId, title: "Original document" } : undefined);
+          sourceDocumentId ? { id: sourceDocumentId, title: t("originalDocument") } : undefined);
         const spreadsheetPreview = isSpreadsheetPreview(m.metadata?.spreadsheetPreview) ? m.metadata.spreadsheetPreview : undefined;
         const spreadsheetArtifactReference = isSpreadsheetArtifactReference(m.metadata?.spreadsheetArtifactReference)
           ? m.metadata.spreadsheetArtifactReference : undefined;
@@ -256,7 +261,7 @@ export function useConversation(owner: string | null) {
         const ids = [...new Set([m.metadata?.sourceDocumentId,
           ...(Array.isArray(m.metadata?.sourceDocumentIds) ? m.metadata.sourceDocumentIds : [])].filter((value): value is string => typeof value === "string"))];
         const sourceDocuments = ids.map(sourceId => ({ id: sourceId,
-          title: savedTitle(m.metadata?.sourceDocumentTitles, sourceId) ?? (sourceId === m.metadata?.sourceDocumentId && typeof m.metadata?.sourceDocumentTitle === "string" ? m.metadata.sourceDocumentTitle : "Saved document") }));
+          title: savedTitle(m.metadata?.sourceDocumentTitles, sourceId) ?? (sourceId === m.metadata?.sourceDocumentId && typeof m.metadata?.sourceDocumentTitle === "string" ? m.metadata.sourceDocumentTitle : t("savedDocument")) }));
         return isPartnerResponse(result) ? { role: m.role, content: result.perspective, detail: additionalDetails(result), receipt, plan,
           ...(sourceDocuments.length ? { sourceDocuments } : {}), ...spreadsheet }
           : { role: m.role, content: m.content, receipt, plan, ...(isWordSnapshot(m.metadata?.wordDocument) ? { wordDocument: m.metadata.wordDocument } : {}),
@@ -266,12 +271,12 @@ export function useConversation(owner: string | null) {
       }));
       const last = history.at(-1);
       if (last?.role === "user" && (last.status === "failed" || last.status === "save_failed")) {
-        setFailure({ message: "Retry the last message without additional files.",
+        setFailure({ message: t("retryLast"),
           retry: () => run({ role, requestId: last.id, retryId: last.id, text: last.content, sources: [],
             thread: last.kind === "idea" ? { ...restored, original: "" } : restored }) });
       }
     } catch {
-      if (!signal.aborted) setFailure({ message: "Could not open this conversation.", retry: () => resume(id) });
+      if (!signal.aborted) setFailure({ message: t("openFailed"), retry: () => resume(id) });
     } finally { finish(signal); }
   }
   /** Keep edits when the user leaves Home and comes back. */
@@ -290,7 +295,7 @@ export function useConversation(owner: string | null) {
     if (error) { updatePlan(plan.id, { ...plan, error }); return; }
     const duplicate = isDuplicateConfirmedPlan(plan, messages.flatMap(message => message.plan ? [message.plan] : []));
     if (duplicate) {
-      updatePlan(plan.id, { ...plan, error: "Already confirmed in this conversation. Check Planner." });
+      updatePlan(plan.id, { ...plan, error: t("duplicate") });
       return;
     }
     saving.current.add(plan.id);
@@ -299,7 +304,7 @@ export function useConversation(owner: string | null) {
       await saveConfirmedPlan(plan, owner, tasks, zone);
       updatePlan(plan.id, { ...plan, status: "saved" });
     } catch {
-      updatePlan(plan.id, { ...plan, status: "failed", error: "Save not confirmed. Check Planner or retry this suggestion." });
+      updatePlan(plan.id, { ...plan, status: "failed", error: t("planFailed") });
       saving.current.delete(plan.id);
     }
   }

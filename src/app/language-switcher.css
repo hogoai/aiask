@@ -1,0 +1,25 @@
+.language-switcher { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.language-switcher > span { display: inline-flex; gap: 2px; }
+.language-switcher button {
+  min-height: 40px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.language-switcher button:hover { background: var(--brand-soft); color: var(--brand-strong); }
+.language-switcher button[aria-pressed="true"] { color: var(--brand-strong); font-weight: 650; }
+/* In the visitor menu and on the sign-in page the languages stand on the right, before the last link. */
+.shared-site-nav .nav-links .language-switcher, .auth-top .language-switcher { margin-left: auto; margin-right: 8px; }
+.shared-site-nav .nav-links .language-switcher + * { margin-left: 0; }
+@media (max-width: 860px) {
+  .shared-site-nav .nav-links .language-switcher { margin-left: 0; }
+}
+@media (max-width: 560px) {
+  .auth-top { height: auto; flex-wrap: wrap; padding-top: 16px; }
+  .auth-top .language-switcher { order: 3; width: 100%; margin: 4px 0 4px -8px; }
+}

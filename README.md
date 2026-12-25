@@ -83,5 +83,5 @@ npm run build
 - `src/lib/ai/` — model access, instructions, context and usage.
 - `src/lib/documents/`, `src/lib/analysis/`, `src/lib/email/` — reading and creating files, calculations and charts, email drafts.
 - `src/proxy.ts` — session check for private pages.
-- `messages/en.json` — interface text.
+- `messages/en.json`, `de.json`, `zh.json` — interface text in English, German and Chinese; all three need the same keys (checked by a test). `src/i18n/phrases.ts` translates messages that arrive from the server in English. Notes, Files, Calendar, To-do, Workspace and the admin area are still mostly English.
 - `supabase/migrations/`, `supabase/tests/` — database structure and its tests.

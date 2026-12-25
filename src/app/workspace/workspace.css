@@ -183,7 +183,7 @@
 .conversation-record>time{color:var(--muted);font-size:var(--text-xs);white-space:nowrap}
 .conversation-record>svg{color:var(--muted)}
 .conversation-detail-panel{min-width:0;padding:16px}
-.conversation-detail-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding-bottom:12px;border-bottom:1px solid var(--line)}
+.conversation-detail-heading{display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:12px;padding-bottom:12px;border-bottom:1px solid var(--line)}
 .conversation-detail-heading h3{margin:5px 0;color:var(--ink);font:600 15px/1.4 var(--display);overflow-wrap:anywhere}
 .conversation-detail-heading time{color:var(--muted);font-size:var(--text-xs)}
 .conversation-detail-actions{display:flex;align-items:center;gap:7px}

@@ -100,7 +100,7 @@ function body(content: WordContent) {
   const parts = content.showTitle ? [paragraph(content.title, '<w:pStyle w:val="Title"/>')] : [];
   for (const block of content.blocks) {
     if (block.type === "pagebreak") parts.push('<w:p><w:r><w:br w:type="page"/></w:r></w:p>');
-    else if (block.type === "heading") parts.push(paragraph(block.text, `<w:pStyle w:val="Heading${block.level}"/>`));
+    else if (block.type === "heading") parts.push(paragraph(block.text, `<w:pStyle w:val="Heading${block.level}"/>${block.align ? '<w:jc w:val="center"/>' : ""}`));
     else if (block.type === "paragraph") parts.push(block.align === "justify" ? justified(block.text)
       : paragraph(block.text, block.align && block.align !== "left" ? `<w:jc w:val="${block.align}"/>` : ""));
     else if (block.type === "table") parts.push(table(block));

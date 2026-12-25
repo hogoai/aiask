@@ -3,7 +3,7 @@
 import { chartRows, isChart, type Chart } from "../analysis/chart-contracts";
 
 export type WordBlock =
-  | { type: "heading"; level: 1 | 2 | 3; text: string }
+  | { type: "heading"; level: 1 | 2 | 3; text: string; align?: "center" }
   | { type: "paragraph"; text: string; align?: "left" | "center" | "right" | "justify" }
   | { type: "list"; ordered: boolean; items: string[] }
   | { type: "table"; columns: string[]; rows: string[][] }
@@ -41,7 +41,7 @@ function text(value: unknown, limit: number, empty = false): value is string {
 function isWordBlock(value: unknown): value is WordBlock {
   if (!record(value)) return false;
   if (value.type === "pagebreak") return true;
-  if (value.type === "heading") return [1, 2, 3].includes(value.level as number) && text(value.text, 400);
+  if (value.type === "heading") return [1, 2, 3].includes(value.level as number) && text(value.text, 400) && (value.align === undefined || value.align === "center");
   if (value.type === "paragraph") return text(value.text, MAX_TEXT) &&
     (value.align === undefined || ["left", "center", "right", "justify"].includes(value.align as string));
   if (value.type === "list") return typeof value.ordered === "boolean" && Array.isArray(value.items) &&
@@ -109,6 +109,17 @@ export function wordRuns(value: string): Array<{ text: string; bold: boolean }> 
 
 export type WordIntent = "capability" | "retrieve" | "write";
 
+const OTHER_FORMAT = /\b(?:excel|xlsx|spreadsheet|pdf|powerpoint|pptx?|slides?|folien|jpe?g|png)\b|幻灯片|演示文稿|表格/iu;
+
+/** "Make a poster of this" without a named format: a Word page the user can print and change. */
+export function requestsPoster(message: string) {
+  const q = message.normalize("NFKC").trim();
+  if (/邮件|邮箱|提醒|待办|日程|\be-?mail\b|\bremind|\berinner/iu.test(q) || /^(?:how|what|why|when|which|who|wie|was|warum|wann)\b|如何|怎么|怎样|为什么|是什么/iu.test(q)) return false;
+  return /(?:做|制作|设计|生成|写|创建|整理|改|变|弄|排|转|要|需要|来)(?!的|过|好|完|了)[^，。；！？\n]{0,16}(?:海报|宣传单|宣传页|传单)/u.test(q) ||
+    /\b(?:make|create|design|turn|write|prepare|need|want)\b[^.;!?\n]{0,60}\b(?:poster|flyer|leaflet)\b/i.test(q) ||
+    /\b(?:mach\w*|erstell\w*|gestalte\w*|entwirf|schreib\w*|brauche|möchte)\b[^.;!?\n]{0,60}\b(?:plakat|poster|flyer|aushang|handzettel)\b/iu.test(q);
+}
+
 /** An explicit request about a Word file. Later changes to an existing document do not need to name Word. */
 export function classifyWordIntent(message: string): WordIntent | null {
   // A file name such as report.docx names a source, not the requested format.
@@ -117,6 +128,7 @@ export function classifyWordIntent(message: string): WordIntent | null {
   const target = /(?:成|为|到|用|\bto|\binto|\bas|\bals|\bin|\bzu)\s*(?:an?\s+|eine?n?\s+|一份|一个|个)?(?:ms\s+|microsoft\s+)?(?:word\b|docx\b)/iu.test(q);
   const named = target || /\bdocx\b|\b(?:ms|microsoft)[ -]?word\b|\bword[ -]?(?:documents?|docs?|files?|dokumente?n?s?|dateien?|datei|format|version|template|vorlage|reports?|berichte?n?)\b/i.test(q) ||
     (han && /\bword\b/i.test(q));
+  if (!named && requestsPoster(q) && !OTHER_FORMAT.test(q)) return "write";
   if (!named || /\bin a word\b|\bin other words\b/i.test(q)) return null;
   // "Turn this Word file into Excel" asks for the other format.
   if (/\b(?:excel|xlsx|spreadsheet|pdf|powerpoint|pptx?)\b/i.test(q) && !target) return null;
@@ -125,12 +137,15 @@ export function classifyWordIntent(message: string): WordIntent | null {
     /^kann(?:st du| aiask) (?:auch )?word(?:[ -]?(?:dokumente|dateien))? (?:erstellen|schreiben|exportieren)\s*\?*$/i.test(q)) return "capability";
   const writing = /\b(?:write|create|make|draft|generate|prepare|produce|compose|turn|convert|put|design|build|update|change|revise|edit|add|remove|translate|shorten|rewrite|schreib\w*|erstell\w*|mach\w*|verfass\w*|entwirf|entwerf\w*|generier\w*|wandle|umwandeln|übersetz\w*|änder\w*|füge|ergänz\w*|kürz\w*)\b|写|生成|创建|制作|做|起草|拟|整理|转|修改|改|加|删|翻译|换|准备|设计|新建|润色|缩短/iu.test(q);
   const retrieving = /\b(?:download|open|find|show|where|locate|lade|herunterladen|öffne|finde|suche|zeig\w*|wo)\b|下载|打开|找|在哪|显示|发给我/iu.test(q);
-  if (retrieving && !writing) return "retrieve";
+  // "Describe the picture and show it as Word": the format is the wanted result, whatever the verb is.
+  const reshaping = target && !/\b(?:download|open|find|where|locate|lade|herunterladen|öffne|finde|suche|wo)\b|下载|打开|找|在哪|发给我/iu.test(q) &&
+    /展示|呈现|表现|列出|列成|陈述|描述|说明|解释|总结|概括|归纳|汇总|记录|排版|形式|版式|\b(?:describe|summari[sz]e|explain|list|present|show|collect|beschreib\w*|erklär\w*|fass\w*|zusammenfass\w*|liste|zeig\w*|darstell\w*)\b/iu.test(q);
+  if (retrieving && !writing && !reshaping) return "retrieve";
   if (/^(?:how|what|why|when|which|who|wie|was|warum|wann)\b|如何|怎么|怎样|为什么|是什么/iu.test(q)) return null;
-  return writing || /\b(?:export|save|format|need|want|give me|exportier\w*|speicher\w*|brauche|möchte|gib mir)\b|导出|保存|输出|需要|想要|要一份|给我|来一份|出一份/iu.test(q) ? "write" : null;
+  return writing || reshaping || /\b(?:export|save|format|need|want|give me|exportier\w*|speicher\w*|brauche|möchte|gib mir)\b|导出|保存|输出|需要|想要|要一份|给我|来一份|出一份/iu.test(q) ? "write" : null;
 }
 
-const PDF_WRITING = /\b(?:write|create|make|draft|generate|prepare|produce|compose|turn|convert|put|design|export|save|format|print|need|want|give|send|schreib\w*|erstell\w*|mach\w*|verfass\w*|entwirf|entwerf\w*|generier\w*|wandle|umwandeln|konvertier\w*|exportier\w*|speicher\w*|brauche|möchte|gib)\b|写|生成|创建|制作|做|起草|拟|整理|转|导出|保存|存|输出|需要|想要|要|给我|来|出|翻译|换|变/iu;
+const PDF_WRITING = /\b(?:write|create|make|draft|generate|prepare|produce|compose|turn|convert|put|design|export|save|format|print|need|want|give|send|schreib\w*|erstell\w*|mach\w*|verfass\w*|entwirf|entwerf\w*|generier\w*|wandle|umwandeln|konvertier\w*|exportier\w*|speicher\w*|brauche|möchte|gib)\b|写|生成|创建|制作|做|起草|拟|整理|转|导出|保存|存|输出|需要|想要|要|给我|来|出|翻译|换|变|展示|呈现|列出|列成|陈述|描述|总结|概括|归纳|汇总|形式/iu;
 
 /**
  * An explicit request for a new PDF. Unlike Word, a PDF is usually something the
