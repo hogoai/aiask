@@ -63,7 +63,7 @@ jobs:
           # the repository's Supabase link/cache state are deliberately excluded.
           for migration in "$GITHUB_WORKSPACE"/supabase/migrations/*.sql; do
             case "$(basename "$migration")" in
-              20261209120000_calendar_cloud_persistence.sql|20261211120000_proactive_workflow_cloud_persistence.sql|20261223150000_generated_files.sql|20261223190000_backup_read_access.sql|20261224090000_generated_presentations.sql)
+              20261209120000_calendar_cloud_persistence.sql|20261211120000_proactive_workflow_cloud_persistence.sql|20261223150000_generated_files.sql|20261223190000_backup_read_access.sql|20261224090000_generated_presentations.sql|20261225090000_admin_and_ai_quota.sql)
               continue
                 ;;
             esac
@@ -78,6 +78,8 @@ jobs:
           cp "$GITHUB_WORKSPACE"/supabase/tests/generated-files.test.sql \
             supabase/tests/
           cp "$GITHUB_WORKSPACE"/supabase/tests/backup-read-access.test.sql \
+            supabase/tests/
+          cp "$GITHUB_WORKSPACE"/supabase/tests/admin-and-ai-quota.test.sql \
             supabase/tests/
           if [[ ! -f supabase/migrations/20261204210125_tasks_cloud_persistence.sql ]]; then
             echo "::error::Required canonical migration 20261204210125_tasks_cloud_persistence.sql is missing from this branch; refusing to validate a partial migration chain."
@@ -173,6 +175,8 @@ jobs:
           cp "$GITHUB_WORKSPACE/supabase/migrations/20261223190000_backup_read_access.sql" \
             supabase/migrations/
           cp "$GITHUB_WORKSPACE/supabase/migrations/20261224090000_generated_presentations.sql" \
+            supabase/migrations/
+          cp "$GITHUB_WORKSPACE/supabase/migrations/20261225090000_admin_and_ai_quota.sql" \
             supabase/migrations/
           supabase db push --local
 
