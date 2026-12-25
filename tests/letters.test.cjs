@@ -76,7 +76,7 @@ Module._load = function (request, ...args) {
   return load.call(this, request, ...args);
 };
 const { POST } = require("../src/app/api/ai/run/route.ts");
-const { addPeriod, asksAboutLetter, calendarFile, datesIn, deadlineDate, isLetterSnapshot, settleDeadline, suggestReminder } = require("../src/lib/letters/letter-contracts.ts");
+const { addPeriod, asksAboutLetter, calendarFile, datesIn, deadlineDate, draftsAlone, isLetterSnapshot, settleDeadline, suggestReminder } = require("../src/lib/letters/letter-contracts.ts");
 Module._load = load;
 if (loader) require.extensions[".ts"] = loader;
 else delete require.extensions[".ts"];
@@ -87,6 +87,8 @@ function model(t, ...answers) {
   t.mock.method(console, "warn", () => {});
   t.mock.method(global, "fetch", async (_url, init) => {
     const body = JSON.parse(init.body);
+    // The provider refuses JSON answers unless the prompt names the format.
+    assert.match(body.messages[0].content, /json/i);
     calls.push({ system: body.messages[0].content, input: JSON.stringify(body.messages[1].content) });
     assert.ok(answers.length, "unexpected model call");
     return Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify(answers.shift()) } }], usage: { prompt_tokens: 10, completion_tokens: 20, total_tokens: 30 } });
@@ -105,7 +107,8 @@ const reading = {
   letter: true, sender: "Hausverwaltung Muster GmbH", email: "post@muster.example", recipient: "Beispiel Bistro", reference: "Aktenzeichen MV-2210", date: "2027-01-04", amount: "", language: "de",
   summary: "房东要求涨租金。", actions: ["在期限前书面答复"], legal: false,
   deadlines: [{ what: "书面答复", quote: "Bitte antworten Sie bis zum 31.01.2027.", date: "2027-01-31", count: 0, unit: "days", from: "other" }],
-  reply: { needed: true, reason: "对方要求书面答复", options: ["请对方说明计算依据", "同意涨租"] },
+  reply: { needed: true, reason: "对方要求书面答复", options: ["请对方说明计算依据", "同意涨租"], decides: false },
+  senderAddress: "Musterweg 12, 99999 Musterstadt", recipientAddress: "Testallee 5, 99999 Musterstadt",
 };
 const draft = { action: "create", email: { to: "post@muster.example", cc: "", subject: "Aktenzeichen MV-2210", language: "de", body: "Sehr geehrte Damen und Herren,\n\nbitte erläutern Sie die Berechnung.\n\nMit freundlichen Grüßen\nBeispiel Bistro" } };
 const checked = { requirements: [{ text: "德语", met: true, note: "" }], unsupported: [] };
@@ -174,8 +177,17 @@ test("A letter becomes a card, and its answer comes with a translation", async t
   assert.deepEqual(second.emailDraft.sourceDocumentIds, [letterId]);
   assert.match(calls[1].input, /MV-2210/);
   assert.match(calls[1].input, /Beispiel Bistro/);
+  assert.match(calls[1].input, /Testallee 5/);
+  assert.match(calls[1].input, /Musterweg 12/);
   assert.match(second.answer, /中文对照[\s\S]*> 请说明计算依据/);
   assert.doesNotMatch(second.emailDraft.content.body, /请说明/);
+});
+
+test("Nothing that commits the user is drafted without a choice", async t => {
+  model(t, reading, { ...reading, reply: { ...reading.reply, decides: true } }, { ...reading, reply: { needed: true, reason: "", options: ["同意"] } }, { ...reading, legal: true });
+  const drafts = [];
+  for (let index = 0; index < 4; index++) drafts.push(draftsAlone((await (await send("这封信说了什么？", undefined, { context: file })).json()).letter));
+  assert.deepEqual(drafts, [true, false, false, false]);
 });
 
 test("The answer belongs to the letter whose card was used", async t => {

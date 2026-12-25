@@ -14,13 +14,14 @@ export type LetterDeadline = {
 };
 export type LetterSnapshot = {
   version: 1; id: string; taskId: string; followUpId: string; documentId: string; documentTitle: string;
-  sender: string; email: string; recipient: string; reference: string; date: string; amount: string; language: string;
+  sender: string; email: string; recipient: string; senderAddress?: string; recipientAddress?: string; reference: string; date: string; amount: string; language: string;
   summary: string; actions: string[];
   /** The first one is the date the user has to act by. */
   deadlines: LetterDeadline[];
   /** An objection, a lawsuit, a termination or a penalty may depend on this letter. */
   legal: boolean;
-  reply: { needed: boolean; reason: string; options: string[] };
+  /** decides: the first option already agrees, refuses or promises something. Then no draft is written before the user chooses. */
+  reply: { needed: boolean; reason: string; options: string[]; decides?: boolean };
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -42,11 +43,11 @@ function isDeadline(value: unknown): value is LetterDeadline {
 export function isLetterSnapshot(value: unknown): value is LetterSnapshot {
   if (!record(value) || value.version !== 1 || ![value.id, value.taskId, value.followUpId, value.documentId].every(id => typeof id === "string" && UUID.test(id))) return false;
   const { reply } = value;
-  return [value.documentTitle, value.sender, value.email, value.recipient, value.reference, value.amount].every(item => text(item, 300)) &&
+  return [value.documentTitle, value.sender, value.email, value.recipient, value.reference, value.amount, value.senderAddress ?? "", value.recipientAddress ?? ""].every(item => text(item, 300)) &&
     (value.date === "" || isDay(value.date)) && text(value.language, 20) && text(value.summary, 2000) && typeof value.legal === "boolean" &&
     Array.isArray(value.actions) && value.actions.length <= 6 && value.actions.every(item => text(item, 300)) &&
     Array.isArray(value.deadlines) && value.deadlines.length <= 3 && value.deadlines.every(isDeadline) &&
-    record(reply) && typeof reply.needed === "boolean" && text(reply.reason, 300) && Array.isArray(reply.options) && reply.options.length <= 3 && reply.options.every(item => text(item, 200));
+    record(reply) && typeof reply.needed === "boolean" && ["boolean", "undefined"].includes(typeof reply.decides) && text(reply.reason, 300) && Array.isArray(reply.options) && reply.options.length <= 3 && reply.options.every(item => text(item, 200));
 }
 
 const MONTHS = ["jan", "feb", "mär|mar|maer", "apr", "mai|may", "jun", "jul", "aug", "sep", "o[ck]t", "nov", "de[zc]"];
@@ -121,13 +122,17 @@ export function settleDeadline(value: unknown, letterDate: string): LetterDeadli
   return { what, quote, date: named };
 }
 
+/** Whether the first answer may be drafted without asking. Anything that commits the user or has legal consequences waits for a choice. */
+export const draftsAlone = (letter: LetterSnapshot) => letter.reply.needed && !letter.legal && letter.reply.decides === false;
+
 /** Facts for a reply and for later questions. */
 export function letterText(letter: LetterSnapshot) {
-  return ["Letter the user received", letter.sender && "From: " + letter.sender, letter.email && "Email of the sender: " + letter.email,
-    letter.recipient && "To (the user): " + letter.recipient, letter.date && "Date of the letter: " + letter.date,
+  return ["Letter the user received", letter.sender && "From: " + letter.sender, letter.senderAddress && "Address of the sender: " + letter.senderAddress, letter.email && "Email of the sender: " + letter.email,
+    letter.recipient && "To (the user, who signs the answer): " + letter.recipient, letter.recipientAddress && "Address of the user: " + letter.recipientAddress, letter.date && "Date of the letter: " + letter.date,
     letter.reference && "Reference: " + letter.reference, letter.amount && "Amount: " + letter.amount, letter.summary,
     ...letter.actions.map(action => "Requested: " + action),
-    ...letter.deadlines.map(item => `Deadline: ${item.what} "${item.quote}"`)].filter(Boolean).join("\n");
+    ...letter.deadlines.map(item => `Deadline: ${item.what} "${item.quote}"`),
+    "Use exactly the legal terms of the letter. An Einspruch is not a Widerspruch."].filter(Boolean).join("\n");
 }
 
 /** A message with a file that asks what it says or what to do. Bills and receipts have their own reading. */

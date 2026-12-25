@@ -1815,6 +1815,7 @@
     "chooseReply": "Wählen Sie, was Sie antworten möchten. Erst dann wird ein Entwurf geschrieben.",
     "otherReply": "Der Entwurf steht weiter unten. Für eine andere Antwort wählen Sie hier:",
     "replyOptional": "Sie müssen nicht antworten. Falls Sie möchten:",
+    "received": "{option}. Ich habe den Brief am {date} erhalten.",
     "noReply": "Eine Antwort ist nicht nötig.",
     "sent": "Ich habe die Antwort verschickt",
     "followAsk": "Am {date} erinnern, ob eine Antwort gekommen ist?",
