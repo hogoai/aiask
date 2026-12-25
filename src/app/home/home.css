@@ -185,3 +185,25 @@
 .ch-email-files select { width: 100%; min-width: 0; min-height: 40px; padding: 0 10px; border: 1px solid var(--edge); border-radius: 9px; background: #fff; color: var(--ink); font: 16px var(--sans); }
 .ch-email > .ch-export-note { margin: 10px 0 0; }
 .ch-email > .ch-export-note:empty { display: none; }
+.ch-letter { font-size: 14px; line-height: 1.5; }
+.ch-letter h3 { margin: 14px 0 6px; padding-top: 12px; border-top: 1px solid var(--edge); font-size: 14px; font-weight: 650; }
+.ch .ch-letter p { margin: 6px 0; color: var(--ink); font-size: 14px; overflow-wrap: anywhere; }
+.ch .ch-letter .ch-export-note { color: var(--muted); font-size: 12px; }
+.ch-letter dl { display: grid; gap: 4px; margin: 0; }
+.ch-letter dl div { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 8px; }
+.ch-letter dt { color: var(--muted); }
+.ch-letter dd { margin: 0; overflow-wrap: anywhere; }
+.ch-letter blockquote { margin: 6px 0; padding: 8px 12px; border-radius: 9px; background: var(--surface-soft); color: var(--ink); overflow-wrap: anywhere; }
+.ch-letter fieldset { display: grid; min-width: 0; margin: 0; padding: 0; border: 0; }
+.ch-letter label { display: grid; gap: 4px; margin: 8px 0; color: var(--muted); font-size: 13px; }
+.ch-letter label span { display: flex; flex-wrap: wrap; gap: 8px; }
+.ch-letter input { width: 100%; min-width: 0; min-height: 40px; padding: 7px 10px; border: 1px solid var(--edge); border-radius: 9px; background: #fff; color: var(--ink); font: 16px/1.3 var(--sans); }
+.ch-letter input:is([type=date], [type=time]) { width: auto; justify-self: start; }
+.ch .ch-letter .ch-letter-day { font-size: 17px; font-weight: 650; }
+.ch .ch-letter .ch-letter-warn { display: flex; gap: 8px; padding: 8px 10px; border-radius: 9px; background: #fffaf0; color: #825421; }
+.ch .ch-letter [role=alert] { color: #983720; }
+.ch-letter-options { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }
+.ch-letter-options p { flex-basis: 100%; }
+.ch .ch-letter-options button { padding: 6px 12px; border: 1px solid var(--edge); background: var(--brand-faint); text-align: left; font-size: 13px; font-weight: 600; }
+.ch .ch-letter-options .ch-primary { border-color: var(--brand); background: var(--brand); color: #fff; }
+.ch .ch-letter-options button:disabled { opacity: .55; }

@@ -251,10 +251,32 @@ export function requestsSpreadsheetExport(message: string) {
 
 export type SpreadsheetIntent = "capability" | "create" | "export" | "document" | "modify";
 
+/** Verbs that move content into a table when they stand before the word for the table. */
+const INTO_TABLE = /(?:摘录|摘抄|摘取|抄录|抄写|录入|录进|输入|整理|汇总|归纳|转换|转成|转为|转到|变成|导入|导出|填入|填进|写入|写进|写成|放入|放进|放到|做成|做个|做一|做份|制作|生成|生产|创建)/u;
+
+/** "Yes, please" after AIASK offered to make an Excel file. */
+export function acceptsSpreadsheetOffer(message: string, previousAnswer: string) {
+  if (!isShortYes(message)) return false;
+  const offer = previousAnswer.trim().slice(-400);
+  return /excel|xlsx|电子表格|工作簿|spreadsheet|workbook|arbeitsmappe/iu.test(offer) &&
+    /[?？]|如果你?(?:需要|想)|需要(?:的话|我)|要不要|是否|可以(?:继续|为你|帮你)|\b(?:if you|shall i|would you|let me know|want me|soll ich|möchten sie|wenn sie|möchtest du|wenn du)\b/iu.test(offer);
+}
+
+export function isShortYes(message: string) {
+  return /^(?:需要|要|要的|好|好的|好啊|可以|行|是|是的|对|对的|当然|嗯|没问题|请|请做|请生成|生成吧|做吧|yes|yes please|yep|sure|ok|okay|please do|please|go ahead|ja|ja bitte|gerne|ja gerne|bitte|mach das)$/iu
+    .test(message.normalize("NFKC").replace(/[\s,，。.!！~]+/g, " ").trim());
+}
+
 /** A delivery or correction of data already discussed, rather than a blank-workbook request. */
 export function requestsConversationTableWorkbook(message: string) {
   const q = message.normalize("NFKC").trim();
+  const compact = q.replace(/\s+/g, "");
   if (/\b(?:blank|empty|template|new workbook|new spreadsheet)\b|空白|模板|新建|新的工作簿|\b(?:leer|vorlage|neue arbeitsmappe)\b/iu.test(q)) return false;
+  // "Put this into an Excel file", "请把这些内容整理成一张EXCEL表格": the content is what was just discussed.
+  if (new RegExp("(?:这些|这个|这份|以上|上述|上面|刚才|前面)[^。！？]{0,24}" + INTO_TABLE.source + "[^。！？]{0,16}(?:excel|xlsx|电子表格|工作簿)", "iu").test(compact) ||
+      /\b(?:put|turn|convert|organi[sz]e|export|transfer|copy|make)\b.{0,30}\b(?:this|these|that|those|it|the above)\b.{0,40}\b(?:into|to|as|in)\s+(?:an?\s+)?(?:\w+\s+)?(?:excel|xlsx|spreadsheet|workbook)\b/iu.test(q) ||
+      /(?<!\p{L})(?:übertrag\w*|pack\w*|mach\w*|wandle|schreib\w*|fass\w*|exportier\w*)\s.{0,30}(?<!\p{L})(?:das|dies\w*|die obigen|alles)\s.{0,40}(?:in|als|nach)\s+(?:eine?\s+)?(?:excel|xlsx|arbeitsmappe)/iu.test(q)) return true;
+  if (/^(?:请|帮我|麻烦|给我|再|重新)*(?:生成|生产|创建|制作|导出|做|给我)(?:成|出)?(?:一个|一份|一张|个|份|张)?(?:(?:可以|可|能|能够|可供)?下载的)?(?:一个|一份|一张)?(?:(?:excel|xlsx)(?:表格|电子表格|工作簿|文件|表)?|表格|电子表格|工作簿)(?:文件)?[,，]?(?:并提供下载|供下载|(?:可以|可|能)?下载)?[。！？!?]*$/iu.test(compact)) return true;
   return /^(?:(?:please|can you|could you)\s+)?(?:generate|create|make|prepare|export)\s+(?:(?:a|an|the)\s+)?(?:downloadable\s+)?(?:excel|xlsx|spreadsheet|workbook)(?:\s+file)?(?:\s+(?:for\s+)?download)?[.!?\s]*$/iu.test(q) ||
     /^(?:请|帮我|麻烦)?(?:生成|创建|制作|导出)(?:一个|一份|可以下载的|可下载的|能够下载的|可供下载的|能下载的|下载的|成)?(?:excel|xlsx|表格|电子表格|工作簿)(?:文件)?(?:并提供下载|供下载|下载)?[。！？\s]*$/iu.test(q) ||
     /^(?:bitte\s+)?(?:erstelle|generiere|exportiere)\s+(?:eine?\s+)?(?:herunterladbare?\s+)?(?:excel(?:-datei)?|xlsx(?:-datei)?|tabelle|arbeitsmappe)(?:\s+zum\s+download)?[.!?\s]*$/iu.test(q) ||
@@ -278,13 +300,14 @@ export function classifySpreadsheetIntent(message: string): SpreadsheetIntent | 
       !/(?:并|然后|再|and|then|und)\s*(?:修改|编辑|增加|添加|排序|插入|翻译|modify|edit|add|sort|insert|translate|bearbeite|ändere)/iu.test(q))
     return "export";
 
-  const documentSource = /\b(?:invoice|receipt|bill|letter|rechnung|beleg|quittung)\b|\b(?:this|that|attached|selected|original)\s+(?:document|file)\b|发票|收据|小票|账单|信件|附件|(?:这份|该|原始|所选)(?:文件|文档)/iu.test(q);
+  const documentSource = /\b(?:invoice|receipt|bill|letter|rechnung|beleg|quittung)\b|\b(?:this|that|attached|selected|original)\s+(?:document|file)\b|发票|收据|小票|账单|信件|附件|(?:这份|该|原始|所选)(?:文件|文档)|(?:这个|这张|这份|那个|那张|那份)[^。！？,，]{0,30}(?:文件|文档|图片|照片|截图)/iu.test(q);
   const workbookTarget = /\b(?:excel|xlsx|spreadsheet|workbook|tabelle|arbeitsmappe)\b|表格|工作簿/iu.test(q);
   const document = documentSource &&
     /\b(?:convert|turn|export|make|create|put|organize|format)\b|\b(?:in|into|to)\s+(?:an?\s+)?(?:excel|spreadsheet|workbook)\b|(?:转成|转换|做成|整理成|导出|生成).{0,20}(?:excel|表格)|(?:excel|表格).{0,20}(?:发票|收据|账单)|\b(?:umwandeln|exportieren|in excel|als excel)\b|\b(?:mach|erstelle|wandle).{0,80}\b(?:rechnung|beleg)\b.{0,50}\b(?:excel|tabelle)\b/i.test(q);
   const readingIntoWorkbook = documentSource && workbookTarget &&
     /\b(?:read|extract|scan|transcribe|recognize|analyse|analyze|lies|lese|extrahiere|erkenne|analysiere)\b|识别|读取|提取|抄录|分析/iu.test(q);
-  if (document || readingIntoWorkbook) return "document";
+  const intoTable = documentSource && workbookTarget && new RegExp(INTO_TABLE.source + "[^。！？]{0,20}(?:excel|xlsx|表格|工作簿)", "iu").test(q);
+  if (document || readingIntoWorkbook || intoTable) return "document";
 
   const modify = /\b(?:add|insert|remove|delete|rename|change|update|reorder|sort|format|edit|translate)\b.{0,90}\b(?:column|row|sheet|worksheet|header|cell|vat|tax|excel|spreadsheet|workbook|price|prices|product|items?)\b|\b(?:column|row|sheet|worksheet|header|cell|product\s+prices?)\b.{0,90}\b(?:add|insert|remove|delete|rename|change|update|reorder|sort|format|edit|translate)\b|(?:添加|增加|删除|移除|修改|调整|更改|排序|翻译).{0,28}(?:列|行|工作表|表格|商品|产品|价格)|(?:列|行|工作表|表格|商品|产品|价格).{0,28}(?:添加|增加|删除|移除|修改|调整|更改|排序|翻译)|\b(?:sortiere|ordne|übersetze)\b.{0,90}\b(?:preis|preise|produkt|artikel|spalte|tabelle|arbeitsmappe)\b/iu.test(q);
   const targetedCell = /\b(?:set|write|put|fill|replace)\b.{0,80}\b(?:cell|[A-Z]{1,2}[2-9]\d*)\b|(?:单元格|[A-Z]{1,2}\d+).{0,30}(?:写入|填入|改为|设置|修改)|(?:写入|填入|插入|新增).{0,30}(?:行|单元格)|\b(?:füge|schreibe|setze|trage|ändere)\b.{0,80}\b(?:zeile|zelle|spalte|[A-Z]{1,2}[2-9]\d*)\b/iu.test(q);
@@ -309,7 +332,7 @@ export function classifySelectedDocumentSpreadsheetIntent(message: string, selec
   const explicitlyBlank = /\b(?:blank|empty|template|expense template|empty workbook)\b|(?:空白|模板|费用模板)/iu.test(message);
   if (intent === "create" && explicitlyBlank) return intent;
   const asksForWorkbook = /\b(?:excel|xlsx|spreadsheet|workbook|table)\b|(?:excel|表格|电子表格|工作簿)/iu.test(message);
-  const asksToConvert = /\b(?:convert|turn|make|create|generate|export|put|extract|copy|transcribe|erstelle|wandle|extrahiere)\b|(?:转换|转成|做成|生成|导出|抄录|整理|罗列)/iu.test(message);
+  const asksToConvert = /\b(?:convert|turn|make|create|generate|export|put|extract|copy|transcribe|erstelle|wandle|extrahiere)\b|(?:转换|转成|做成|生成|导出|抄录|整理|罗列)/iu.test(message) || INTO_TABLE.test(message);
   return asksForWorkbook && asksToConvert ? "document" : intent;
 }
 

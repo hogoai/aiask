@@ -566,3 +566,81 @@ test("historical workbook conversations remain readable while experimental downl
     process.env.AIASK_EXPERIMENTAL_SPREADSHEETS = "true";
   }
 });
+
+const offerFields = { "document type": "Angebot", merchant: "Beispiel Baustoffe", "net amount": "1.300,00 EUR", vat: "247,00 EUR",
+  "gross amount": "1.547,00 EUR", currency: "EUR", "vat rate": "19%" };
+const offerLines = [{ description: "Dämmplatte Muster 80 mm", quantity: "312,500 M2", unitPrice: "4,16 EUR/1 M2", amount: "1.300,00" }];
+function startConversation(...messages) {
+  // The original exists, but reading it again fails for the moment: the saved reading must be enough.
+  Object.assign(db.documents[0], { mime_type: "image/png", byte_size: 100, storage_path: owner + "/original.png", file_name: "beispiel.png" });
+  db.ai_conversation_messages.length = 0;
+  db.ai_conversations.splice(0, db.ai_conversations.length, { id: originalConversation, user_id: owner, partner_role: "guide" });
+  for (const message of messages) addAnswer(message);
+}
+function addAnswer({ content, ...metadata }) {
+  db.ai_conversation_messages.push({ id: crypto.randomUUID(), conversation_id: originalConversation, user_id: owner,
+    created_at: new Date(clock += 1000).toISOString(), role: "assistant", kind: "follow_up", status: "completed", content, metadata });
+}
+const offerRead = { content: "已读取报价单。", sourceDocumentId: documentId,
+  structuredResponse: { perspective: "已读取报价单。", fields: offerFields, lineItems: offerLines } };
+
+test("a priced offer reaches Excel with every wording from a real conversation", async t => {
+  t.mock.method(global, "fetch", () => assert.fail("The saved analysis is complete."));
+  for (const question of ["把这个账单的内容摘录进EXCEL表格", "请把这些内容整理成一张EXCEL表格", "请生成可以下载的EXCEL表格", "生成excel表格",
+    "请把这个BEISPIEL BAUSTOFFE文件内容生产一个EXCEL表格 可以下载", "你没懂，我要的是这个BEISPIEL BAUSTOFFE的账单内容转换成可以下载的EXCEL表格",
+    "Put this into an Excel file", "Mach das bitte als Excel-Datei"]) {
+    startConversation(offerRead);
+    const response = await send(question, originalConversation);
+    const payload = await response.json();
+    assert.equal(response.status, 200, question + JSON.stringify(payload.error));
+    assert.equal(payload.spreadsheetPreview?.kind, "invoice", question);
+    const [line] = payload.spreadsheetExport.lineItems;
+    assert.deepEqual([line.quantity, line.unitPrice, line.amount, line.calculatedAmount, line.validationStatus], [312.5, 4.16, 1300, 1300, "matches"], question);
+    assert.equal((await getFile(payload.spreadsheetPreview, originalConversation)).status, 200);
+  }
+});
+
+test("a yes to the offered Excel file exports the table, and an empty saved workbook is never returned again", async t => {
+  t.mock.method(global, "fetch", () => assert.fail("The table is already in the conversation."));
+  const table = "| 项目 | 金额 |\n| --- | ---: |\n| Dämmplatte | 1.300,00 |\n\n需要我继续为你生成 XLSX 文件吗？";
+  startConversation(offerRead, { content: table });
+  const accepted = await (await send("需要", originalConversation)).json();
+  assert.equal(accepted.spreadsheetPreview?.kind, "table", JSON.stringify(accepted.error));
+
+  startConversation(offerRead);
+  const blank = await (await send("Create a new blank daily business expense Excel workbook", originalConversation)).json();
+  assert.equal(blank.spreadsheetPreview.kind, "template");
+  const filled = await (await send("请生成可以下载的EXCEL表格", originalConversation)).json();
+  assert.equal(filled.spreadsheetPreview?.kind, "invoice", JSON.stringify(filled.error));
+  assert.equal(filled.spreadsheetExport.lineItems.length, 1);
+});
+
+test("a letter or plain answer becomes a table with its own content, and nothing to export is said plainly", async t => {
+  const oldKey = process.env.DEEPSEEK_API_KEY;
+  process.env.DEEPSEEK_API_KEY = "fixture";
+  t.after(() => { if (oldKey === undefined) delete process.env.DEEPSEEK_API_KEY; else process.env.DEEPSEEK_API_KEY = oldKey; });
+  const answers = [];
+  t.mock.method(global, "fetch", async (_url, init) => {
+    assert.match(JSON.parse(JSON.parse(init.body).messages[1].content).sourceText, /Musterstadt/);
+    return Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify(answers.shift()) } }] });
+  });
+  const spec = rows => ({ title: "信件内容", sheetName: "内容", columns: [{ header: "字段", type: "text" }, { header: "内容", type: "text" }], rows });
+  const good = spec([["发件人", "Stadt Musterstadt"]]);
+  // The first answer is empty and is refused.
+  answers.push(spec([]), good);
+  startConversation({ content: "已读取信件。", sourceDocumentId: documentId, structuredResponse: { perspective: "已读取信件。", fields: { "document type": "Letter", issuer: "Stadt Musterstadt" }, lineItems: [] } });
+  const letter = await (await send("请把这些内容整理成一张EXCEL表格", originalConversation)).json();
+  assert.equal(letter.spreadsheetPreview?.kind, "custom", JSON.stringify(letter.error));
+  assert.deepEqual(letter.spreadsheetExport.workbook.rows, [["发件人", "Stadt Musterstadt"]]);
+  assert.deepEqual(letter.spreadsheetExport.sourceDocumentIds, [documentId]);
+
+  answers.push(good);
+  startConversation({ content: "这封信由 Stadt Musterstadt 寄出，内容是关于垃圾桶更换时间的通知，请在一月底前把旧垃圾桶放到门口，并准备好客户号码。" });
+  const text = await (await send("请把这些内容整理成一张EXCEL表格", originalConversation)).json();
+  assert.equal(text.spreadsheetPreview?.kind, "custom", JSON.stringify(text.error));
+
+  startConversation();
+  const nothing = await send("请生成可以下载的EXCEL表格", originalConversation);
+  assert.equal(nothing.status, 422);
+  assert.match((await nothing.json()).error.message, /请上传文件/);
+});

@@ -631,6 +631,10 @@ const PHRASES: Record<string, Translation> = {
 
 /** Sentences with a value inside. $1 is the value; a value that is itself a known name is translated too. */
 const PATTERNS: readonly (readonly [RegExp, string, string])[] = [
+  [/^Image$/, "Bild", "图片"],
+  [/^Page (\d+)\/(\d+)$/, "Seite $1/$2", "第 $1/$2 页"],
+  [/^Overlapping region (\d+)\/(\d+)$/, "Bildausschnitt $1/$2", "图片区域 $1/$2"],
+  [/^Private Office source text$/, "Text der Office-Datei", "Office 文件的文字"],
   [/^This event shares a start time with “(.+)”\. Review whether both events can fit\.$/, "Dieser Termin beginnt zur gleichen Zeit wie „$1“. Prüfen Sie, ob beide möglich sind.", "这个日程和“$1”的开始时间相同，请看看能否都参加。"],
   [/^This task is overdue \(due (.+)\)\. Review the next step\.$/, "Diese Aufgabe ist überfällig (fällig am $1). Prüfen Sie den nächsten Schritt.", "这项任务已过期（截止 $1），请看看下一步。"],
   [/^This task is due soon\. Review the next step\.$/, "Diese Aufgabe ist bald fällig. Prüfen Sie den nächsten Schritt.", "这项任务快到期了，请看看下一步。"],

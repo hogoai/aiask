@@ -1,0 +1,188 @@
+const assert = require("node:assert/strict");
+const { test, beforeEach } = require("node:test");
+const { readFileSync } = require("node:fs");
+const Module = require("node:module");
+const ts = require("typescript");
+const { NextRequest } = require("next/server");
+
+const load = Module._load;
+const loader = require.extensions[".ts"];
+const owner = crypto.randomUUID();
+const letterId = crypto.randomUUID();
+let account = owner;
+let access = true;
+let clock = Date.now();
+let failNextReply = false;
+const letterText = "Hausverwaltung Muster GmbH\nMieterhöhung zum 01.03.2027, Aktenzeichen MV-2210";
+const db = { documents: [], ai_conversations: [], ai_conversation_messages: [], generated_files: [] };
+const storedFiles = new Map();
+
+function pick(row, key) {
+  const [column, field, ...rest] = key.split(/->>?/);
+  return [field, ...rest].filter(Boolean).reduce((value, name) => value?.[name], row[column]);
+}
+const client = {
+  auth: { getUser: async () => ({ data: { user: { id: account, user_metadata: { aiask_workspace_access_v1: access } } } }) },
+  storage: { from: () => ({ upload: async (path, bytes) => { storedFiles.set(path, Buffer.from(bytes)); return { error: null }; } }) },
+  from(table) {
+    const filters = [];
+    let change, ordering, count, selected = "";
+    const commit = () => {
+      let rows = db[table].filter(row => row.user_id === account && filters.every(check => check(row)));
+      if (change) {
+        const { method, record } = change;
+        if (method === "update") rows.forEach(row => Object.assign(row, structuredClone(record)));
+        else {
+          if (method === "upsert" && failNextReply) { failNextReply = false; return { data: null, error: { code: "synthetic" } }; }
+          const existing = method === "upsert" && db[table].find(row => row.reply_to_message_id === record.reply_to_message_id);
+          const created = { id: crypto.randomUUID(), created_at: new Date(clock += 1000).toISOString(), ...structuredClone(record) };
+          if (existing) Object.assign(existing, { ...created, id: existing.id });
+          else db[table].push(created);
+          rows = [existing || created];
+        }
+      }
+      if (ordering) rows = [...rows].sort((a, b) => String(a[ordering.key]).localeCompare(String(b[ordering.key])) * ordering.direction);
+      rows = structuredClone(rows.slice(0, count));
+      const alias = /artifact_id:([^,]+)/.exec(selected)?.[1];
+      return { data: alias ? rows.map(row => ({ ...row, artifact_id: pick(row, alias) ?? null })) : rows, error: null };
+    };
+    return {
+      select(value = "") { selected = value; return this; },
+      insert(record) { change = { method: "insert", record }; return this; },
+      upsert(record) { change = { method: "upsert", record }; return this; },
+      update(record) { change = { method: "update", record }; return this; },
+      eq(key, value) { filters.push(row => pick(row, key) === value); return this; },
+      in(key, values) { filters.push(row => values.includes(row[key])); return this; },
+      not(key) { filters.push(row => pick(row, key) != null); return this; },
+      order(key, { ascending }) { ordering ??= { key, direction: ascending ? 1 : -1 }; return this; },
+      limit(size) { count = size; return this; },
+      then(resolve, reject) { return Promise.resolve().then(commit).then(resolve, reject); },
+      async maybeSingle() { const outcome = commit(); return { ...outcome, data: outcome.data?.[0] ?? null }; },
+      single() { return this.maybeSingle(); },
+    };
+  },
+};
+require.extensions[".ts"] = (mod, path) => mod._compile(ts.transpileModule(readFileSync(path, "utf8"), {
+  compilerOptions: { module: ts.ModuleKind.NodeNext, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
+}).outputText, path);
+Module._load = function (request, ...args) {
+  if (request === "server-only") return {};
+  if (request.endsWith("/supabase/config")) return { isSupabaseConfigured: () => true };
+  if (request.endsWith("/supabase/server")) return { createClient: async () => client };
+  if (request.endsWith("/ai/workspace-context")) return { AIWorkspaceContextError: class extends Error {},
+    buildAuthenticatedAIWorkspaceContext: async () => ({ snapshot: undefined, proactiveEnabled: false, receipt: undefined }) };
+  if (request === "./vision") return { ...load.call(this, request, ...args),
+    readPrivateSource: async () => ({ parts: [{ label: "Private Office source text", text: letterText }] }) };
+  return load.call(this, request, ...args);
+};
+const { POST } = require("../src/app/api/ai/run/route.ts");
+const { addPeriod, asksAboutLetter, calendarFile, datesIn, deadlineDate, isLetterSnapshot, settleDeadline, suggestReminder } = require("../src/lib/letters/letter-contracts.ts");
+Module._load = load;
+if (loader) require.extensions[".ts"] = loader;
+else delete require.extensions[".ts"];
+
+function model(t, ...answers) {
+  const calls = [];
+  t.mock.method(console, "info", () => {});
+  t.mock.method(console, "warn", () => {});
+  t.mock.method(global, "fetch", async (_url, init) => {
+    const body = JSON.parse(init.body);
+    calls.push({ system: body.messages[0].content, input: JSON.stringify(body.messages[1].content) });
+    assert.ok(answers.length, "unexpected model call");
+    return Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify(answers.shift()) } }], usage: { prompt_tokens: 10, completion_tokens: 20, total_tokens: 30 } });
+  });
+  return calls;
+}
+function send(userMessage, conversationId, { context, headers } = {}) {
+  return POST(new NextRequest("https://example.invalid/api/ai/run", {
+    method: "POST", headers: { "content-type": "application/json", "X-AIASK-Home": "1", ...headers },
+    body: JSON.stringify({ requestId: crypto.randomUUID(), userMessage, partnerRole: "guide", expectedUserId: account, ...(context ? { context } : {}),
+      ...(conversationId ? { conversationId, mode: "follow_up", originalIdea: "Start", perspectiveContext: "", history: [{ role: "user", content: userMessage }] } : {}) }),
+  }));
+}
+const file = { selectedDocumentId: letterId, readOriginal: true };
+const reading = {
+  letter: true, sender: "Hausverwaltung Muster GmbH", email: "post@muster.example", recipient: "Beispiel Bistro", reference: "Aktenzeichen MV-2210", date: "2027-01-04", amount: "", language: "de",
+  summary: "房东要求涨租金。", actions: ["在期限前书面答复"], legal: false,
+  deadlines: [{ what: "书面答复", quote: "Bitte antworten Sie bis zum 31.01.2027.", date: "2027-01-31", count: 0, unit: "days", from: "other" }],
+  reply: { needed: true, reason: "对方要求书面答复", options: ["请对方说明计算依据", "同意涨租"] },
+};
+const draft = { action: "create", email: { to: "post@muster.example", cc: "", subject: "Aktenzeichen MV-2210", language: "de", body: "Sehr geehrte Damen und Herren,\n\nbitte erläutern Sie die Berechnung.\n\nMit freundlichen Grüßen\nBeispiel Bistro" } };
+const checked = { requirements: [{ text: "德语", met: true, note: "" }], unsupported: [] };
+
+beforeEach(() => {
+  process.env.DEEPSEEK_API_KEY = "fixture";
+  access = true;
+  for (const table of Object.values(db)) table.length = 0;
+  db.documents.push({ id: letterId, user_id: owner, title: "brief.jpg" });
+});
+
+test("Only complete dates in the words of the letter count", () => {
+  assert.deepEqual(datesIn("bis zum 31.01.2027, 5. März 2027, 3.2.27 oder 2027-04-09"), ["2027-04-09", "2027-01-31", "2027-02-03", "2027-03-05"]);
+  assert.deepEqual(datesIn("bis zum 31.01., am 31.02.2027, Az. 12.34.5678"), []);
+  assert.deepEqual(datesIn("by March 5, 2027 / 2027年1月8日"), ["2027-01-08", "2027-03-05"]);
+  // The model may not add a year or change the day.
+  assert.equal(settleDeadline({ what: "x", quote: "bis zum 31.01.", date: "2027-01-31" }, "").date, "");
+  assert.equal(settleDeadline({ what: "x", quote: "bis zum 13.01.2027", date: "2027-01-31" }, "").date, "2027-01-13");
+  assert.equal(settleDeadline({ what: "x", quote: "", date: "2027-01-31" }, ""), null);
+});
+
+test("A period is calculated only from a known day", () => {
+  const period = settleDeadline({ what: "x", quote: "innerhalb eines Monats nach Bekanntgabe", count: 1, unit: "months", from: "receipt" }, "2027-01-04");
+  assert.equal(deadlineDate(period), "");
+  assert.equal(deadlineDate(period, "2027-01-31"), "2027-02-28");
+  assert.equal(deadlineDate(settleDeadline({ what: "x", quote: "14 Tage ab Rechnungsdatum", count: 14, unit: "days", from: "letterDate" }, "2027-01-04")), "2027-01-18");
+  assert.equal(addPeriod("2027-12-30", 2, "weeks"), "2028-01-13");
+  assert.equal(suggestReminder("2027-01-31", "2027-01-04"), "2027-01-28");
+  assert.equal(suggestReminder("2027-01-31", "2027-01-29"), "2027-01-30");
+  assert.equal(suggestReminder("2027-01-31", "2027-01-31"), "");
+});
+
+test("The calendar file reminds without AIASK and keeps long text intact", () => {
+  const text = calendarFile({ id: letterId, title: "回复, Hausverwaltung; " + "很长".repeat(40), description: "Zeile 1\nZeile 2", date: "2027-01-31", reminder: { date: "2027-01-28", time: "09:00" }, now: new Date("2027-01-05T10:00:00Z") });
+  assert.ok(text.includes("DTSTART;VALUE=DATE:20270131\r\nDTEND;VALUE=DATE:20270201\r\n"));
+  assert.ok(text.includes("TRIGGER:-PT3780M") && text.includes("TRIGGER:-PT900M"));
+  assert.ok(text.split("\r\n").every(line => Buffer.byteLength(line) <= 75));
+  assert.ok(text.replace(/\r\n /g, "").includes("SUMMARY:回复\\, Hausverwaltung\\; " + "很长".repeat(40)));
+  assert.ok(text.includes("DESCRIPTION:Zeile 1\\nZeile 2"));
+});
+
+test("Questions about a letter are recognized, bills keep their own reading", () => {
+  for (const q of ["请解释这个文件，并指出我需要注意的地方。", "这封信说了什么？", "怎么办", "Erkläre mir diese Datei und zeige mir, worauf ich achten muss.", "Explain this file and highlight what needs my attention.", "Was will das Amt?"]) assert.equal(asksAboutLetter(q), true, q);
+  for (const q of ["把发票整理一下", "这张收据多少钱", "Was steht auf der Rechnung?", "总价是多少"]) assert.equal(asksAboutLetter(q), false, q);
+});
+
+test("A letter becomes a card, and its answer comes with a translation", async t => {
+  const calls = model(t, reading, draft, checked, { translation: "尊敬的女士们、先生们：\n请说明计算依据。" });
+  const first = await (await send("这封信说了什么？", undefined, { context: file })).json();
+  assert.equal(first.saved, true);
+  assert.ok(isLetterSnapshot(first.letter));
+  assert.equal(first.letter.deadlines[0].date, "2027-01-31");
+  assert.match(first.answer, /房东要求涨租金[\s\S]*在期限前书面答复/);
+  assert.equal(calls.length, 1);
+  assert.equal(db.ai_conversation_messages.at(-1).metadata.letter.id, first.letter.id);
+
+  // Words such as Excel or a reminder inside the chosen answer do not change what is made.
+  const second = await (await send("请用德语写一封邮件回复这封信：请对方用 Excel 表格说明，并提醒他们", first.conversationId, { headers: { "X-AIASK-Letter-Reply": "email" } })).json();
+  assert.equal(second.emailDraft.content.to, "post@muster.example");
+  assert.deepEqual(second.emailDraft.sourceDocumentIds, [letterId]);
+  assert.match(calls[1].input, /MV-2210/);
+  assert.match(calls[1].input, /Beispiel Bistro/);
+  assert.match(second.answer, /中文对照[\s\S]*> 请说明计算依据/);
+  assert.doesNotMatch(second.emailDraft.content.body, /请说明/);
+});
+
+test("A failed translation keeps the draft and says so", async t => {
+  model(t, reading, draft, checked, { translation: "" });
+  const first = await (await send("这封信说了什么？", undefined, { context: file })).json();
+  const second = await (await send("请用德语写一封邮件回复这封信：同意", first.conversationId, { headers: { "X-AIASK-Letter-Reply": "email" } })).json();
+  assert.ok(second.emailDraft);
+  assert.match(second.answer, /没能生成中文对照/);
+});
+
+test("Without AI Data Access no letter is read", async t => {
+  access = false;
+  const calls = model(t);
+  assert.equal((await send("这封信说了什么？", undefined, { context: file })).status, 403);
+  assert.equal(calls.length, 0);
+});

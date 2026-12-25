@@ -14,6 +14,8 @@ import { asksToCorrect, looksLikeExercise, notSolved, solveExercise } from "./ex
 import { classifyAnalysisIntent, mentionsChart } from "../analysis/analysis-contracts";
 import { chartsForFile } from "../analysis/analysis-request";
 import { emailPlainText, isEmailSnapshot } from "../email/email-contracts";
+import { isLetterSnapshot, letterText } from "../letters/letter-contracts";
+import { draftTranslation } from "../letters/letter-request";
 import { deckPlainText, isSlideSnapshot } from "./slides-contracts";
 import { isWordSnapshot, requestsCurrentFile, requestsExport, requestsPoster, wordFormat, wordPlainText, wordPlaceholders, type DocumentFormat, type WordContent, type WordIntent, type WordRequirement, type WordSnapshot } from "./word-contracts";
 
@@ -115,6 +117,8 @@ const notFound = {
 export async function answerWordRequest(input: {
   supabase: Supabase; userId: string; question: string; intent: WordIntent | null; format?: DocumentFormat; conversationId: string; continued: boolean;
   requestMessageId: string; access: boolean; originals?: readonly string[]; now: Date; currentDate: string; startedAt: number; signal?: AbortSignal;
+  /** The answer to the letter of this conversation, not a new version of an earlier document. */
+  letterReply?: boolean;
 }): Promise<WordReply | null> {
   const { supabase, userId, question, intent, access } = input;
   const language = spreadsheetLanguage(question);
@@ -138,7 +142,7 @@ export async function answerWordRequest(input: {
   const newer = messages.slice(0, Math.max(wordAt, 0));
   // "Export it as PDF" means the email when that was written after the document.
   const exportsEmail = Boolean(requestsExport(question)) && newer.some(message => message.metadata?.emailDraft);
-  const previous = !exportsEmail && isWordSnapshot(candidate) && candidate.artifact.ownerId === userId ? candidate : undefined;
+  const previous = !input.letterReply && !exportsEmail && isWordSnapshot(candidate) && candidate.artifact.ownerId === userId ? candidate : undefined;
   if (!intent && (!previous || newer.some(message => message.metadata?.dataAnalysis || message.metadata?.spreadsheetPreview || message.metadata?.emailDraft || message.metadata?.slideDeck))) return null;
   const build = async (content: WordContent, format: DocumentFormat, requirements: WordRequirement[], sourceDocumentIds: string[], parent?: WordSnapshot["artifact"]) => {
     const createdAt = input.now.toISOString();
@@ -201,6 +205,11 @@ export async function answerWordRequest(input: {
       sources.push(...restored.documents.map(({ id, title }) => ({ id, title })));
     }
   }
+  const letter = access ? messages.map(message => message.metadata?.letter).find(isLetterSnapshot) : undefined;
+  if (letter && (input.letterReply || previous?.sourceDocumentIds.includes(letter.documentId))) {
+    evidence = [letterText(letter), evidence].filter(Boolean).join("\n\n");
+    if (!sources.some(source => source.id === letter.documentId)) sources.push({ id: letter.documentId, title: letter.documentTitle });
+  }
 
   // Answers based on private records are reused only while AI Data Access is on.
   const conversation = messages.filter(message => typeof message.content === "string" && message.content.trim() && !isWordSnapshot(message.metadata?.wordDocument) &&
@@ -237,5 +246,9 @@ export async function answerWordRequest(input: {
   // What the calculation left out belongs to the charts really shown.
   const about = analysis?.fresh && snapshot.content.blocks.some(block => block.type === "chart") ? analysis.notes : [];
   const answer = wordAnswer(snapshot, language, result) + (about.length ? `\n\n${{ zh: "数据说明：", de: "Zu den Daten:", en: "About the data:" }[language]}\n${about.map(note => `- ${note.replace(/[*`~]/g, "")}`).join("\n")}` : "");
-  return { answer, model: result.model, usage: analysis ? addUsage(result.usage, analysis.usage) : result.usage, snapshot, bytes, sourceDocuments: sources };
+  // Nobody should send a letter they cannot read.
+  const translation = letter && snapshot.sourceDocumentIds.includes(letter.documentId)
+    ? await draftTranslation(wordPlainText(snapshot.content), snapshot.content.language, language, { deadline: input.startedAt + 78_000, signal: input.signal }) : null;
+  const usage = analysis ? addUsage(result.usage, analysis.usage) : result.usage;
+  return { answer: [answer, translation?.text].filter(Boolean).join("\n\n"), model: result.model, usage: translation?.usage ? addUsage(usage, translation.usage) : usage, snapshot, bytes, sourceDocuments: sources };
 }

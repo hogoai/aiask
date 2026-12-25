@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { createPortal } from "react-dom";
 import { useInterfaceText } from "../../i18n/client";
 import { dateLocales } from "../../i18n/config";
+import { documentKind, explanationText, fieldName } from "../../i18n/document-fields";
 import { ArrowLeft, ArrowRight, CalendarDays, Camera, Check, Copy, Download, FileText, ImageIcon, ImagePlus, LoaderCircle, Search, Sparkles, Trash2, UploadCloud, X } from "lucide-react";
 import { createClient } from "../../lib/supabase/client";
 import { isSupabaseConfigured } from "../../lib/supabase/config";
@@ -537,7 +538,7 @@ export default function DocumentLibrary({
         : <div className="documents-list">{entries.map(({ document, group }) => {
           if (group) return <GeneratedFileItem key={group.latest.familyId} group={group} onDelete={removeGenerated} onRename={generated.rename} />;
           const explanation = explanations[document.id];
-          const titleSuggestion = explanation ? suggestedDocumentTitle(explanation.fields) : "";
+          const titleSuggestion = explanation ? documentKind(suggestedDocumentTitle(explanation.fields), locale) : "";
           const extraction = extracted[document.id];
           const canExtract = supportsDocumentTextExtraction(document.mime_type, document.file_name);
           const needsWordConversion = isLegacyWordDocument(document.mime_type, document.file_name);
@@ -557,8 +558,8 @@ export default function DocumentLibrary({
             </div>
             {document.storage_path && canExtract && <small className="document-sharing">{tx("files.explainPrivacy")}</small>}
             {extraction && <details className="document-extracted"><summary>{tx("files.showText", { method: extraction.method })}</summary><pre>{extraction.text}</pre></details>}
-            {explanation && <div className="document-explanation"><div className="document-explanation-title"><Sparkles size={14}/>{tx("common.partner")}</div><p>{explanation.perspective}</p>
-              {Object.keys(explanation.fields).length > 0 && <dl className="document-fields">{Object.entries(explanation.fields).map(([field, value]) => <div key={field}><dt>{field}</dt><dd>{value}</dd></div>)}</dl>}
+            {explanation && <div className="document-explanation"><div className="document-explanation-title"><Sparkles size={14}/>{tx("common.partner")}</div><p>{explanationText(explanation.perspective, locale)}</p>
+              {Object.keys(explanation.fields).length > 0 && <dl className="document-fields">{Object.entries(explanation.fields).map(([field, value]) => <div key={field}><dt>{fieldName(field, locale)}</dt><dd>{field === "document type" ? documentKind(value, locale) : value}</dd></div>)}</dl>}
               {explanation.questions.length > 0 && <div><strong>{tx("files.questions")}</strong><ul>{explanation.questions.map((item, index) => <li key={`${index}-${item}`}>{item}</li>)}</ul></div>}
               {explanation.risks.length > 0 && <div><strong>{tx("files.uncertain")}</strong><ul>{explanation.risks.map((item, index) => <li key={`${index}-${item}`}>{item}</li>)}</ul></div>}
               {titleSuggestion && <div className="document-title-suggestion"><div><strong>{tx("files.suggestedTitle")}</strong><span>{titleSuggestion}</span><small>{tx("files.titleUnchanged")}</small></div><button type="button" onClick={() => void copySuggestedTitle(titleSuggestion)}><Copy size={13}/>{tx("files.copyTitle")}</button></div>}

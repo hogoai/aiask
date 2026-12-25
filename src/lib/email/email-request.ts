@@ -12,6 +12,9 @@ import { isSpreadsheetExportSnapshot } from "../documents/spreadsheet-contracts"
 import { WordRequestError } from "../documents/word-request";
 import { attachedKinds, isEmailSnapshot, sendsFile, textPlaceholders, type EmailIntent, type EmailSnapshot } from "./email-contracts";
 import { writeEmail, type EmailResult } from "./email-generation";
+import { isLetterSnapshot, letterText } from "../letters/letter-contracts";
+import { draftTranslation } from "../letters/letter-request";
+import { addUsage } from "../documents/slides-generation";
 
 type Supabase = Awaited<ReturnType<typeof createClient>>;
 type Language = "en" | "zh" | "de";
@@ -74,6 +77,8 @@ export function emailAnswer(snapshot: EmailSnapshot, language: Language, { unmet
 export async function answerEmailRequest(input: {
   supabase: Supabase; userId: string; question: string; intent: EmailIntent | null; conversationId: string; continued: boolean;
   requestMessageId: string; access: boolean; originals?: readonly string[]; now: Date; currentDate: string; startedAt: number; signal?: AbortSignal;
+  /** The answer to the letter of this conversation, not a new version of an earlier draft. */
+  letterReply?: boolean;
 }): Promise<EmailReply | null> {
   const { supabase, userId, question, intent, access } = input;
   const language = spreadsheetLanguage(question);
@@ -90,7 +95,8 @@ export async function answerEmailRequest(input: {
   const newest = messages.find(message => message.metadata?.dataAnalysis || message.metadata?.emailDraft || message.metadata?.wordDocument || message.metadata?.slideDeck || message.metadata?.spreadsheetPreview);
   if (!intent && !newest?.metadata?.emailDraft) return null;
   const candidate = messages.map(message => message.metadata?.emailDraft).find(isEmailSnapshot);
-  const previous = candidate?.draft.ownerId === userId ? candidate : undefined;
+  const previous = candidate?.draft.ownerId === userId && !input.letterReply ? candidate : undefined;
+  const letter = access ? messages.map(message => message.metadata?.letter).find(isLetterSnapshot) : undefined;
   if (!intent && !previous) return null;
   if (previous?.sourceDocumentIds.length && !access)
     throw new WordRequestError(403, "access_required", "Enable AI Data Access in Settings to change an email made from a private file.");
@@ -107,6 +113,10 @@ export async function answerEmailRequest(input: {
       evidence = trustedDocumentContextText(restored.documents);
       sources.push(...restored.documents.map(({ id, title }) => ({ id, title })));
     }
+  }
+  if (letter && (input.letterReply || previous?.sourceDocumentIds.includes(letter.documentId))) {
+    evidence = [letterText(letter), evidence].filter(Boolean).join("\n\n");
+    if (!sources.some(source => source.id === letter.documentId)) sources.push({ id: letter.documentId, title: letter.documentTitle });
   }
 
   // Answers based on private records are reused only while AI Data Access is on.
@@ -136,5 +146,9 @@ export async function answerEmailRequest(input: {
       version: (revised?.draft.version ?? 0) + 1, createdAt: input.now.toISOString(),
       ...(fileIds.length ? { fileIds } : {}), ...(newFileIds.length ? { newFileIds } : {}) },
   };
-  return { answer: emailAnswer(snapshot, language, result, ATTACHING.test(question) || sendsFile(question), files), model: result.model, usage: result.usage, snapshot, sourceDocuments: sources };
+  // Nobody should send a letter they cannot read.
+  const translation = letter && snapshot.sourceDocumentIds.includes(letter.documentId)
+    ? await draftTranslation(`${snapshot.content.subject}\n\n${snapshot.content.body}`, snapshot.content.language, language, { deadline: input.startedAt + 78_000, signal: input.signal }) : null;
+  return { answer: [emailAnswer(snapshot, language, result, ATTACHING.test(question) || sendsFile(question), files), translation?.text].filter(Boolean).join("\n\n"),
+    model: result.model, usage: translation?.usage ? addUsage(result.usage, translation.usage) : result.usage, snapshot, sourceDocuments: sources };
 }

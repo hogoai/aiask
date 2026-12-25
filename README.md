@@ -7,6 +7,7 @@ Notes for coding assistants are in [`AGENTS.md`](AGENTS.md) and [`CLAUDE.md`](CL
 ## What it does
 
 - **Home** (`/home`): one chat that answers questions, reads up to six photos or files per message, and creates Word, PDF, PowerPoint and Excel files, charts and email drafts. AIASK never sends an email itself.
+- **Letters**: a photographed letter becomes a card with an explanation, the deadline in the words of the letter, a draft answer with a translation, and a task with a reminder or an entry for the phone calendar. The program calculates and checks dates; nothing is saved before the user confirms it.
 - **Files**: private uploads, scans, and the files AIASK created.
 - **Notes, To-do, Calendar**: saved to the signed-in account. The AI can suggest a task or event; it is saved only after the user confirms.
 - **Workspace** (`/workspace`): overview, saved conversations and follow-ups.
@@ -81,7 +82,7 @@ npm run build
 - `src/app/documents/`, `src/app/workspace/`, `src/app/tour/`, `src/app/admin/`, `src/app/settings/`, `src/app/login/` — the other pages.
 - `src/app/api/ai/run/route.ts` — every chat request.
 - `src/lib/ai/` — model access, instructions, context and usage.
-- `src/lib/documents/`, `src/lib/analysis/`, `src/lib/email/` — reading and creating files, calculations and charts, email drafts.
+- `src/lib/documents/`, `src/lib/analysis/`, `src/lib/email/`, `src/lib/letters/` — reading and creating files, calculations and charts, email drafts, letters with deadlines.
 - `src/proxy.ts` — session check for private pages.
 - `messages/en.json`, `de.json`, `zh.json` — interface text in English, German and Chinese; all three need the same keys (checked by a test). `src/i18n/phrases.ts` translates messages that arrive from the server in English. The admin area is English only.
 - `supabase/migrations/`, `supabase/tests/` — database structure and its tests.

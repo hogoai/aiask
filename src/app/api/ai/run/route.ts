@@ -9,10 +9,11 @@ import { documentLineItemsNeedReanalysis } from "../../../../lib/documents/finan
 import { prepareDirectSpreadsheetSource } from "../../../../lib/documents/direct-spreadsheet-source";
 import { DocumentError } from "../../../../lib/documents/visual-source";
 import { answerFromSpreadsheetArtifact, loadPersistentDocumentContext, loadPersistentSpreadsheetArtifact, PersistentDocumentContextError, spreadsheetArtifactReference, trustedDocumentContextText, trustedSpreadsheetArtifactText } from "../../../../lib/documents/persistent-context";
-import { classifySelectedDocumentSpreadsheetIntent, documentFieldsMissing, mergeDocumentEvidence, referencesPreviousDocument, referencesPreviousSpreadsheetArtifact, referencesRecentDocument, requestsConversationTableWorkbook, requestsSavedSpreadsheetDownload, requestedDocumentFields, spreadsheetLanguage, type PersistedDocumentAnalysis } from "../../../../lib/documents/conversation-context";
+import { classifySelectedDocumentSpreadsheetIntent, documentFieldsMissing, mergeDocumentEvidence, referencesPreviousDocument, referencesPreviousSpreadsheetArtifact, referencesRecentDocument, acceptsSpreadsheetOffer, isShortYes, requestsConversationTableWorkbook, requestsSavedSpreadsheetDownload, requestedDocumentFields, spreadsheetLanguage, type PersistedDocumentAnalysis } from "../../../../lib/documents/conversation-context";
 import { buildConversationTableExport, buildInvoiceBatch, buildInvoiceExport, generateSpreadsheetFile, previewInvoiceExport, validateSpreadsheetBytes } from "../../../../lib/documents/invoice-export";
 import { createWorkbookFromRequest, planSpreadsheetOperations, spreadsheetCapabilityText, translateProductRows, validateExistingWorkbook } from "../../../../lib/documents/spreadsheet-generation";
 import { documentTranslationPlan, executeSpreadsheetEdits, parseSpreadsheetEditPlans, spreadsheetEditWorksheet, spreadsheetSortDiagnostic, SpreadsheetEditError } from "../../../../lib/documents/spreadsheet-edit";
+import { withoutFileClaims } from "../../../../lib/documents/file-claims";
 import { attachSpreadsheetArtifact } from "../../../../lib/documents/spreadsheet-artifact";
 import { saveGeneratedSpreadsheet, saveGeneratedSlides, saveGeneratedWord } from "../../../../lib/documents/generated-files";
 import { answerWordRequest, WordRequestError } from "../../../../lib/documents/word-request";
@@ -23,6 +24,8 @@ import { classifyAnalysisIntent, restylesChart } from "../../../../lib/analysis/
 import { answerAnalysisRequest, newestFileHasChart } from "../../../../lib/analysis/analysis-request";
 import { discussOriginals, refersToAttached, refersToPicture, type SourceReference } from "../../../../lib/documents/originals";
 import { answerEmailRequest } from "../../../../lib/email/email-request";
+import { asksAboutLetter } from "../../../../lib/letters/letter-contracts";
+import { readLetter } from "../../../../lib/letters/letter-request";
 import { classifyEmailIntent, sendsFile, emailPlainText, isEmailSnapshot } from "../../../../lib/email/email-contracts";
 import type { SpreadsheetArtifactReference, SpreadsheetExportSnapshot, SpreadsheetPreview } from "../../../../lib/documents/spreadsheet-contracts";
 import { calculateArithmeticQuestion } from "../../../../lib/tools/calculator";
@@ -290,23 +293,35 @@ async function answer(request: NextRequest) {
   const selectedOriginal = runRequest.input.context?.readOriginal && selectedDocumentId;
   // A request for a Word, PDF or PowerPoint file is never a spreadsheet request, even if it mentions a table or a receipt.
   const wordChat = homePreview && !followUp?.workspaceNotesScope && !runRequest.input.context?.ideaId;
+  // The letter card asks for the answer to its letter and names the form. The wording of the answer decides nothing then.
+  const replyForm = request.headers.get("X-AIASK-Letter-Reply");
+  const letterReply = wordChat && runRequest.input.conversationId && (replyForm === "email" || replyForm === "word") ? replyForm : null;
   // "Send this PDF to a@b.de" is about an email with a finished file, not about making one.
-  const sending = wordChat && sendsFile(question);
-  const slidesIntent = wordChat && !sending ? classifySlidesIntent(question) : null;
-  const pdfIntent = wordChat && !sending && !slidesIntent ? classifyPdfIntent(question) : null;
-  const wordIntent = pdfIntent ?? (wordChat && !sending && !slidesIntent ? classifyWordIntent(question) : null);
+  const sending = wordChat && !letterReply && sendsFile(question);
+  const slidesIntent = wordChat && !letterReply && !sending ? classifySlidesIntent(question) : null;
+  const pdfIntent = wordChat && !letterReply && !sending && !slidesIntent ? classifyPdfIntent(question) : null;
+  const wordIntent = letterReply ? letterReply === "word" ? "write" as const : null : pdfIntent ?? (wordChat && !sending && !slidesIntent ? classifyWordIntent(question) : null);
   const documentFormat = pdfIntent ? "pdf" as const : wordIntent ? "docx" as const : undefined;
-  const emailIntent = wordChat && !wordIntent && !slidesIntent ? classifyEmailIntent(question) : null;
+  const emailIntent = letterReply === "email" ? "write" as const : wordChat && !wordIntent && !slidesIntent ? classifyEmailIntent(question) : null;
   const analysisIntent = wordChat && !wordIntent && !slidesIntent && !emailIntent ? classifyAnalysisIntent(question) : null;
   const writingIntent = slidesIntent ?? wordIntent ?? emailIntent ?? analysisIntent;
   const parsedSpreadsheetPlans = writingIntent ? [] : parseSpreadsheetEditPlans(question);
   const detectedSpreadsheetIntent = writingIntent ? null : classifySelectedDocumentSpreadsheetIntent(question, Boolean(selectedOriginal));
   const savedSpreadsheetDownload = !writingIntent && !parsedSpreadsheetPlans.length &&
     requestsSavedSpreadsheetDownload(question, detectedSpreadsheetIntent);
+  // "Yes" to the offer of an Excel file is a request for that file.
+  let acceptedOffer = false;
+  if (wordChat && !writingIntent && !detectedSpreadsheetIntent && runRequest.input.conversationId && isShortYes(question)) {
+    const { data: previous } = await (await createClient()).from("ai_conversation_messages").select("content")
+      .eq("user_id", userId).eq("conversation_id", runRequest.input.conversationId).eq("role", "assistant")
+      .order("created_at", { ascending: false }).limit(1).maybeSingle();
+    acceptedOffer = typeof previous?.content === "string" && acceptsSpreadsheetOffer(question, previous.content);
+  }
+  const wantsEarlierContent = !writingIntent && (acceptedOffer || requestsConversationTableWorkbook(question));
   const spreadsheetIntent = writingIntent ? null : detectedSpreadsheetIntent === "capability" ? "capability"
     : detectedSpreadsheetIntent === "document" ? "document"
     : parsedSpreadsheetPlans.length || detectedSpreadsheetIntent === "modify" ? "modify"
-      : savedSpreadsheetDownload || requestsConversationTableWorkbook(question) ? "export"
+      : savedSpreadsheetDownload || wantsEarlierContent ? "export"
         : detectedSpreadsheetIntent ?? (referencesPreviousSpreadsheetArtifact(question) ? "export" : null);
   const original = savedSpreadsheetDownload || spreadsheetIntent === "modify" || spreadsheetIntent === "create" ? undefined : selectedOriginal;
   const originals = original ? runRequest.input.context?.selectedDocumentIds ?? [original] : [];
@@ -648,6 +663,27 @@ async function answer(request: NextRequest) {
 
   const startedAt = Date.now();
   try {
+    if (homePreview && original && !writingIntent && !spreadsheetRequest && !introduction && asksAboutLetter(question)) {
+      const reply = await readLetter({ supabase, userId, ids: originals, question, currentDate: clock.date, startedAt, signal: request.signal }).catch((error: unknown) => {
+        // The ordinary reading is still possible after a quick failure.
+        if (!(error instanceof AIProviderError) || request.signal.aborted || Date.now() - startedAt > 15_000 || [401, 402, 429].includes(error.status ?? 0)) throw error;
+        console.warn("ai.letter.read_failed", { requestId: requestId ?? userMessageId });
+        return null;
+      });
+      if (reply) {
+        const { letter, sources } = reply;
+        const saved = await saveAssistantMessage(supabase, userId, conversationId, userMessageId, "follow_up", reply.answer, {
+          letter, documentEvidence: [reply.evidence], sourceDocumentId: letter.documentId, sourceDocumentTitle: letter.documentTitle,
+          sourceDocumentIds: sources.map(source => source.id), sourceDocumentTitles: Object.fromEntries(sources.map(source => [source.id, source.title])),
+          model: reply.model, usage: reply.usage,
+        });
+        console.info("ai.letter.completed", { requestId: requestId ?? userMessageId, deploymentCommit, files: sources.length, deadlines: letter.deadlines.length,
+          replyNeeded: letter.reply.needed, saved, model: reply.model, ...reply.usage, durationMs: Date.now() - startedAt });
+        return NextResponse.json({ partnerRole: requestRole, role: requestRole, response: { summary: reply.answer.slice(0, 5000), content: reply.answer },
+          answer: reply.answer, letter, usage: reply.usage, model: reply.model, conversationId, userMessageId, saved, documentContext: { documents: sources },
+        }, { headers: { "Cache-Control": "no-store" } });
+      }
+    }
     // "Make the chart a line chart" changes the file that shows it, and is no new analysis.
     const inFile = analysisIntent === "analyse" && Boolean(requestedConversationId) && !original && restylesChart(question)
       && await newestFileHasChart({ supabase, userId, conversationId, continued: true });
@@ -657,7 +693,7 @@ async function answer(request: NextRequest) {
       calculateArithmeticQuestion(question) === null && !/\b(?:excel|xlsx|spreadsheet|workbook|arbeitsmappe)\b|工作簿/iu.test(question));
     const emailReply = emailIntent || (continues && !wordIntent && !slidesIntent)
       ? await answerEmailRequest({ supabase, userId, question, intent: emailIntent, conversationId, continued: Boolean(requestedConversationId),
-        requestMessageId: userMessageId, access: access === true, originals, now, currentDate: clock.date, startedAt, signal: request.signal })
+        requestMessageId: userMessageId, access: access === true, originals, now, currentDate: clock.date, startedAt, signal: request.signal, letterReply: letterReply !== null })
       : null;
     if (emailReply) {
       setUsageFeature("email");
@@ -732,7 +768,7 @@ async function answer(request: NextRequest) {
     }
     const wordReply = wordIntent || continues
       ? await answerWordRequest({ supabase, userId, question, intent: wordIntent, ...(documentFormat ? { format: documentFormat } : {}), conversationId, continued: Boolean(requestedConversationId),
-        requestMessageId: userMessageId, access: access === true, originals, now, currentDate: clock.date, startedAt, signal: request.signal })
+        requestMessageId: userMessageId, access: access === true, originals, now, currentDate: clock.date, startedAt, signal: request.signal, letterReply: letterReply !== null })
       : null;
     if (wordReply) {
       setUsageFeature("document");
@@ -802,7 +838,7 @@ async function answer(request: NextRequest) {
       // One picture is read again when the message names it: the earlier answer rarely says everything about it.
       const pictureAgain = !original && access === true && ordinary && !selectedIdeaId && !localReply && together.length === 1 &&
         spreadsheetIntent === null && refersToPicture(question) && !requestedDocumentFields(question).length;
-      const attached = originals.length > 1 ? originals : again || pictureAgain ? together : [];
+      let attached = originals.length > 1 ? originals : again || pictureAgain ? together : [];
       let attachedSources: SourceReference[] = [];
       // The context receipt describes access, not whether the assistant's answer
       // contains an exportable table. Keep that answer available to the exporter.
@@ -852,7 +888,7 @@ async function answer(request: NextRequest) {
         exchange.perspectiveContext = [exchange.perspectiveContext, trustedSpreadsheetArtifactText(persistentArtifact.snapshot)]
           .filter(Boolean).join("\n").slice(0, 10_000);
       }
-      const tableSourceMessage = resolvedSpreadsheetIntent === "export" || resolvedSpreadsheetIntent === "modify"
+      const tableSourceMessage = resolvedSpreadsheetIntent === "export" || resolvedSpreadsheetIntent === "modify" || resolvedSpreadsheetIntent === "document"
         ? spreadsheetMessages.find(message => buildConversationTableExport(message.content, now, spreadsheetLanguage(question)) ||
           (typeof message.metadata?.structuredResponse?.perspective === "string" &&
             buildConversationTableExport(message.metadata.structuredResponse.perspective, now, spreadsheetLanguage(question))))
@@ -866,6 +902,23 @@ async function answer(request: NextRequest) {
         (typeof spreadsheetSourceMessage.metadata?.structuredResponse?.perspective === "string"
           ? buildConversationTableExport(spreadsheetSourceMessage.metadata.structuredResponse.perspective, now,
             spreadsheetLanguage(question), tableSourceIds) : null) : null;
+      const savedHasData = Boolean(savedSpreadsheetSnapshot && (
+        savedSpreadsheetSnapshot.kind === "table" ? savedSpreadsheetSnapshot.table?.rows.length :
+          savedSpreadsheetSnapshot.kind === "invoice" || !savedSpreadsheetSnapshot.kind ? savedSpreadsheetSnapshot.lineItems.length || savedSpreadsheetSnapshot.records.length :
+            savedSpreadsheetSnapshot.workbook?.rows.some((row: Array<string | number | null>) =>
+              row.some((value: string | number | null) => value !== null && value !== ""))));
+      // "Put this into Excel" right after a file was discussed means that file, unless a table about it is already there.
+      const discussedFile = (storedMessages ?? []).find(message => message.role === "assistant" && typeof message.metadata?.sourceDocumentId === "string" &&
+        !message.metadata.spreadsheetExport && !message.metadata.spreadsheetArtifactReference);
+      const discussedId: string | undefined = discussedFile?.metadata?.sourceDocumentId;
+      const fromDiscussedFile = Boolean(resolvedSpreadsheetIntent === "export" && wantsEarlierContent && !original && ordinary && !selectedIdeaId && discussedId &&
+        (!savedHasData || !savedSpreadsheetSnapshot?.sourceDocumentIds.includes(discussedId)) &&
+        (!savedHasData || !savedSpreadsheetSnapshot?.artifact?.createdAt || discussedFile!.created_at > savedSpreadsheetSnapshot.artifact.createdAt) &&
+        !(tableSourceMessage && (tableSourceIds.includes(discussedId) || tableSourceMessage.created_at > discussedFile!.created_at)));
+      if (fromDiscussedFile) {
+        resolvedSpreadsheetIntent = "document";
+        if (together.length > 1) attached = together;
+      }
       if (spreadsheetRequest) orchestrationTrace.mark("evidence_selection", "passed", {
         category: "spreadsheet", sourceCount: tableSnapshot ? tableSourceIds.length + 1 : persistentArtifact ? 1 : 0 });
       const retrievingSavedArtifact = resolvedSpreadsheetIntent === "export" && (persistentArtifact || savedSpreadsheetDownload);
@@ -883,7 +936,7 @@ async function answer(request: NextRequest) {
         try {
           let restored = exchange.input.conversationId
             ? await loadPersistentDocumentContext(supabase, userId, exchange.input.conversationId, question,
-              { includeRecent: !original && (needsRelatedDocumentEvidence || requestedDocumentFields(question).length > 0), ...(original ? { selectedDocumentId: original } : {}) })
+              { includeRecent: !original && (fromDiscussedFile || needsRelatedDocumentEvidence || requestedDocumentFields(question).length > 0), ...(original ? { selectedDocumentId: original } : {}) })
             : { referenced: false, documents: [] as PersistedDocumentAnalysis[] };
           if (!restored.referenced && !original && referencesRecentDocument(question)) {
             restored = await loadPersistentDocumentContext(supabase, userId, null, question, { crossConversation: true });
@@ -912,7 +965,10 @@ async function answer(request: NextRequest) {
                   risks: checked.document.risks, coverage: checked.document.coverage, fieldStates: checked.document.fieldStates,
                   fieldReferences: checked.document.fieldReferences, sourceVersion: checked.document.sourceVersion,
                 }, missingFields) : checked.document);
-              } catch {
+              } catch (error) {
+                // For a workbook, what was already read is enough. Lost access still stops it.
+                if (resolvedSpreadsheetIntent === "document" && !(error instanceof DocumentError && [403, 404, 409].includes(error.status)) &&
+                    (document.lineItems.length || Object.keys(document.fields).length)) continue;
                 console.warn("ai.document_context.original_reread_failed", {
                   requestId: requestId ?? userMessageId, conversationId,
                   selectedSources: persistentDocuments.length, retrievalStatus: "original_unavailable",
@@ -1000,6 +1056,16 @@ async function answer(request: NextRequest) {
         exchange.perspectiveContext = trustedDocumentContextText(persistentDocuments);
         exchange.input.context = { ...exchange.input.context, priorDocumentEvidence: exchange.perspectiveContext };
       }
+      const createFromText = async (text: string, documentIds: string[]) => {
+        const generated = await createWorkbookFromRequest(question, userMessageId, now, { signal: request.signal, source: { text, documentIds } });
+        spreadsheetSnapshot = generated.snapshot;
+        spreadsheetBytes = generated.bytes;
+        const previous = spreadsheetUsage;
+        const total = (key: "inputTokens" | "outputTokens" | "totalTokens") => !previous ? generated.usage[key]
+          : previous[key] === null || generated.usage[key] === null ? null : previous[key] + generated.usage[key];
+        spreadsheetModel = generated.model;
+        spreadsheetUsage = { inputTokens: total("inputTokens"), outputTokens: total("outputTokens"), totalTokens: total("totalTokens") };
+      };
       const freshDocumentSource = persistentDocuments.some(document => document.evidenceStatus === "fresh-source-read");
       if (resolvedSpreadsheetIntent === "create") {
         const generated = await createWorkbookFromRequest(question, userMessageId, now, { signal: request.signal });
@@ -1009,7 +1075,18 @@ async function answer(request: NextRequest) {
         spreadsheetUsage = generated.usage;
       } else if (resolvedSpreadsheetIntent === "document") {
         spreadsheetSnapshot = (attached.length ? buildInvoiceBatch : buildInvoiceExport)(persistentDocuments, now, spreadsheetLanguage(question));
-        documentTranslation = documentTranslationPlan(question);
+        // Not an invoice or receipt: use the table already made from it, or put what was read into a table.
+        if (!spreadsheetSnapshot && persistentDocuments.length) {
+          const ids = persistentDocuments.map(document => document.id);
+          if (tableSnapshot && tableSourceIds.some(id => ids.includes(id))) spreadsheetSnapshot = tableSnapshot;
+          else {
+            const text = persistentDocuments.map(document => [document.title, document.summary,
+              ...Object.entries(document.fields).map(([field, content]) => `${field}: ${content}`),
+              ...document.lineItems.map(item => Object.values(item).filter(Boolean).join(" | "))].filter(Boolean).join("\n")).join("\n\n");
+            if (persistentDocuments.some(document => document.summary.trim() || Object.keys(document.fields).length)) await createFromText(text, ids);
+          }
+        }
+        documentTranslation = spreadsheetSnapshot?.kind === "invoice" ? documentTranslationPlan(question) : null;
         if (spreadsheetSnapshot && documentTranslation) {
           try {
             spreadsheetSnapshot = await executeSpreadsheetEdits(spreadsheetSnapshot, [documentTranslation], async (rows, language) => {
@@ -1035,17 +1112,15 @@ async function answer(request: NextRequest) {
           return jsonError(404, "spreadsheet_artifact_required", "I couldn't find that saved workbook. Open the conversation where it was created or name the workbook to retrieve.",
             undefined, { conversationId, userMessageId, historySaved: true });
         }
-        const savedHasData = Boolean(savedSpreadsheetSnapshot && (
-          savedSpreadsheetSnapshot.kind === "table" ? savedSpreadsheetSnapshot.table?.rows.length :
-            savedSpreadsheetSnapshot.kind === "invoice" || !savedSpreadsheetSnapshot.kind ? savedSpreadsheetSnapshot.lineItems.length || savedSpreadsheetSnapshot.records.length :
-              savedSpreadsheetSnapshot.workbook?.rows.some((row: Array<string | number | null>) =>
-                row.some((value: string | number | null) => value !== null && value !== ""))));
         const tableIsNewer = Boolean(tableSourceMessage?.created_at && savedSpreadsheetSnapshot?.artifact?.createdAt &&
           tableSourceMessage.created_at > savedSpreadsheetSnapshot.artifact.createdAt);
         const useConversationTable = !savedSpreadsheetDownload && tableSnapshot &&
           (!savedHasData || tableIsNewer);
         spreadsheetSnapshot = useConversationTable ? tableSnapshot : savedSpreadsheetSnapshot ??
           tableSnapshot ?? buildInvoiceExport(persistentDocuments, now, spreadsheetLanguage(question));
+        // The content was discussed as plain text, so there is no table to copy yet.
+        const discussed = spreadsheetMessages.find(message => !message.metadata?.spreadsheetExport && !message.metadata?.spreadsheetArtifactReference && message.content.trim().length >= 40);
+        if (!spreadsheetSnapshot && wantsEarlierContent && discussed) await createFromText(discussed.content, []);
         if (persistentArtifact && spreadsheetSnapshot === persistentArtifact.snapshot) {
           spreadsheetArtifactRef = spreadsheetArtifactReference(persistentArtifact);
           console.info("ai.spreadsheet.lifecycle", { requestId: requestId ?? userMessageId, deploymentCommit, stage: "artifact_resolved",
@@ -1170,9 +1245,9 @@ async function answer(request: NextRequest) {
             ? /^[\s]*[\p{Script=Han}]/u.test(question) ? "我没有找到可修改的已验证工作簿或表格。请先创建工作簿或在对话中生成表格。"
               : /[äöüß]/i.test(question) ? "Ich habe keine geprüfte Arbeitsmappe oder Tabelle zum Ändern gefunden. Erstelle zuerst eine Arbeitsmappe oder Tabelle im Gespräch."
                 : "I couldn't find a validated workbook or table to modify. Create a workbook or table in this conversation first."
-            : /^[\s]*[\p{Script=Han}]/u.test(question) ? "我没有在之前的回复中找到可导出的表格。请先生成表格，再请求导出 Excel。"
-              : /[äöüß]/i.test(question) ? "In den vorherigen Antworten habe ich keine exportierbare Tabelle gefunden. Erstelle zuerst eine Tabelle und fordere danach den Excel-Export an."
-                : "I couldn't find an exportable table in the previous replies. Create a table first, then request the Excel export.";
+            : /^[\s]*[\p{Script=Han}]/u.test(question) ? "还没有可以放进 Excel 的内容。请上传文件，或告诉我表格要包含哪些列和数据。"
+              : /[äöüß]/i.test(question) ? "Es gibt noch keinen Inhalt für eine Excel-Datei. Laden Sie eine Datei hoch oder nennen Sie die gewünschten Spalten und Daten."
+                : "There is no content for an Excel file yet. Upload a file, or tell me which columns and data the table should have.";
         return jsonError(422, "spreadsheet_table_unavailable", message, undefined,
           { conversationId, userMessageId, historySaved: true });
       }
@@ -1248,7 +1323,7 @@ async function answer(request: NextRequest) {
             ? /^[\s]*[\p{Script=Han}]/u.test(question) ? "空白 Excel 模板已生成，包含 100 行输入空间和金额计算公式。请先核对预览再下载。"
               : /[äöüß]/i.test(question) ? "Die leere Excel-Vorlage mit 100 Eingabezeilen und Betragsformeln ist bereit. Prüfe die Vorschau vor dem Download."
                 : "Your blank Excel template is ready with 100 entry rows and trusted amount formulas. Review the preview before downloading."
-          : spreadsheetSnapshot.kind === "custom" && resolvedSpreadsheetIntent === "create"
+          : spreadsheetSnapshot.kind === "custom"
             ? /^[\s]*[\p{Script=Han}]/u.test(question) ? "Excel 工作簿已生成并通过文件校验。请先核对预览再下载。"
               : /[äöüß]/i.test(question) ? "Die Excel-Arbeitsmappe wurde erstellt und geprüft. Prüfe die Vorschau vor dem Download."
                 : "The Excel workbook was generated and validated. Review the preview before downloading."
@@ -1290,6 +1365,9 @@ async function answer(request: NextRequest) {
         exchange.notesChat === true,
         firstChat || automatic,
       ));
+      // No file was made in this branch, so the answer must not say otherwise.
+      if (!direct && !spreadsheetSnapshot && !artifactAnswer && !exchange.notesChat && !exchange.plannerChat)
+        completion.answer = withoutFileClaims(completion.answer, spreadsheetLanguage(question));
       const parsed = actionSuggestions && !direct && !spreadsheetSnapshot ? homeReply(completion.answer, exchange.input.userMessage, clock.timeZone, storedHistory.filter(m => m.role === "user").map(m => m.content)) : undefined;
       if (parsed) completion.answer = parsed.text;
       const allowedNoteIds = noteIdsInContext(exchange.perspectiveContext);
@@ -1464,6 +1542,9 @@ async function answer(request: NextRequest) {
       console.warn("ai.spreadsheet.lifecycle", { requestId: requestId ?? userMessageId, deploymentCommit,
         resolvedIntent: spreadsheetIntent, stage: "provider_request", endpointCategory: error.endpointCategory,
         httpStatus: error.status ?? null, providerCode: error.providerCode ?? null, persistence: "not_attempted" });
+      if (/\bletter\b/.test(error.message))
+        return error.status === 504 ? jsonError(504, "ai_timeout", "The AI request took too long. Your question was saved and can be retried.", undefined, retryDetails)
+          : jsonError(503, "provider_unavailable", "DeepSeek is temporarily unavailable. Your question was saved and can be retried shortly.", undefined, retryDetails);
       if (emailIntent || /\bemail draft\b/.test(error.message))
         return jsonError(error.status === 504 ? 504 : error.status === 429 || error.status === 503 ? 503 : 502, "email_provider_failed",
           error.status === 504 ? "Writing this email took too long. Your question was saved. Retry, or ask for a shorter email."
