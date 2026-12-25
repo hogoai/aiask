@@ -160,10 +160,10 @@ export function unexplainedLoss(request: string, before: WordContent, after: Wor
   return previous > 400 && !shortening.test(request) && !requestsPoster(request) && wordPlainText(after).length < previous * 0.7;
 }
 
-/** A poster never shows a sentence that only says what a picture in the original looks like. */
+/** A poster never shows a sentence that only says what a picture in the original looks like. A photo credit is content and stays. */
 export function withoutPictureNotes(content: WordContent): WordContent {
   const blocks = content.blocks.filter(item => !(item.type === "paragraph" || item.type === "heading") ||
-    !/^[\s*]*[【\[（(]?\s*(?:示意图|配图|插图|图示|图片(?:说明|描述|内容)?|Abbildung|Bild(?:beschreibung)?|Image|Picture|Photo)\s*[:：]/iu.test(item.text));
+    !/^[\s*]*[【\[（(]?\s*(?:示意图|图示|图片描述|Bildbeschreibung|(?:image|picture|photo) description)\s*[:：]/iu.test(item.text));
   return blocks.length ? { ...content, blocks } : content;
 }
 
