@@ -13,6 +13,7 @@ import { WordRequestError } from "../documents/word-request";
 import { attachedKinds, isEmailSnapshot, sendsFile, textPlaceholders, type EmailIntent, type EmailSnapshot } from "./email-contracts";
 import { writeEmail, type EmailResult } from "./email-generation";
 import { isLetterSnapshot, letterText } from "../letters/letter-contracts";
+import { letterGrounds } from "../letters/letter-facts";
 import { draftTranslation } from "../letters/letter-request";
 import { addUsage } from "../documents/slides-generation";
 
@@ -138,7 +139,8 @@ export async function answerEmailRequest(input: {
   const deadline = input.startedAt + 74_000;
   if (deadline - Date.now() < 12_000) throw new AIProviderError("The request took too long.", 504);
   const files = filesToAttach(question, messages, userId);
-  const result = await writeEmail(question, { previous: previous?.content, conversation, evidence, attachments: files.map(file => `${file.title}.${file.kind}`), currentDate: input.currentDate },
+  const result = await writeEmail(question, { previous: previous?.content, conversation, evidence, attachments: files.map(file => `${file.title}.${file.kind}`), currentDate: input.currentDate,
+    ...(input.letterId && letter ? { grounds: letterGrounds(letter, letters, [...messages.filter(message => message.role === "user").map(message => message.content), question]) } : {}) },
     { explicit: intent === "write", deadline, signal: input.signal });
   if (!result) return null;
 
