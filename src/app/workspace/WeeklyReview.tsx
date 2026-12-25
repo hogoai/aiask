@@ -4,7 +4,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { CalendarDays, Sparkles, TrendingUp } from "lucide-react";
 import { useLocale, useTranslations } from "next-intl";
-import { defaultLocale, isAppLocale } from "../../i18n/config";
 import { formatClockTime } from "../../lib/calendar/clock-time";
 import type { WorkspaceRecords } from "../../lib/workspace/browser-records";
 import { parseWeeklyCoachSummary, type WeeklyCoachFacts, type WeeklyCoachSummary } from "../../lib/workspace/weekly-coach";
@@ -138,7 +137,7 @@ function WeeklyGroup({ group, items, following, undated }: { group: Group; items
         const time = item.time ? formatClockTime(item.time, timeFormat) : "";
         const meta = [
           t(`sources.${item.source}`),
-          group === "needsFollowUp" || group === "nextFocus" || item.kind === "openUndated" ? t(`kinds.${item.kind}`) : "",
+          group === "needsFollowUp" || group === "nextFocus" || item.kind === "openUndated" ? t(`kinds.${item.kind}` as "kinds.nextTask") : "",
           dateLabel, time,
           item.ideaStatus ? t(`ideaStatus.${item.ideaStatus}`) : "",
           item.priority === "urgent" || item.priority === "attention" ? t(`priority.${item.priority}`) : "",
@@ -171,8 +170,7 @@ function cachedSummaries(key: string): [string, WeeklyCoachSummary][] {
 
 function WeeklyCoach({ userId, facts }: { userId: string | null; facts: WeeklyCoachFacts }) {
   const t = useTranslations("weeklyReview.coach");
-  // The aggregate review API currently accepts only the English workflow locale.
-  const locale = defaultLocale;
+  const locale = useLocale();
   const cacheKey = "aiask-weekly-review-coach:v1:" + userId;
   const fingerprint = JSON.stringify([locale, facts]);
   const eligible = Object.values(facts.counts).some(count => count > 0);
@@ -196,7 +194,7 @@ function WeeklyCoach({ userId, facts }: { userId: string | null; facts: WeeklyCo
   const pending = status?.key === fingerprint && status.value === "pending";
   const failed = status?.key === fingerprint && status.value === "error";
   async function summarize() {
-    if (!userId || !isAppLocale(locale) || !eligible || request.current || summary) return;
+    if (!userId || !eligible || request.current || summary) return;
     const controller = new AbortController();
     request.current = { key: fingerprint, controller };
     setStatus({ key: fingerprint, value: "pending" });

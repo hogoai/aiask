@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { useTranslations } from "next-intl";
 import { useApplication } from "./ApplicationShell";
 import "./ai-access.css";
 
@@ -10,6 +11,7 @@ export default function AIDataAccess({ settings = false }) {
 }
 
 function Preference({ owner, settings }: { owner: string; settings: boolean }) {
+  const t = useTranslations("access");
   const dialog = useRef<HTMLDialogElement>(null);
   const [enabled, setEnabled] = useState<boolean | null>();
   const [busy, setBusy] = useState(false);
@@ -42,17 +44,17 @@ function Preference({ owner, settings }: { owner: string; settings: boolean }) {
     finally { setBusy(false); }
   }
   const content = <>
-    <h3 id="access-title">{settings ? "AI Data Access" : "AI-powered Workspace"}</h3>
-    {enabled === true ? <p>On · Relevant workspace records may be shared with DeepSeek. Revoking stops future automatic access.</p> : <>
-      <p>AIASK uses information from your workspace, including notes, documents, calendar events, tasks and conversations, to provide personalized assistance and proactive insights.</p>
-      <p>Relevant information may be processed by our AI service provider, DeepSeek.</p>
-      <p>You can manage or revoke AI data access at any time in Settings.</p>
+    <h3 id="access-title">{t(settings ? "settingsTitle" : "title")}</h3>
+    {enabled === true ? <p>{t("on")}</p> : <>
+      <p>{t("uses")}</p>
+      <p>{t("provider")}</p>
+      <p>{t("manage")}</p>
     </>}
-    {failed && <p role="alert">Could not verify access. Reload Settings and try again.</p>}
-    {enabled === undefined ? !failed && "Checking access…" : <div>
-      <button disabled={busy} onClick={() => save(!enabled)}>{enabled ? "Revoke access" : "Allow access"}</button>
-      {enabled === null && <button disabled={busy} onClick={() => save(false)}>Decline</button>}
-      {enabled === false && <small>Off · General chat is available.</small>}
+    {failed && <p role="alert">{t("failed")}</p>}
+    {enabled === undefined ? !failed && t("checking") : <div>
+      <button disabled={busy} onClick={() => save(!enabled)}>{t(enabled ? "revoke" : "allow")}</button>
+      {enabled === null && <button disabled={busy} onClick={() => save(false)}>{t("decline")}</button>}
+      {enabled === false && <small>{t("off")}</small>}
     </div>}
   </>;
   return settings ? <section className="ai-access">{content}</section>

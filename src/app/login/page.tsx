@@ -1,7 +1,9 @@
 import Link from "next/link";
+import { getTranslations } from "next-intl/server";
 import { HomeLink } from "../ApplicationShell";
 import { isSupabaseConfigured } from "../../lib/supabase/config";
 import { REGISTRATION_OPEN } from "../../lib/registration";
+import LanguageSwitcher from "../LanguageSwitcher";
 import LoginForm from "./LoginForm";
 import "./login.css";
 
@@ -14,13 +16,14 @@ function safeNext(value: string | string[] | undefined) {
 
 export default async function LoginPage({ searchParams }: Props) {
   const params = await searchParams;
+  const t = await getTranslations("login");
   const error = Array.isArray(params.error) ? params.error[0] : params.error;
   return <main className="auth-shell">
-    <header className="auth-top"><HomeLink className="auth-brand">✳ aiask<span>.</span></HomeLink><HomeLink>Back to home</HomeLink></header>
-    <section className="auth-card"><div className="auth-kicker">YOUR PERSONAL AI PARTNER</div><h1>Make room for<br/><em>what matters.</em></h1><p>{REGISTRATION_OPEN ? "Sign in or create an account to continue to your private workspace." : "Sign in to continue to your private workspace. New accounts are not open yet."}</p>
+    <header className="auth-top"><HomeLink className="auth-brand">✳ aiask<span>.</span></HomeLink><LanguageSwitcher/><HomeLink>{t("back")}</HomeLink></header>
+    <section className="auth-card"><div className="auth-kicker">{t("kicker")}</div><h1>{t("title1")}<br/><em>{t("title2")}</em></h1><p>{t(REGISTRATION_OPEN ? "introOpen" : "intro")}</p>
       <LoginForm configured={isSupabaseConfigured()} nextPath={safeNext(params.next)} errorCode={error} />
-      <p><Link className="auth-tour" href="/tour">Look inside AIASK first, without an account</Link></p>
-      <small className="auth-privacy">Existing browser demo data is not uploaded or migrated when you sign in.</small>
+      <p><Link className="auth-tour" href="/tour">{t("tour")}</Link></p>
+      <small className="auth-privacy">{t("privacy")}</small>
     </section>
   </main>;
 }

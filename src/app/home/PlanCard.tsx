@@ -1,40 +1,45 @@
 import { useState } from "react";
+import { useLocale, useTranslations } from "next-intl";
+import { writtenDate } from "../../i18n/config";
+import { phrase } from "../../i18n/phrases";
 import { checkPlan, type DraftPlan } from "../../lib/ai/plan";
 import Link from "next/link";
 
 export default function PlanCard({ plan, update, save }: {
   plan: DraftPlan; update: (value?: DraftPlan) => void; save: () => void;
 }) {
+  const t = useTranslations("plan");
+  const locale = useLocale();
   const [editing, setEditing] = useState(false);
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
   const { past, overdue, error } = checkPlan(plan, zone);
-  const label = { event: "Calendar event", task: "To-do", reminder: "Reminder · To-do" }[plan.kind];
+  const label = t(plan.kind);
   const saving = plan.status === "saving";
-  if (plan.status === "saved") return <p className="ch-plan" role="status">{label} saved · {plan.title}</p>;
+  if (plan.status === "saved") return <p className="ch-plan" role="status">{t("saved", { label, title: plan.title })}</p>;
   const change = (patch: Partial<DraftPlan>) => update({ ...plan, error: undefined, historical: false, ...patch });
-  return <section className="ch-plan" aria-label="Suggested action">
-    <strong>Suggested {label}</strong>
+  return <section className="ch-plan" aria-label={t("region")}>
+    <strong>{t("suggested", { label })}</strong>
     {editing ? <fieldset disabled={saving || plan.status === "failed"}>
-      <label>Title<input maxLength={200} value={plan.title} onChange={e => change({ title: e.target.value })}/></label>
-      <label>Description<input maxLength={1000} value={plan.description} onChange={e => change({ description: e.target.value })}/></label>
-      <label>Date<input type="date" value={plan.date} onChange={e => change({ date: e.target.value })}/></label>
-      {plan.kind !== "task" && <label>{plan.kind === "reminder" ? "Reminder time" : "Time"}<input type="time" value={plan.time} onChange={e => change({ time: e.target.value })}/></label>}
+      <label>{t("titleField")}<input maxLength={200} value={plan.title} onChange={e => change({ title: e.target.value })}/></label>
+      <label>{t("description")}<input maxLength={1000} value={plan.description} onChange={e => change({ description: e.target.value })}/></label>
+      <label>{t("date")}<input type="date" value={plan.date} onChange={e => change({ date: e.target.value })}/></label>
+      {plan.kind !== "task" && <label>{t(plan.kind === "reminder" ? "reminderTime" : "time")}<input type="time" value={plan.time} onChange={e => change({ time: e.target.value })}/></label>}
     </fieldset> : <><b>{plan.title}</b>{plan.description && <span>{plan.description}</span>}</>}
-    <span>{plan.kind === "reminder" && "Reminder · "}{plan.date || "Date needed"} {plan.time} · {zone}</span>
-    <small>{plan.basis === "source" ? "From source · verify against original" : plan.basis === "user" ? "From your request" : plan.basis === "uncertain" ? "Needs clarification" : "AI recommendation"}</small>
-    {plan.documentId && <small>Source · <Link href={`/?view=documents&documentId=${encodeURIComponent(plan.documentId)}`}>{plan.documentName || "View original document"}</Link></small>}
-    {plan.issue && <small>Issued · {plan.issue}</small>}
-    {plan.receipt && <small>Receipt · {plan.receipt}</small>}
-    {plan.relative && <small>Relative deadline · {plan.relative}</small>}
-    {plan.deadline && <small>Deadline · {plan.deadline} {overdue && "· Overdue"}</small>}
-    {plan.kind === "reminder" && <small>In-app while running. Browser alerts require permission. No closed-app push.</small>}
+    <span>{plan.kind === "reminder" && t("reminderWord") + " · "}{plan.date ? writtenDate(plan.date, locale) : t("dateNeeded")} {plan.time} · {zone}</span>
+    <small>{t(plan.basis === "source" ? "fromSource" : plan.basis === "user" ? "fromUser" : plan.basis === "uncertain" ? "uncertain" : "proposed")}</small>
+    {plan.documentId && <small>{t("source")} · <Link href={`/?view=documents&documentId=${encodeURIComponent(plan.documentId)}`}>{plan.documentName || t("viewSource")}</Link></small>}
+    {plan.issue && <small>{t("issued")} · {plan.issue}</small>}
+    {plan.receipt && <small>{t("receipt")} · {plan.receipt}</small>}
+    {plan.relative && <small>{t("relative")} · {plan.relative}</small>}
+    {plan.deadline && <small>{t("deadline")} · {writtenDate(plan.deadline, locale)} {overdue && "· " + t("overdue")}</small>}
+    {plan.kind === "reminder" && <small>{t("reminderNote")}</small>}
     {past && plan.kind === "event" && <label><input type="checkbox" disabled={saving} checked={!!plan.historical}
-      onChange={e => change({ historical: e.target.checked })}/> Save as a historical event</label>}
-    {(error || plan.error) && <span role="alert">{error || plan.error}</span>}
+      onChange={e => change({ historical: e.target.checked })}/> {t("historical")}</label>}
+    {(error || plan.error) && <span role="alert">{phrase(error || plan.error || "", locale)}</span>}
     <div>
-      <button disabled={saving || plan.status === "failed"} onClick={() => setEditing(!editing)}>{editing ? "Review" : "Edit"}</button>
-      <button disabled={saving} onClick={() => update()}>Dismiss</button>
-      <button disabled={saving || !!error} onClick={save}>{saving ? "Saving…" : "Confirm & Save"}</button>
+      <button disabled={saving || plan.status === "failed"} onClick={() => setEditing(!editing)}>{t(editing ? "review" : "edit")}</button>
+      <button disabled={saving} onClick={() => update()}>{t("dismiss")}</button>
+      <button disabled={saving || !!error} onClick={save}>{t(saving ? "saving" : "confirm")}</button>
     </div>
   </section>;
 }

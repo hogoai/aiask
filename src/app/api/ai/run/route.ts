@@ -21,7 +21,7 @@ import { classifySlidesIntent } from "../../../../lib/documents/slides-contracts
 import { answerSlidesRequest } from "../../../../lib/documents/slides-request";
 import { classifyAnalysisIntent, restylesChart } from "../../../../lib/analysis/analysis-contracts";
 import { answerAnalysisRequest, newestFileHasChart } from "../../../../lib/analysis/analysis-request";
-import { discussOriginals, refersToAttached, type SourceReference } from "../../../../lib/documents/originals";
+import { discussOriginals, refersToAttached, refersToPicture, type SourceReference } from "../../../../lib/documents/originals";
 import { answerEmailRequest } from "../../../../lib/email/email-request";
 import { classifyEmailIntent, sendsFile, emailPlainText, isEmailSnapshot } from "../../../../lib/email/email-contracts";
 import type { SpreadsheetArtifactReference, SpreadsheetExportSnapshot, SpreadsheetPreview } from "../../../../lib/documents/spreadsheet-contracts";
@@ -230,7 +230,7 @@ async function answer(request: NextRequest) {
     const refused = await refuseUsage(await createClient(), "daily_question", () => consumeRateLimit(userId, requestLimitForAccount(userEmail)));
     if (refused) return jsonError(refused.status, refused.code, refused.message, refused.retryAfter ? { "Retry-After": String(refused.retryAfter) } : undefined);
     try {
-      const { question, model, usage } = await rephraseDailyQuestion(kind, request.signal, zone);
+      const { question, model, usage } = await rephraseDailyQuestion(kind, request.signal, zone, locale);
       console.info("ai.daily_question.completed", { kind, model, ...usage });
       return NextResponse.json({ question }, { headers: { "Cache-Control": "no-store" } });
     } catch (error) {
@@ -250,7 +250,7 @@ async function answer(request: NextRequest) {
     const refused = await refuseUsage(await createClient(), "weekly_review", () => consumeRateLimit(userId, requestLimitForAccount(userEmail)));
     if (refused) return jsonError(refused.status, refused.code, refused.message, refused.retryAfter ? { "Retry-After": String(refused.retryAfter) } : undefined);
     try {
-      const { summary, model, usage } = await summarizeWeeklyReview(facts, request.signal, zone);
+      const { summary, model, usage } = await summarizeWeeklyReview(facts, request.signal, zone, locale);
       console.info("ai.weekly_review.completed", { model, ...usage });
       return NextResponse.json({ summary }, { headers: { "Cache-Control": "no-store" } });
     } catch (error) {
@@ -790,15 +790,19 @@ async function answer(request: NextRequest) {
         .eq("user_id", userId)
         .in("status", ["completed", "pending"])
         .order("created_at", { ascending: false })
-        .limit(spreadsheetRequest || documentReferenceRequest || original ? 16 : 6);
+        .limit(spreadsheetRequest || documentReferenceRequest || original || refersToPicture(question) ? 16 : 12);
       if (historyError) throw historyError;
       // Files that were attached together stay together for a later question about them.
       const newestSource = (storedMessages ?? []).find(message => message.role === "assistant" && typeof message.metadata?.sourceDocumentId === "string");
       const together: string[] = Array.isArray(newestSource?.metadata?.sourceDocumentIds)
-        ? newestSource.metadata.sourceDocumentIds.filter((id: unknown): id is string => typeof id === "string" && UUID_PATTERN.test(id)).slice(0, 6) : [];
+        ? newestSource.metadata.sourceDocumentIds.filter((id: unknown): id is string => typeof id === "string" && UUID_PATTERN.test(id)).slice(0, 6)
+        : newestSource ? [newestSource.metadata.sourceDocumentId].filter((id: string) => UUID_PATTERN.test(id)) : [];
       const again = !original && access === true && ordinary && !selectedIdeaId && !localReply && together.length > 1 &&
         (spreadsheetIntent === "document" || (spreadsheetIntent === null && (documentReferenceRequest || refersToAttached(question) || requestedDocumentFields(question).length > 0)));
-      const attached = originals.length > 1 ? originals : again ? together : [];
+      // One picture is read again when the message names it: the earlier answer rarely says everything about it.
+      const pictureAgain = !original && access === true && ordinary && !selectedIdeaId && !localReply && together.length === 1 &&
+        spreadsheetIntent === null && refersToPicture(question) && !requestedDocumentFields(question).length;
+      const attached = originals.length > 1 ? originals : again || pictureAgain ? together : [];
       let attachedSources: SourceReference[] = [];
       // The context receipt describes access, not whether the assistant's answer
       // contains an exportable table. Keep that answer available to the exporter.
@@ -1180,19 +1184,20 @@ async function answer(request: NextRequest) {
       const storedHistory: PartnerFollowUpMessage[] = (storedMessages ?? [])
         .filter(message => {
           if (!ordinary) return true;
-          if (message.metadata?.workspaceContextReceipt) return false;
           const sourceIds = [message.metadata?.sourceDocumentId,
             ...(Array.isArray(message.metadata?.sourceDocumentIds) ? message.metadata.sourceDocumentIds : [])]
             .filter((id): id is string => typeof id === "string");
-          // An answer about several files is the subject of the next message, for example "translate that".
-          const current = access === true && !original && together.length > 1 && message === newestSource && message === storedMessages?.find(item => item.role === "assistant");
+          // Calendar, task and note records are looked up fresh every time. An answer about a file stays valid.
+          if (message.metadata?.workspaceContextReceipt && !sourceIds.length) return false;
+          // The latest answer about a file is part of the conversation, for example for "translate that" or "make it shorter".
+          const current = access === true && !original && message === newestSource;
           if (sourceIds.length && !current && !sourceIds.some(id => referencedDocumentIds.has(id))) return false;
           return access === true || message.role === "user" || message.metadata?.generalChat === true;
         })
         .filter(message => message.kind !== "idea" && (!(original || photoNote) || message.status === "completed"))
         .reverse()
-        .map(message => ({ role: message.role as "user" | "assistant", content: (isEmailSnapshot(message.metadata?.emailDraft)
-          ? emailPlainText(message.metadata.emailDraft.content) : message.content).slice(0, 1200) }));
+        .map((message, index, list) => ({ role: message.role as "user" | "assistant", content: (isEmailSnapshot(message.metadata?.emailDraft)
+          ? emailPlainText(message.metadata.emailDraft.content) : message.content).slice(0, message.id === newestSource?.id || index >= list.length - 3 ? 4000 : 1200) }));
       let calendarAnswer: string | null = direct;
       if (!localReply && calendarZone && lookup) {
         try {

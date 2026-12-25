@@ -80,9 +80,10 @@ Module._load = function (request, ...args) {
 };
 const { POST } = require("../src/app/api/ai/run/route.ts");
 const { addAttachments, MAX_ATTACHED_FILES } = require("../src/lib/documents/attachments.ts");
-const { refersToAttached } = require("../src/lib/documents/originals.ts");
+const { refersToAttached, refersToPicture } = require("../src/lib/documents/originals.ts");
 const { fitImages } = require("../src/lib/documents/visual-source.ts");
 const { joinTables } = require("../src/lib/analysis/analysis-request.ts");
+const { partnerRoleToStoredId } = require("../src/lib/ai/contracts.ts");
 const { parseAIASKRunRequest } = require("../src/lib/ai/contracts.ts");
 Module._load = load;
 if (loader) require.extensions[".ts"] = loader;
@@ -94,10 +95,13 @@ function model(t, ...answers) {
   const calls = [];
   t.mock.method(console, "info", () => {});
   t.mock.method(console, "warn", () => {});
-  t.mock.method(global, "fetch", async (_url, init) => {
+  t.mock.method(global, "fetch", async (url, init) => {
     calls.push(init.body);
     assert.ok(answers.length, "unexpected model call: " + init.body.slice(0, 300));
-    return reply(answers.shift());
+    const answer = answers.shift();
+    // Ordinary chat uses the other endpoint of the provider.
+    return String(url).endsWith("/responses") ? Response.json({ status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: answer }] }],
+      usage: { input_tokens: 10, output_tokens: 20, total_tokens: 30 } }) : reply(answer);
   });
   return calls;
 }
@@ -113,6 +117,16 @@ function store(title, text, extra = {}) {
   db.documents.push({ id, user_id: owner, title, mime_type: extra.type ?? "application/pdf" });
   originals.set(id, { parts: [{ label: "Page 1/1", text }], sourceBytes: extra.bytes ?? Buffer.from(text) });
   return id;
+}
+/** A conversation in which one file was already described. */
+function described(id, answer) {
+  const conversationId = crypto.randomUUID();
+  const at = () => new Date(clock += 1000).toISOString();
+  db.ai_conversations.push({ id: conversationId, user_id: owner, title: "Bild", partner_role: partnerRoleToStoredId("guide"), created_at: at(), updated_at: at() });
+  const question = { id: crypto.randomUUID(), user_id: owner, conversation_id: conversationId, role: "user", content: "请陈述这张图片上的内容", kind: "follow_up", status: "completed", metadata: {}, created_at: at() };
+  db.ai_conversation_messages.push(question, { id: crypto.randomUUID(), user_id: owner, conversation_id: conversationId, role: "assistant", content: answer, kind: "follow_up", status: "completed",
+    reply_to_message_id: question.id, metadata: { sourceDocumentId: id, sourceDocumentTitle: "Angebot Foto" }, created_at: at() });
+  return { conversationId };
 }
 const together = ids => ({ selectedDocumentId: ids[0], readOriginal: true, selectedDocumentIds: ids });
 
@@ -165,6 +179,37 @@ test("one question is answered from all files, and a later one still knows them"
   assert.equal(calls.length, 2);
 });
 
+test("one picture stays known in the following messages", async t => {
+  const id = store("Angebot Foto", "AI-Rechner, noch 5 Tage, 1000 Yuan Rabatt");
+  const calls = model(t, "短一点：仅剩5天，立减 ¥1000。", "图上写着：仅剩5天。");
+  const first = described(id, "图片是一张促销海报：仅剩5天，限时立减 ¥1000。");
+  const shorter = await (await send("请写短一点", first.conversationId)).json();
+  assert.match(shorter.answer, /短一点/, JSON.stringify(shorter));
+  assert.equal(reads.length, 0, "a change of the answer does not read the file again");
+  assert.match(calls[0], /限时立减 ¥1000/, "the earlier answer reaches the model");
+  const again = await (await send("就是这个图片上的内容 以及刚才上面的文字内容", first.conversationId)).json();
+  assert.match(again.answer, /图上写着/, JSON.stringify(again));
+  assert.deepEqual(reads.map(item => item.id), [id]);
+  access = false;
+  reads.length = 0;
+  await send("这张图片呀", first.conversationId);
+  assert.equal(reads.length, 0, "without AI Data Access the file stays closed");
+});
+
+test("a poster of the discussed picture is a Word file made from the original", async t => {
+  const id = store("Angebot Foto", "仅剩5天 限时立减 ¥1000");
+  const poster = { action: "create", document: { title: "限时优惠", showTitle: false, language: "zh", style: { fontSize: 14 }, blocks: [
+    { type: "heading", level: 1, text: "限时立减 ¥1000", align: "center" }, { type: "paragraph", text: "仅剩5天", align: "center" }] } };
+  const calls = model(t, poster, { requirements: [{ text: "海报", met: true, note: "" }] });
+  const first = described(id, "一张促销图片。");
+  const result = await (await send("请把内容做成一份简单的海报", first.conversationId)).json();
+  assert.ok(result.wordDocument, JSON.stringify(result));
+  assert.deepEqual(reads.map(item => item.id), [id]);
+  assert.match(calls[0], /限时立减 ¥1000/);
+  assert.match(calls[0], /wants a poster on one page/);
+  assert.equal(result.wordDocument.content.blocks[0].align, "center");
+});
+
 test("another account's file is refused before anything is sent to the model", async t => {
   const ids = [store("Meins", "A"), store("Fremd", "B")];
   db.documents[1].user_id = crypto.randomUUID();
@@ -212,7 +257,7 @@ for (const second of ["read again", "left out"]) test("several invoices become o
   const invoice = (number, gross) => ({ kind: "document", summary: "Rechnung", fields: { documentType: "invoice", issuer: "Muster GmbH", invoiceNumber: number, invoiceDate: "01.12.2026", grossAmount: gross, currency: "EUR" } });
   t.mock.method(console, "info", () => {});
   t.mock.method(console, "warn", () => {});
-  t.mock.method(global, "fetch", async (_url, init) => {
+  t.mock.method(global, "fetch", async (url, init) => {
     const picture = /base64,([^"]+)/.exec(init.body)[1];
     pictures.add(picture);
     if ([...pictures].indexOf(picture) === 0) return reply(invoice("R-1", "119,00"));
@@ -244,7 +289,7 @@ for (const failures of [0, 1, 2]) test("a presentation of an exercise in three p
   const rules = [];
   t.mock.method(console, "info", () => {});
   t.mock.method(console, "warn", () => {});
-  t.mock.method(global, "fetch", async (_url, init) => {
+  t.mock.method(global, "fetch", async (url, init) => {
     const picture = /base64,([^"]+)/.exec(init.body)?.[1];
     if (picture) {
       readings.push(picture);
@@ -289,6 +334,11 @@ test("large photos are made smaller together, and small ones stay unchanged", as
   const fitted = await fitImages(parts, noise.length * 2);
   assert.ok(fitted.reduce((sum, part) => sum + part.jpeg.length, 0) <= noise.length * 2);
   assert.equal(await fitImages(parts, noise.length * 4), parts);
+});
+
+test("a picture is read again only when the message names it", () => {
+  for (const text of ["就是这个图片上的内容 以及刚才上面的文字内容", "这张图片呀", "图片里的价格是多少", "图上写了什么", "What does this photo say?", "Was steht auf dem Bild?"]) assert.equal(refersToPicture(text), true, text);
+  for (const text of ["谢谢", "请写短一点", "地图上怎么走", "这个图表改成饼图", "这本图书多少钱", "明天提醒我买牛奶", "Thanks, that helps", "Wie wird das Wetter?"]) assert.equal(refersToPicture(text), false, text);
 });
 
 test("ordinary messages do not reopen the attached files", () => {

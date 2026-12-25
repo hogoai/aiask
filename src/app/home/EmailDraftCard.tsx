@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useTranslations } from "next-intl";
 import { Copy, Download, ExternalLink, Mail, Share2 } from "lucide-react";
 import { emailRecipients, isEmailAddress, mailboxOf, mailLink, MAX_EMAIL_BODY, MAX_EMAIL_RECIPIENTS, MAX_EMAIL_SUBJECT, textPlaceholders, type EmailContent, type EmailSnapshot, type Mailbox, type MailTarget } from "../../lib/email/email-contracts";
 import { dropQueuedEmailEdit, queueEmailEdit, saveEmailEdit } from "../../lib/email/email-client";
@@ -37,6 +38,8 @@ function copySelection(text: string) {
 export default function EmailDraftCard({ draft: snapshot, account, replaced = false, update }: {
   draft: EmailSnapshot; account?: string; replaced?: boolean; update: (id: string, content: EmailContent) => void;
 }) {
+  const t = useTranslations("email");
+  const cards = useTranslations("cards");
   const { content, draft } = snapshot;
   const [sender, setSender] = useState(() => chosenSender.get(draft.ownerId) ?? account ?? "");
   const [showCc, setShowCc] = useState(Boolean(content.cc));
@@ -112,22 +115,22 @@ export default function EmailDraftCard({ draft: snapshot, account, replaced = fa
   async function share() {
     try {
       await navigator.share({ title: content.subject, text: content.body, files: files.map(item => item.file) });
-      setNotice("Check the recipient, subject and attachments in your mail app before you press Send.");
+      setNotice(t("shared"));
     } catch (error) {
-      if ((error as { name?: string })?.name !== "AbortError") setNotice("This device cannot hand these files to another app. Use the other buttons and add the files yourself.");
+      if ((error as { name?: string })?.name !== "AbortError") setNotice(t("shareFailed"));
     }
   }
   async function saveDraftFile() {
     try {
       const attachments = await Promise.all(files.map(async ({ file }) => ({ name: file.name, type: file.type, bytes: new Uint8Array(await file.arrayBuffer()) })));
       saveToDevice(new File([buildEmailFile(content, from, attachments)], emailFileName(content.subject), { type: "message/rfc822" }));
-      setNotice("Draft file downloaded with its attachments. Open it with your mail program, check sender and recipient, and press Send there. If it opens without a Send button, use the other buttons instead.");
-    } catch { setNotice("The draft file could not be made. Remove the attachments and add them again."); }
+      setNotice(t("draftSaved"));
+    } catch { setNotice(t("draftFailed")); }
   }
   async function copy(text: string, done: string) {
     let copied = true;
     try { await navigator.clipboard.writeText(text); } catch { copied = copySelection(text); }
-    setNotice(copied ? done : "Copying is blocked in this browser. Select the text and copy it yourself.");
+    setNotice(copied ? done : t("copyBlocked"));
   }
 
   // A browser does not report that no mail program started. When the page keeps
@@ -153,59 +156,59 @@ export default function EmailDraftCard({ draft: snapshot, account, replaced = fa
   // No link can carry files: they are saved to the device for the user to add.
   const saveFiles = () => {
     files.forEach(item => saveToDevice(item.file));
-    return files.length ? ` The ${files.length === 1 ? "attachment was" : "attachments were"} saved to your downloads. Add ${files.length === 1 ? "it" : "them"} to the email there.` : "";
+    return files.length ? " " + t("filesSaved", { count: files.length }) : "";
   };
   const targets: MailTarget[] = mailbox?.url ? ["app"] : mailbox ? [mailbox.kind === "outlook" ? "outlook" : "gmail", "app"] : ["app", "gmail"];
   const open = (target: MailTarget, index: number) => {
     const { url, bodyIncluded } = mailLink(target, content, from);
-    const name = target === "gmail" ? "Gmail" : target === "outlook" ? "Outlook.com" : "mail app";
+    const name = target === "gmail" ? "Gmail" : target === "outlook" ? "Outlook.com" : t("mailApp");
     return <a key={target} className={!index && !mailbox?.url && !sharing ? "ch-email-primary" : undefined} href={url}
       {...(target === "app" ? {} : { target: "_blank", rel: "noopener noreferrer" })}
       onClick={() => {
         const saved = saveFiles();
-        if (!bodyIncluded) void copy(content.body, `This email is too long to hand over, so its text was copied. Paste it into the message in your ${name}.${saved}`);
+        if (!bodyIncluded) void copy(content.body, t("tooLong", { name }) + saved);
         else if (saved) setNotice(saved.trim());
         if (target === "app") checkMailApp();
       }}>
-      <ExternalLink size={15}/>Open in {name}</a>;
+      <ExternalLink size={15}/>{target === "app" ? t("openMailApp") : t("openIn", { name })}</a>;
   };
   const openMailbox = ({ name, url }: Mailbox) => <a key={name} className={sharing ? undefined : "ch-email-primary"} href={url} target="_blank" rel="noopener noreferrer"
-    onClick={() => void copy(content.body, `Message copied. In ${name}, start a new email and paste it. Copy the recipient and subject from here too.${saveFiles()}`)}>
-    <ExternalLink size={15}/>Copy and open {name}</a>;
+    onClick={() => void copy(content.body, t("pasteIn", { name }) + saveFiles())}>
+    <ExternalLink size={15}/>{t("copyOpen", { name })}</a>;
 
-  return <section className="ch-export ch-email" aria-label={`Email draft ${content.subject}`}>
-    <header><Mail size={18}/><strong>Email draft</strong><span>{draft.version > 1 ? `Version ${draft.version} · ` : ""}Not sent</span></header>
-    {replaced && <p className="ch-email-warn">A newer version of this email is further down. Changes and attachments made here are not added to it.</p>}
-    <label><span>To</span><input type="text" inputMode="email" autoComplete="off" value={content.to} maxLength={MAX_EMAIL_RECIPIENTS} placeholder="name@example.com"
+  return <section className="ch-export ch-email" aria-label={t("region", { subject: content.subject })}>
+    <header><Mail size={18}/><strong>{t("title")}</strong><span>{draft.version > 1 ? `${cards("version", { number: draft.version })} · ` : ""}{t("notSent")}</span></header>
+    {replaced && <p className="ch-email-warn">{t("replaced")}</p>}
+    <label><span>{t("to")}</span><input type="text" inputMode="email" autoComplete="off" value={content.to} maxLength={MAX_EMAIL_RECIPIENTS} placeholder="name@example.com"
       onChange={event => change({ to: event.target.value })}/></label>
-    {showCc ? <label><span>Cc</span><input type="text" inputMode="email" autoComplete="off" value={content.cc} maxLength={MAX_EMAIL_RECIPIENTS}
+    {showCc ? <label><span>{t("cc")}</span><input type="text" inputMode="email" autoComplete="off" value={content.cc} maxLength={MAX_EMAIL_RECIPIENTS}
       onChange={event => change({ cc: event.target.value })}/></label>
-      : <button type="button" className="ch-email-link" onClick={() => setShowCc(true)}>Add Cc</button>}
-    <label><span>Subject</span><input type="text" value={content.subject} maxLength={MAX_EMAIL_SUBJECT} lang={content.language}
+      : <button type="button" className="ch-email-link" onClick={() => setShowCc(true)}>{t("addCc")}</button>}
+    <label><span>{t("subject")}</span><input type="text" value={content.subject} maxLength={MAX_EMAIL_SUBJECT} lang={content.language}
       onChange={event => change({ subject: event.target.value })}/></label>
-    <label className="ch-email-body"><span>Message</span><textarea rows={12} value={content.body} maxLength={MAX_EMAIL_BODY} lang={content.language}
+    <label className="ch-email-body"><span>{t("message")}</span><textarea rows={12} value={content.body} maxLength={MAX_EMAIL_BODY} lang={content.language}
       onChange={event => change({ body: event.target.value })}/></label>
-    <label><span>Send from</span><input type="text" inputMode="email" autoComplete="email" value={sender} placeholder="Your email address"
+    <label><span>{t("from")}</span><input type="text" inputMode="email" autoComplete="email" value={sender} placeholder={t("yourAddress")}
       onChange={event => { setSender(event.target.value); chosenSender.set(draft.ownerId, event.target.value); }}/></label>
     {account && from !== account && <button type="button" className="ch-email-link"
-      onClick={() => { setSender(account); chosenSender.delete(draft.ownerId); }}>Use {account}</button>}
-    {restore === "busy" ? <p className="ch-export-note" role="status">Loading your attachments…</p>
+      onClick={() => { setSender(account); chosenSender.delete(draft.ownerId); }}>{t("use", { address: account })}</button>}
+    {restore === "busy" ? <p className="ch-export-note" role="status">{t("loadingFiles")}</p>
       : <EmailAttachments ownerId={draft.ownerId} conversationId={draft.conversationId} items={files} change={changeFiles}/>}
-    {restore === "failed" && <p className="ch-email-warn" role="alert">An attachment chosen earlier could not be loaded. Attach it again.</p>}
-    {from && !isEmailAddress(from) && <p className="ch-email-warn">The sender address looks incomplete.</p>}
-    {invalid.length > 0 && <p className="ch-email-warn">Not a complete email address: {invalid.join(", ")}</p>}
-    {missing.length > 0 && <p className="ch-email-warn">Fill in before sending: {missing.join(", ")}</p>}
+    {restore === "failed" && <p className="ch-email-warn" role="alert">{t("filesFailed")}</p>}
+    {from && !isEmailAddress(from) && <p className="ch-email-warn">{t("senderIncomplete")}</p>}
+    {invalid.length > 0 && <p className="ch-email-warn">{t("invalid", { list: invalid.join(", ") })}</p>}
+    {missing.length > 0 && <p className="ch-email-warn">{t("fillIn", { list: missing.join(", ") })}</p>}
     <div className="ch-word-actions">
-      {sharing && <button type="button" className="ch-email-primary" onClick={() => void share()}><Share2 size={15}/>Share with a mail app</button>}
+      {sharing && <button type="button" className="ch-email-primary" onClick={() => void share()}><Share2 size={15}/>{t("share")}</button>}
       {(mailbox?.url ? [mailbox] : []).map(openMailbox)}
       {targets.map(open)}
-      {files.length > 0 && !sharing && <button type="button" onClick={() => void saveDraftFile()}><Download size={15}/>Download draft with attachments</button>}
-      <button type="button" onClick={() => void copy(content.body, "Message copied.")}><Copy size={15}/>Copy message</button>
-      <button type="button" onClick={() => void copy(content.subject, "Subject copied.")}><Copy size={15}/>Copy subject</button>
-      {mailbox?.url && content.to && <button type="button" onClick={() => void copy(content.to, "Recipient copied.")}><Copy size={15}/>Copy recipient</button>}
+      {files.length > 0 && !sharing && <button type="button" onClick={() => void saveDraftFile()}><Download size={15}/>{t("downloadDraft")}</button>}
+      <button type="button" onClick={() => void copy(content.body, t("messageCopied"))}><Copy size={15}/>{t("copyMessage")}</button>
+      <button type="button" onClick={() => void copy(content.subject, t("subjectCopied"))}><Copy size={15}/>{t("copySubject")}</button>
+      {mailbox?.url && content.to && <button type="button" onClick={() => void copy(content.to, t("recipientCopied"))}><Copy size={15}/>{t("copyRecipient")}</button>}
     </div>
-    {noApp && <p className="ch-email-warn" role="status">No mail app seems to have opened. Press “Copy message”, open your mailbox in the browser, start a new email and paste the text. Copy the recipient and subject from here too.</p>}
-    <p className="ch-export-note">Your mail program sends this email, not AIASK. Before you press Send there, check that the sender is {from || "the address you want"}{files.length ? " and that the attachments are there" : ""}.</p>
-    <p className="ch-export-note" role="status">{notice || (state === "waiting" ? "Saving changes…" : state === "saved" ? "Changes saved." : state === "failed" ? "Changes are not saved yet. Check your connection." : "")}</p>
+    {noApp && <p className="ch-email-warn" role="status">{t("noApp")}</p>}
+    <p className="ch-export-note">{t(files.length ? "checkSenderFiles" : "checkSender", { sender: from || t("wanted") })}</p>
+    <p className="ch-export-note" role="status">{notice || (state === "waiting" ? t("saving") : state === "saved" ? t("savedNote") : state === "failed" ? t("unsaved") : "")}</p>
   </section>;
 }

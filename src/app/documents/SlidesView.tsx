@@ -2,6 +2,7 @@
 
 import { useState, type CSSProperties, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
+import { useTranslations } from "next-intl";
 import type { Slide, SlideDeck } from "../../lib/documents/slides-contracts";
 import { columnCards, slideScene } from "../../lib/documents/slides-diagrams";
 import { HEAD_FONT, chartPalette, coverBoxes, coverPaint, decoration, palette, steppedPath, type Paint, type Palette, type SceneItem } from "../../lib/documents/slides-style";
@@ -111,18 +112,19 @@ function SlidePage({ slide, color, style, language, number }: { slide: Slide; co
 
 /** Page through a presentation. The slides look like those in the downloaded file. */
 export default function SlidesView({ deck }: { deck: SlideDeck }) {
+  const t = useTranslations("cards");
   const [index, setIndex] = useState(0);
   const slide = deck.slides[index];
   const total = deck.slides.length;
   const go = (step: number) => setIndex(current => Math.min(total - 1, Math.max(0, current + step)));
-  return <div className={styles.view} role="group" aria-roledescription="slide preview" aria-label={deck.title} tabIndex={0}
+  return <div className={styles.view} role="group" aria-roledescription={t("slidesLabel")} aria-label={deck.title} tabIndex={0}
     onKeyDown={event => { if (event.key === "ArrowRight" || event.key === "ArrowLeft") { event.preventDefault(); go(event.key === "ArrowRight" ? 1 : -1); } }}>
     <div className={styles.frame} lang={deck.language}><SlidePage slide={slide} color={deck.color} style={deck.style ?? "classic"} language={deck.language} number={index + 1}/></div>
     <div className={styles.pager}>
-      <button type="button" onClick={() => go(-1)} disabled={index === 0} aria-label="Previous slide"><ChevronLeft size={18}/></button>
-      <span role="status">Slide {index + 1} of {total}</span>
-      <button type="button" onClick={() => go(1)} disabled={index === total - 1} aria-label="Next slide"><ChevronRight size={18}/></button>
+      <button type="button" onClick={() => go(-1)} disabled={index === 0} aria-label={t("previousSlide")}><ChevronLeft size={18}/></button>
+      <span role="status">{t("slide", { number: index + 1, total })}</span>
+      <button type="button" onClick={() => go(1)} disabled={index === total - 1} aria-label={t("nextSlide")}><ChevronRight size={18}/></button>
     </div>
-    {slide.notes && <details className={styles.notes}><summary>Speaker notes</summary><p>{slide.notes.replace(/\*\*/g, "")}</p></details>}
+    {slide.notes && <details className={styles.notes}><summary>{t("speakerNotes")}</summary><p>{slide.notes.replace(/\*\*/g, "")}</p></details>}
   </div>;
 }

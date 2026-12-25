@@ -45,7 +45,7 @@
 .examples button:hover { background: var(--brand-soft); }
 .box { display: flex; align-items: center; gap: 8px; padding: 8px 8px 8px 16px; border: 1px solid #c9c1fa; border-radius: 18px; background: #fff; box-shadow: 0 8px 28px #5949c214; }
 .box:focus-within { border-color: var(--brand); box-shadow: 0 0 0 3px var(--brand-soft); }
-.box input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: inherit; font: 16px/1.5 var(--sans); }
+.box input { flex: 1; min-width: 0; text-overflow: ellipsis; border: 0; outline: 0; background: none; color: inherit; font: 16px/1.5 var(--sans); }
 .box button { justify-content: center; width: 40px; padding: 0; border-radius: 50%; background: var(--brand); color: #fff; }
 .chat .refused { color: #7a5108; }
 .refused a { color: var(--brand-strong); text-decoration: underline; }

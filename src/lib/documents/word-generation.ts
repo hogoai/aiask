@@ -7,7 +7,7 @@ import type { AnalysisChart } from "../analysis/compute";
 import { spreadsheetLanguage } from "./conversation-context";
 import { chartSlide, type ChartEntry, type ChartList } from "./slides-generation";
 import { percentageChecker, shareLines } from "./slides-percentages";
-import { isWordContent, wordBlockTexts, wordPlainText, type DocumentFormat, type WordBlock, type WordContent, type WordRequirement } from "./word-contracts";
+import { isWordContent, requestsPoster, wordBlockTexts, wordPlainText, type DocumentFormat, type WordBlock, type WordContent, type WordRequirement } from "./word-contracts";
 
 export type WordSource = {
   previous?: WordContent;
@@ -77,7 +77,7 @@ function block(value: unknown, charts: ChartList): WordBlock[] {
   if (!text) return [];
   if (type.startsWith("heading") || type === "title") {
     const level = number(value.level ?? string(value.type).replace(/\D/g, ""), 1, 3);
-    return [{ type: "heading", level: Math.round(level ?? 1) as 1 | 2 | 3, text: text.replace(/\*\*/g, "") }];
+    return [{ type: "heading", level: Math.round(level ?? 1) as 1 | 2 | 3, text: text.replace(/\*\*/g, ""), ...(string(value.align).toLowerCase() === "center" ? { align: "center" as const } : {}) }];
   }
   const align = string(value.align).toLowerCase();
   return [{ type: "paragraph", text, ...(align === "center" || align === "right" || align === "justify" ? { align } : {}) }];
@@ -132,6 +132,12 @@ const CHARTS = [
 ].join(" ");
 const REQUIRED = "The document is about these charts: use every one of them, together with their most important findings.";
 const NO_CHARTS = "There is no chart data, so never use a chart block. Show supplied figures in a table.";
+
+const POSTER = [
+  'The user wants a poster on one page. Set showTitle to false and "fontSize" to 14, begin with a short, strong headline as a level 1 heading, and give every heading and paragraph "align":"center".',
+  "Keep only what a reader of the poster needs: headline, one line that says what it is about, at most five key facts, the offer with its dates and conditions, and what to do next. Use short lines, and a small table only for a few comparable figures.",
+  "sourceText may describe a picture. Use the message and the facts printed in it, never the description itself: no words about its background, its layout, or what a photo or drawing in it looks like.",
+].join(" ");
 
 const REVISE = [
   "previousDocument is the current version in this conversation.",
@@ -273,7 +279,7 @@ export async function writeWordDocument(request: string, source: WordSource, opt
   const required = source.chartsRequired ? [...list.keys()] : [];
   const charts = source.charts?.length ? source.charts.map((item, index) => ({ id: `chart${index + 1}`, title: item.title, description: item.description, type: item.chart.type, findings: item.findings, shares: list.get(`chart${index + 1}`)!.shares })) : undefined;
   if (source.previous) readable(source.previous, list);
-  const system = [formatPrompt(format), list.size ? CHARTS : NO_CHARTS, ...(required.length ? [REQUIRED] : []), ...(source.previous ? [REVISE] : []), ...(options.explicit ? [] : [OTHER])].join(" ");
+  const system = [formatPrompt(format), list.size ? CHARTS : NO_CHARTS, ...(required.length ? [REQUIRED] : []), ...(!source.previous && requestsPoster(request) ? [POSTER] : []), ...(source.previous ? [REVISE] : []), ...(options.explicit ? [] : [OTHER])].join(" ");
   const write = (previous: WordContent | undefined, extra: Record<string, unknown> = {}, correction = "") => requestDeepSeekChatJson({
     subject: `${format === "pdf" ? "PDF" : "Word"} document`, task: "document", disableThinking: true, signal: limit(55_000), system: system + correction,
     input: JSON.stringify({ request: request.slice(0, 4000), currentDate: source.currentDate, ...(charts ? { charts } : {}), ...(previous ? { previousDocument: readable(previous, list) } : {}),

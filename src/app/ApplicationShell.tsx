@@ -2,6 +2,7 @@
 
 import { createContext, Suspense, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
+import { useTranslations } from "next-intl";
 import { usePathname, useSearchParams } from "next/navigation";
 import { CalendarDays, CheckSquare, CircleUserRound, Files, House, LayoutGrid, Menu, Plus, Sparkles, StickyNote, X } from "lucide-react";
 import { getHomeView } from "../lib/home-navigation";
@@ -9,6 +10,7 @@ import { useCloudTasks } from "../lib/tasks/client";
 import { useWorkspaceAccount } from "./workspace/useWorkspaceAccount";
 import { useConversation, type Source } from "./home/useConversation";
 import AccountControl from "./AccountControl";
+import { AccountLanguage } from "./LanguageSwitcher";
 import SiteNavigation from "./SiteNavigation";
 import { CloudReminder } from "./Reminder";
 
@@ -53,12 +55,13 @@ export default function ApplicationShell({ children }: { children: ReactNode }) 
 
 function Session({ children }: { children: ReactNode }) {
   const { owner, account, tasks } = useApplication();
+  const t = useTranslations("shell");
   const path = usePathname();
   const draft = useDraft(owner);
   const home = path === "/home";
   function reset() {
     if (draft.chat.busy) return false;
-    if ((draft.text.trim() || draft.sources.length > 0 || draft.chat.failure) && !window.confirm("Discard your draft or unsaved reply and start a new conversation?")) return false;
+    if ((draft.text.trim() || draft.sources.length > 0 || draft.chat.failure) && !window.confirm(t("discard"))) return false;
     draft.setText("");
     draft.setSources([]);
     draft.chat.reset();
@@ -86,6 +89,7 @@ function Session({ children }: { children: ReactNode }) {
     <div ref={shell} className={application ? "app-shell" + (home ? " app-home" : "") + (chat ? " app-chat" : "") : undefined}>
       {application ? <AppHeader key={path} chat={chat} reset={reset}/> :
         path !== "/login" && account.status !== "loading" && <SiteNavigation/>}
+      {owner && <AccountLanguage owner={owner}/>}
       {application && owner && <CloudReminder tasks={tasks}/>}
       {children}
       {application && <Suspense fallback={null}><Navigation/></Suspense>}
@@ -95,6 +99,7 @@ function Session({ children }: { children: ReactNode }) {
 
 function AppHeader({ chat, reset }: { chat: boolean; reset: () => boolean }) {
   const { owner } = useApplication();
+  const t = useTranslations("shell");
   const { chat: conversation } = useHomeDraft();
   const [account, setAccount] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -103,42 +108,44 @@ function AppHeader({ chat, reset }: { chat: boolean; reset: () => boolean }) {
     dialog.current?.showModal();
   }
   return <header className="app-header">
-    <Link href={owner ? "/home" : "/"} className="brand" aria-label="AIASK home"><span className="brand-mark"><Sparkles size={17}/></span>aiask<span className="brand-dot">.</span></Link>
-    {chat && <button className="app-new" disabled={conversation.busy} onClick={reset}><Plus size={16}/>New conversation</button>}
-    <button aria-label="Account" onClick={() => open(true)}><CircleUserRound/></button>
-    <button aria-label="Menu" onClick={() => open(false)}><Menu/></button>
-    <dialog ref={dialog} className="app-dialog" aria-label={account ? "Account" : "Menu"}>
-      <div><strong>{account ? "Account" : "Menu"}</strong><button aria-label="Close" onClick={() => dialog.current?.close()}><X/></button></div>
+    <Link href={owner ? "/home" : "/"} className="brand" aria-label={t("homeLink")}><span className="brand-mark"><Sparkles size={17}/></span>aiask<span className="brand-dot">.</span></Link>
+    {chat && <button className="app-new" disabled={conversation.busy} onClick={reset}><Plus size={16}/>{t("newConversation")}</button>}
+    <button aria-label={t("account")} onClick={() => open(true)}><CircleUserRound/></button>
+    <button aria-label={t("menu")} onClick={() => open(false)}><Menu/></button>
+    <dialog ref={dialog} className="app-dialog" aria-label={t(account ? "account" : "menu")}>
+      <div><strong>{t(account ? "account" : "menu")}</strong><button aria-label={t("close")} onClick={() => dialog.current?.close()}><X/></button></div>
       {account ? <AccountControl/> : <>
         <Link href="/home" aria-disabled={conversation.busy} onClick={event => {
           if (!reset()) { event.preventDefault(); return; }
           dialog.current?.close();
-        }}>New conversation</Link>
-        <Link href="/workspace?tab=conversations" onClick={() => dialog.current?.close()}>Conversations</Link>
+        }}>{t("newConversation")}</Link>
+        <Link href="/workspace?tab=conversations" onClick={() => dialog.current?.close()}>{t("conversations")}</Link>
       </>}
-      <Link href="/settings" onClick={() => dialog.current?.close()}>Settings · Data &amp; Privacy</Link>
-      {!account && <Link href="/about" onClick={() => dialog.current?.close()}>Help &amp; About</Link>}
+      <Link href="/settings" onClick={() => dialog.current?.close()}>{t("settings")}</Link>
+      {!account && <Link href="/about" onClick={() => dialog.current?.close()}>{t("help")}</Link>}
     </dialog>
   </header>;
 }
 
 function Navigation() {
+  const t = useTranslations("shell");
+  const ui = useTranslations("simple");
   const path = usePathname();
   const params = useSearchParams();
   const active = path === "/" ? getHomeView(params) : path;
   const planner = useRef<HTMLDialogElement>(null);
   return <>
-    <nav className="app-nav" aria-label="Primary">
-      <Link href="/home" aria-current={path === "/home" ? "page" : undefined}><House/>Home</Link>
-      <Link href="/?view=inbox" aria-current={active === "inbox" ? "page" : undefined}><StickyNote/>Notes</Link>
-      <Link href="/?view=documents" aria-current={active === "documents" ? "page" : undefined}><Files/>Files</Link>
-      <button aria-current={active === "calendar" || active === "todos" ? "page" : undefined} onClick={() => planner.current?.showModal()}><CalendarDays/>Planner</button>
-      <Link href="/workspace" aria-current={path === "/workspace" ? "page" : undefined}><LayoutGrid/>Workspace</Link>
+    <nav className="app-nav" aria-label={t("mainNavigation")}>
+      <Link href="/home" aria-current={path === "/home" ? "page" : undefined}><House/>{t("home")}</Link>
+      <Link href="/?view=inbox" aria-current={active === "inbox" ? "page" : undefined}><StickyNote/>{ui("inboxTitle")}</Link>
+      <Link href="/?view=documents" aria-current={active === "documents" ? "page" : undefined}><Files/>{ui("documentsTitle")}</Link>
+      <button aria-current={active === "calendar" || active === "todos" ? "page" : undefined} onClick={() => planner.current?.showModal()}><CalendarDays/>{t("planner")}</button>
+      <Link href="/workspace" aria-current={path === "/workspace" ? "page" : undefined}><LayoutGrid/>{ui("navWorkspace")}</Link>
     </nav>
-    <dialog ref={planner} className="app-dialog" aria-label="Planner">
-      <div><strong>Planner</strong><button aria-label="Close" onClick={() => planner.current?.close()}><X/></button></div>
-      <Link href="/?view=calendar" onClick={() => planner.current?.close()}><CalendarDays/>Calendar</Link>
-      <Link href="/?view=todos" onClick={() => planner.current?.close()}><CheckSquare/>To-do</Link>
+    <dialog ref={planner} className="app-dialog" aria-label={t("planner")}>
+      <div><strong>{t("planner")}</strong><button aria-label={t("close")} onClick={() => planner.current?.close()}><X/></button></div>
+      <Link href="/?view=calendar" onClick={() => planner.current?.close()}><CalendarDays/>{ui("calendarTitle")}</Link>
+      <Link href="/?view=todos" onClick={() => planner.current?.close()}><CheckSquare/>{ui("todosTitle")}</Link>
     </dialog>
   </>;
 }

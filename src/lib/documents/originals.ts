@@ -90,17 +90,27 @@ const TOGETHER = [
   "If the files are unrelated, say briefly what each one is. Never mix up amounts, dates or names of different files, and never add up amounts the question does not ask about.",
 ].join(" ");
 
-/** One answer about several private files. */
+const EARLIER = "The file was attached earlier in this conversation and is supplied again. Answer the latest message from it and from the earlier messages. If the latest message only points to the file, carry out the earlier request it belongs to.";
+
+/** One answer about several private files, or about one that was attached earlier. */
 export async function discussOriginals(supabase: Supabase, userId: string, ids: readonly string[], question: string,
   context?: AIASKContext, history: PartnerFollowUpMessage[] = []) {
   const { sources, files, partial } = await readSeveral(supabase, userId, ids);
   const parts = await fitImages(files.flat());
-  const { answer, model, usage } = await readTwice(() => analyzeParts(parts, question, context, history, true, TOGETHER));
+  const { answer, model, usage } = await readTwice(() => analyzeParts(parts, question, context, history, true, ids.length > 1 ? TOGETHER : EARLIER));
   const names = partial.join(", ");
   const note = names && { zh: `说明：这些文件较长，只读取了开头部分：${names}。需要后面的内容时，请单独添加该文件并写明页码。`,
     de: `Hinweis: Von diesen längeren Dateien wurde nur der Anfang gelesen: ${names}. Füge die Datei für spätere Seiten einzeln an und nenne die Seite.`,
     en: `Note: only the beginning of these longer files was read: ${names}. For later pages, attach that file on its own and name the page.` }[spreadsheetLanguage(question)];
   return { sources, analysis: { answer: note ? `${answer.slice(0, 11_000)}\n\n${note}` : answer, model, usage, notesActions: undefined, plannerChange: undefined } };
+}
+
+/**
+ * Whether a message names the picture that was attached before, or what it shows.
+ * Stricter than for several files, because reading an original again costs points.
+ */
+export function refersToPicture(question: string) {
+  return /(?:这|那|该|此|原)\s*(?:一\s*)?(?:张|幅|个)?\s*(?:图(?![表形标书])|照片|相片|截图|扫描件|附件)|(?<![地企试力意])图\s*(?:上|里|中)|(?:图片|照片|相片|截图|附件)\s*(?:(?:上(?!传)|里|中)|的?\s*(?:内容|文字|信息|数据|字))|\b(?:this|that|the|my)\s+(?:attached\s+|uploaded\s+)?(?:photo|picture|image|screenshot|scan|attachment)\b|\b(?:das|dem|vom|im|diese[smn]?|dieser)\s+(?:foto|bild|screenshot|scan|anhang)\b/iu.test(question);
 }
 
 /** Whether a later message is about the files that were attached together before. */

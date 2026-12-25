@@ -157,6 +157,13 @@ test("Word requests are recognized without taking over chat, reading or other fo
   assert.equal(requestsCurrentFile("下载并翻译成英文"), false);
 });
 
+test("a format named with any verb, and a poster without a format, become a file", () => {
+  for (const q of ["请陈述这张图片上的内容，并用WORD形式展示出来", "请把内容做成一份简单的海报", "我需要一份WORD版的简单海报", "Describe the picture and show it as a Word document",
+    "Beschreibe das Bild und zeig es als Word-Dokument", "Mach daraus ein Plakat", "Create a simple flyer from this"]) assert.equal(classifyWordIntent(q), "write", q);
+  for (const q of ["这张海报上写了什么？", "怎么做海报？", "海报做好了", "把海报做成PPT", "Describe this poster", "明天提醒我做海报", "展示一下我的日历"]) assert.equal(classifyWordIntent(q), null, q);
+  assert.equal(classifyPdfIntent("把图片内容用PDF形式展示出来"), "write");
+});
+
 test("the .docx contains every part, restarts numbering and is reproducible", async () => {
   const content = { title: "Bericht & <Plan>", showTitle: true, language: "de", style: { font: "Arial", fontSize: 12, lineSpacing: 1.5, pageNumbers: true }, blocks: [
     { type: "heading", level: 1, text: "Übersicht" }, { type: "paragraph", text: "Ein **wichtiger** Punkt\nneue Zeile 😀 \u0007中文", align: "justify" },

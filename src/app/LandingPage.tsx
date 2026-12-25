@@ -46,6 +46,7 @@ const ideaSteps = [
 
 export default function LandingPage({ onOpenView, capture }: LandingPageProps) {
   const t = useTranslations("simple");
+  const more = useTranslations();
   const { owner } = useApplication();
   const [tourView, setTourView] = useState<TourView>("home");
   // Without an account the private pages only lead to the sign-in form, so visitors get the examples.
@@ -66,7 +67,7 @@ export default function LandingPage({ onOpenView, capture }: LandingPageProps) {
           <a className="lp-button lp-button-primary" href="#tour">{t("look")} <ArrowRight size={16} /></a>
           <a className="lp-button lp-button-secondary" href="#tools">{t("explore")} <ArrowDown size={15} /></a>
         </div>
-        <ul className="lp-highlights" aria-label="AIASK capabilities">
+        <ul className="lp-highlights" aria-label={more("landing.capabilities")}>
           <li><MessageCircleQuestion size={14} aria-hidden="true" />{t("questions")}</li>
           <li><CheckCheck size={14} aria-hidden="true" />{t("daily")}</li>
           <li><ArrowUpRight size={14} aria-hidden="true" />{t("follow")}</li>
@@ -133,7 +134,7 @@ export default function LandingPage({ onOpenView, capture }: LandingPageProps) {
           </ul>
           <Link className="lp-button lp-button-primary" href={workspaceUrl}>{t("openWorkspace")} <ArrowRight size={16} aria-hidden="true" /></Link>
         </div>
-        <div className="lp-workspace-preview" aria-label="Example of a Workspace follow-up">
+        <div className="lp-workspace-preview" aria-label={more("landing.example")}>
           <div className="lp-workspace-preview-header"><span><Sparkles size={16} aria-hidden="true" />{t("insights")}</span><small>{t("sample")}</small></div>
           <div className="lp-workspace-example-source"><ListTodo size={15} aria-hidden="true" />{t("linked")}</div>
           <h3>{t("quote")}</h3>
@@ -158,7 +159,7 @@ export default function LandingPage({ onOpenView, capture }: LandingPageProps) {
         <span className="lp-eyebrow"><Lightbulb size={15} aria-hidden="true" />{t("driver")}</span>
         <h2 id="lp-idea-title">{t("spark")}<br /><em>{t("sparkNext")}</em></h2>
         <p>{t("captureText")}</p>
-        <ol className="lp-idea-path" aria-label="Develop your idea">
+        <ol className="lp-idea-path" aria-label={more("landing.ideaPath")}>
           {ideaSteps.map(({ title, icon: Icon }, index) => <li key={title}>
             <span className="lp-idea-step-icon"><Icon size={16} aria-hidden="true" /></span>
             <span>{t(title)}</span>
@@ -173,7 +174,7 @@ export default function LandingPage({ onOpenView, capture }: LandingPageProps) {
     <footer className="lp-footer lp-container">
       <HomeLink className="lp-wordmark">AI<span>ASK</span><small>.app</small></HomeLink>
       <span>© {new Date().getFullYear()} AIASK</span>
-      <nav aria-label="Footer"><Link href="/about">{t("aboutUs")}</Link><Link href={workspaceUrl}>{t("workspace")}</Link></nav>
+      <nav aria-label={more("shell.footer")}><Link href="/about">{t("aboutUs")}</Link><Link href={workspaceUrl}>{t("workspace")}</Link></nav>
     </footer>
   </div>;
 }
