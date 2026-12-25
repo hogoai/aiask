@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ChangeEvent, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { createPortal } from "react-dom";
+import { useInterfaceText } from "../../i18n/client";
+import { dateLocales } from "../../i18n/config";
 import { ArrowLeft, ArrowRight, CalendarDays, Camera, Check, Copy, Download, FileText, ImageIcon, ImagePlus, LoaderCircle, Search, Sparkles, Trash2, UploadCloud, X } from "lucide-react";
 import { createClient } from "../../lib/supabase/client";
 import { isSupabaseConfigured } from "../../lib/supabase/config";
@@ -84,6 +86,7 @@ export default function DocumentLibrary({
   authState: "loading" | "ready" | "unavailable";
   onContinueCalendarDraft?: (draft: { title: string; description: string; sourceDocument: { id: string; title: string } }) => void;
 }) {
+  const { tx, say, locale } = useInterfaceText();
   const clientMounted = useSyncExternalStore(subscribeToClientMount, getClientMountSnapshot, getServerMountSnapshot);
   const router = useRouter();
   const fileInput = useRef<HTMLInputElement>(null);
@@ -287,7 +290,7 @@ export default function DocumentLibrary({
       // A title typed by the user, or the date of a photo, is numbered. Other files keep their own names.
       const typed = Boolean(title.trim()) && title.trim() !== captureAutoTitle.current;
       for (const [index, item] of [{ file, id: requestId, photo: captureOrigin === "camera" }, ...moreFiles].entries()) {
-        if (total > 1) setBusyMessage(`Saving file ${index + 1} of ${total}…`);
+        if (total > 1) setBusyMessage(tx("files.savingNumber", { number: index + 1, total: total }));
         const data = await savePrivateCapture(userId, item.file, classification,
           index === 0 ? firstTitle : typed || item.photo ? `${(typed ? firstTitle : localPhotoTitle()).slice(0, 174)} (${index + 1})` : "", noteText, item.id);
         saved++;
@@ -309,9 +312,9 @@ export default function DocumentLibrary({
       if (cameraInput.current) cameraInput.current.value = "";
       if (galleryInput.current) galleryInput.current.value = "";
       setCaptureOpen(false);
-      setNotice(total > 1 ? `Saved ${total} files to your private Files.` : "Saved to your private Files.");
+      setNotice(total > 1 ? tx("files.savedMany", { total: total }) : "Saved to your private Files.");
     } catch (saveError) {
-      setError((saved ? `${saved} of ${total} files were saved. Save again to continue with the rest. ` : "") + errorMessage(saveError, "This capture could not be saved."));
+      setError((saved ? tx("files.savedPart", { saved: saved, total: total }) + " " : "") + errorMessage(saveError, "This capture could not be saved."));
     } finally {
       setSaving(false);
       setBusyMessage("");
@@ -323,9 +326,9 @@ export default function DocumentLibrary({
     event.currentTarget.value = "";
     if (!picked.length) return;
     const wrongType = picked.find(item => !documentMimeType(item));
-    if (wrongType) { setError(`${picked.length > 1 ? `“${wrongType.name}” cannot be saved. ` : ""}Choose a PDF, image, Excel (.xls or .xlsx), or Word (.doc or .docx) file.`); return; }
+    if (wrongType) { setError(tx("files.wrongType", { name: wrongType.name })); return; }
     const wrongSize = picked.find(item => item.size < 1 || item.size > MAX_DOCUMENT_BYTES);
-    if (wrongSize) { setError(`${picked.length > 1 ? `“${wrongSize.name}” cannot be saved. ` : ""}Choose a file larger than 0 bytes and no larger than 10 MB.`); return; }
+    if (wrongSize) { setError(tx("files.wrongSize", { name: wrongSize.name })); return; }
     const adding = addingFiles.current && Boolean(file);
     const extra = (adding ? picked : picked.slice(1)).map(item => ({ file: item, id: crypto.randomUUID(), photo: event.currentTarget.id === "document-camera" }));
     const list = [...(adding ? moreFiles : []), ...extra];
@@ -367,7 +370,7 @@ export default function DocumentLibrary({
   }
 
   async function deleteDocument(document: DocumentRecord) {
-    if (!window.confirm(`Delete “${document.title}” from your private library? This cannot be undone.`)) return;
+    if (!window.confirm(tx("files.confirmDelete", { title: document.title }))) return;
     setError("");
     const client = createClient();
     try {
@@ -508,29 +511,29 @@ export default function DocumentLibrary({
   }
 
   return <main className="documents-page wrap" translate="no">
-    <button className="planner-back" type="button" onClick={() => router.push(userId ? "/home" : "/")}><ArrowLeft size={14}/> Home</button>
+    <button className="planner-back" type="button" onClick={() => router.push(userId ? "/home" : "/")}><ArrowLeft size={14}/> {tx("common.home")}</button>
     <header className="documents-heading">
-      <div><div className="section-kicker">PRIVATE FILES, READY WHEN YOU NEED THEM</div><h1>Files<em>.</em></h1><p>Save a letter, document, or note. Scan and explain it only when you choose. Files that AIASK creates for you are kept here too.</p></div>
-      <button type="button" className="button button-dark" onClick={() => { setError(""); setCaptureOpen(true); }} disabled={!userId || userId !== ownerId}><ImagePlus size={15}/> Quick Capture</button>
+      <div><div className="section-kicker">{tx("files.kicker")}</div><h1>{tx("files.title")}<em>.</em></h1><p>{tx("files.lead")}</p></div>
+      <button type="button" className="button button-dark" onClick={() => { setError(""); setCaptureOpen(true); }} disabled={!userId || userId !== ownerId}><ImagePlus size={15}/> {tx("files.capture")}</button>
     </header>
 
-    {!isSupabaseConfigured() && <div className="documents-message" role="status">Connect Supabase to enable private document storage. Documents are not saved in this browser.</div>}
-    {isSupabaseConfigured() && accountReady && !userId && !error && <div className="documents-message" role="status">Sign in to open your files.</div>}
-    {notice && <div className="documents-message success" role="status"><Check size={15}/>{notice}<button type="button" onClick={() => setNotice("")} aria-label="Dismiss"><X size={14}/></button></div>}
-    {error && <div className="documents-message error" role="alert">{error}<button type="button" onClick={() => setError("")} aria-label="Dismiss"><X size={14}/></button></div>}
+    {!isSupabaseConfigured() && <div className="documents-message" role="status">{tx("files.notConnected")}</div>}
+    {isSupabaseConfigured() && accountReady && !userId && !error && <div className="documents-message" role="status">{tx("files.signIn")}</div>}
+    {notice && <div className="documents-message success" role="status"><Check size={15}/>{say(notice)}<button type="button" onClick={() => setNotice("")} aria-label={tx("common.dismiss")}><X size={14}/></button></div>}
+    {error && <div className="documents-message error" role="alert">{say(error)}<button type="button" onClick={() => setError("")} aria-label={tx("common.dismiss")}><X size={14}/></button></div>}
 
     <section className="documents-panel" aria-labelledby="documents-list-title">
-      <div className="documents-toolbar"><div><div className="section-kicker">YOUR PRIVATE LIBRARY</div><h2 id="documents-list-title">Saved files <span>{counts[filter]}</span></h2></div>
-        <label className="documents-search"><Search size={15}/><span className="sr-only">Search documents</span><input value={query} onChange={event => setQuery(event.target.value)} placeholder="Search your library" /></label>
+      <div className="documents-toolbar"><div><div className="section-kicker">{tx("files.libraryKicker")}</div><h2 id="documents-list-title">{tx("files.saved")} <span>{counts[filter]}</span></h2></div>
+        <label className="documents-search"><Search size={15}/><span className="sr-only">{tx("files.searchLabel")}</span><input value={query} onChange={event => setQuery(event.target.value)} placeholder={tx("files.search")} /></label>
       </div>
-      {userId && userId === ownerId && <div className="documents-filters" role="group" aria-label="Filter files">
-        {(Object.keys(LIBRARY_FILTERS) as LibraryFilter[]).map(key => <button type="button" key={key} aria-pressed={filter === key} onClick={() => setFilter(key)}>{LIBRARY_FILTERS[key]} <span>{counts[key]}</span></button>)}
+      {userId && userId === ownerId && <div className="documents-filters" role="group" aria-label={tx("files.filter")}>
+        {(Object.keys(LIBRARY_FILTERS) as LibraryFilter[]).map(key => <button type="button" key={key} aria-pressed={filter === key} onClick={() => setFilter(key)}>{say(LIBRARY_FILTERS[key])} <span>{counts[key]}</span></button>)}
       </div>}
-      {filter !== "uploaded" && generated.syncing && <p className="documents-sync" role="status">Adding files from earlier conversations…</p>}
-      {filter !== "uploaded" && generated.error && <p className="documents-sync" role="alert">{generated.error}</p>}
-      {libraryLoading ? <p className="documents-empty" role="status">Loading your private library…</p>
-        : filter === "created" && !counts.created ? generated.error || generated.syncing ? null : <div className="documents-empty"><span className="documents-empty-icon"><Sparkles size={21}/></span><h3>No files created yet.</h3><p>Ask AIASK for a Word document, or to turn a receipt or a list into Excel. The file will be saved here.</p></div>
-        : entries.length === 0 ? <div className="documents-empty"><span className="documents-empty-icon"><FileText size={21}/></span><h3>{counts[filter] ? "No documents match this search." : "Your private library is ready."}</h3><p>{counts[filter] ? "Try another search." : "Capture a letter, photo, Excel or Word file, or Note & Idea to get started."}</p>{userId === ownerId && userId && <button type="button" className="button button-outline-light" onClick={() => setCaptureOpen(true)}>Start a Quick Capture <ArrowRight size={14}/></button>}</div>
+      {filter !== "uploaded" && generated.syncing && <p className="documents-sync" role="status">{tx("files.addingEarlier")}</p>}
+      {filter !== "uploaded" && generated.error && <p className="documents-sync" role="alert">{say(generated.error)}</p>}
+      {libraryLoading ? <p className="documents-empty" role="status">{tx("files.loadingLibrary")}</p>
+        : filter === "created" && !counts.created ? generated.error || generated.syncing ? null : <div className="documents-empty"><span className="documents-empty-icon"><Sparkles size={21}/></span><h3>{tx("files.noneCreated")}</h3><p>{tx("files.noneCreatedHint")}</p></div>
+        : entries.length === 0 ? <div className="documents-empty"><span className="documents-empty-icon"><FileText size={21}/></span><h3>{counts[filter] ? tx("files.noMatch") : tx("files.ready")}</h3><p>{counts[filter] ? tx("files.tryOther") : tx("files.readyHint")}</p>{userId === ownerId && userId && <button type="button" className="button button-outline-light" onClick={() => setCaptureOpen(true)}>{tx("files.start")} <ArrowRight size={14}/></button>}</div>
         : <div className="documents-list">{entries.map(({ document, group }) => {
           if (group) return <GeneratedFileItem key={group.latest.familyId} group={group} onDelete={removeGenerated} onRename={generated.rename} />;
           const explanation = explanations[document.id];
@@ -539,87 +542,87 @@ export default function DocumentLibrary({
           const canExtract = supportsDocumentTextExtraction(document.mime_type, document.file_name);
           const needsWordConversion = isLegacyWordDocument(document.mime_type, document.file_name);
           return <article className="document-item" key={document.id}>
-            <button type="button" className="document-open" onClick={() => void openPreview(document)} aria-label={`Preview ${document.title}`}>
+            <button type="button" className="document-open" onClick={() => void openPreview(document)} aria-label={tx("files.previewOf", { title: document.title })}>
               <span className="document-icon">{document.mime_type?.startsWith("image/") ? <ImagePlus size={18}/> : <FileText size={18}/>}</span>
-              <span className="document-copy"><strong>{document.title}</strong><span>{document.classification} · {document.created_at ? new Intl.DateTimeFormat("en", { dateStyle: "medium" }).format(new Date(document.created_at)) : ""}</span><small>{document.file_name ?? "Text note"} · {readableSize(document.byte_size)}</small></span>
+              <span className="document-copy"><strong>{document.title}</strong><span>{say(document.classification)} · {document.created_at ? new Intl.DateTimeFormat(dateLocales[locale], { dateStyle: "medium" }).format(new Date(document.created_at)) : ""}</span><small>{document.file_name ? `${document.file_name} · ${readableSize(document.byte_size)}` : tx("files.textNote")}</small></span>
               <ArrowRight size={15} aria-hidden="true" />
             </button>
             <div className="document-actions">
-              {document.storage_path && needsWordConversion && <p className="document-extraction-hint" role="note">Legacy .doc files can’t be extracted here. Save as .docx or PDF to use text extraction and AI explanation.</p>}
-              {document.storage_path && <button type="button" onClick={() => void openPreview(document)}><ImageIcon size={13}/><span>View original</span></button>}
-              {document.storage_path && canExtract && <button type="button" onClick={() => void extractText(document)} disabled={extractionStatus?.id === document.id || explainBusyId === document.id}><Search size={13}/><span>{extractionStatus?.id === document.id ? extractionStatus.message : extraction ? "Text extracted" : "Extract text"}</span></button>}
-              {document.storage_path && canExtract && <button type="button" onClick={() => void explainDocument(document)} disabled={explainBusyId === document.id || extractionStatus?.id === document.id}>{explainBusyId === document.id ? <LoaderCircle className="documents-spinner" size={13}/> : <Sparkles size={13}/>}<span>Explain with AI</span></button>}
-              {document.storage_path && canExtract && <button type="button" onClick={() => discussWithTeam(document)}><Sparkles size={13}/><span>Discuss in AI Partner</span></button>}
-              <button type="button" className="document-delete" onClick={() => void deleteDocument(document)}><Trash2 size={13}/><span>Delete</span></button>
+              {document.storage_path && needsWordConversion && <p className="document-extraction-hint" role="note">{tx("files.legacyDoc")}</p>}
+              {document.storage_path && <button type="button" onClick={() => void openPreview(document)}><ImageIcon size={13}/><span>{tx("files.viewOriginal")}</span></button>}
+              {document.storage_path && canExtract && <button type="button" onClick={() => void extractText(document)} disabled={extractionStatus?.id === document.id || explainBusyId === document.id}><Search size={13}/><span>{extractionStatus?.id === document.id ? extractionStatus.message : extraction ? tx("files.extracted") : tx("files.extract")}</span></button>}
+              {document.storage_path && canExtract && <button type="button" onClick={() => void explainDocument(document)} disabled={explainBusyId === document.id || extractionStatus?.id === document.id}>{explainBusyId === document.id ? <LoaderCircle className="documents-spinner" size={13}/> : <Sparkles size={13}/>}<span>{tx("files.explain")}</span></button>}
+              {document.storage_path && canExtract && <button type="button" onClick={() => discussWithTeam(document)}><Sparkles size={13}/><span>{tx("files.discuss")}</span></button>}
+              <button type="button" className="document-delete" onClick={() => void deleteDocument(document)}><Trash2 size={13}/><span>{tx("common.delete")}</span></button>
             </div>
-            {document.storage_path && canExtract && <small className="document-sharing">Explain with AI sends this file’s images, up to four PDF pages with text, or extracted Office text to DeepSeek, a third-party AI service. Only share content you may disclose.</small>}
-            {extraction && <details className="document-extracted"><summary>{extraction.method} · Show extracted text</summary><pre>{extraction.text}</pre></details>}
-            {explanation && <div className="document-explanation"><div className="document-explanation-title"><Sparkles size={14}/>AI Partner</div><p>{explanation.perspective}</p>
+            {document.storage_path && canExtract && <small className="document-sharing">{tx("files.explainPrivacy")}</small>}
+            {extraction && <details className="document-extracted"><summary>{tx("files.showText", { method: extraction.method })}</summary><pre>{extraction.text}</pre></details>}
+            {explanation && <div className="document-explanation"><div className="document-explanation-title"><Sparkles size={14}/>{tx("common.partner")}</div><p>{explanation.perspective}</p>
               {Object.keys(explanation.fields).length > 0 && <dl className="document-fields">{Object.entries(explanation.fields).map(([field, value]) => <div key={field}><dt>{field}</dt><dd>{value}</dd></div>)}</dl>}
-              {explanation.questions.length > 0 && <div><strong>Questions to check</strong><ul>{explanation.questions.map((item, index) => <li key={`${index}-${item}`}>{item}</li>)}</ul></div>}
-              {explanation.risks.length > 0 && <div><strong>Uncertainties</strong><ul>{explanation.risks.map((item, index) => <li key={`${index}-${item}`}>{item}</li>)}</ul></div>}
-              {titleSuggestion && <div className="document-title-suggestion"><div><strong>Suggested title</strong><span>{titleSuggestion}</span><small>Your saved title is unchanged.</small></div><button type="button" onClick={() => void copySuggestedTitle(titleSuggestion)}><Copy size={13}/>Copy title</button></div>}
-              <div className="document-next-step"><strong>AI Partner</strong><p>Ask about this file. Each question shares the selected source with DeepSeek. For later PDF pages, specify a page number.</p></div>
-              {explanation.hasSuggestion && explanation.nextStep && !dismissedSuggestions.includes(suggestionKey(document.id, explanation.nextStep)) && <div className="document-next-step"><strong>Suggested next step</strong><p>{explanation.nextStep}</p><div><button type="button" onClick={() => sendToPlanner(document, explanation.nextStep, "todos")}>Create To-do</button><button type="button" onClick={() => sendToPlanner(document, explanation.nextStep, "calendar")}><CalendarDays size={13}/>Add to Calendar</button><button type="button" onClick={() => sendToPlanner(document, explanation.nextStep, "link")}>Link existing task</button><button type="button" onClick={() => dismissSuggestion(document, explanation.nextStep)}>Dismiss suggestion</button></div><small>Review and edit the details in the planner. Nothing is created until you submit the form. Dates and reminders are left for you to choose.</small></div>}
+              {explanation.questions.length > 0 && <div><strong>{tx("files.questions")}</strong><ul>{explanation.questions.map((item, index) => <li key={`${index}-${item}`}>{item}</li>)}</ul></div>}
+              {explanation.risks.length > 0 && <div><strong>{tx("files.uncertain")}</strong><ul>{explanation.risks.map((item, index) => <li key={`${index}-${item}`}>{item}</li>)}</ul></div>}
+              {titleSuggestion && <div className="document-title-suggestion"><div><strong>{tx("files.suggestedTitle")}</strong><span>{titleSuggestion}</span><small>{tx("files.titleUnchanged")}</small></div><button type="button" onClick={() => void copySuggestedTitle(titleSuggestion)}><Copy size={13}/>{tx("files.copyTitle")}</button></div>}
+              <div className="document-next-step"><strong>{tx("common.partner")}</strong><p>{tx("files.askHint")}</p></div>
+              {explanation.hasSuggestion && explanation.nextStep && !dismissedSuggestions.includes(suggestionKey(document.id, explanation.nextStep)) && <div className="document-next-step"><strong>{tx("files.nextStep")}</strong><p>{explanation.nextStep}</p><div><button type="button" onClick={() => sendToPlanner(document, explanation.nextStep, "todos")}>{tx("files.createTodo")}</button><button type="button" onClick={() => sendToPlanner(document, explanation.nextStep, "calendar")}><CalendarDays size={13}/>{tx("files.addCalendar")}</button><button type="button" onClick={() => sendToPlanner(document, explanation.nextStep, "link")}>{tx("files.linkTask")}</button><button type="button" onClick={() => dismissSuggestion(document, explanation.nextStep)}>{tx("files.dismissSuggestion")}</button></div><small>{tx("files.suggestionHint")}</small></div>}
             </div>}
           </article>;
         })}</div>}
     </section>
 
     {clientMounted && captureOpen && userId === ownerId && createPortal(<div className="modal-backdrop documents-modal-backdrop" onClick={() => !saving && setCaptureOpen(false)}><section className="documents-capture-modal" role="dialog" aria-modal="true" aria-labelledby="documents-capture-title" onClick={event => event.stopPropagation()}>
-      <button type="button" className="modal-close" onClick={() => !saving && setCaptureOpen(false)} aria-label="Close"><X size={18}/></button>
-      <span className="modal-symbol"><UploadCloud size={20}/></span><div className="section-kicker">QUICK CAPTURE · FILES</div><h2 id="documents-capture-title">Save it for when you need it.</h2><p className="modal-copy">Take a photo, choose an image, or upload a file. You can explain it with AI later.</p>
+      <button type="button" className="modal-close" onClick={() => !saving && setCaptureOpen(false)} aria-label={tx("common.close")}><X size={18}/></button>
+      <span className="modal-symbol"><UploadCloud size={20}/></span><div className="section-kicker">{tx("files.captureKicker")}</div><h2 id="documents-capture-title">{tx("files.captureTitle")}</h2><p className="modal-copy">{tx("files.captureLead")}</p>
       <form id="document-capture-form" onSubmit={saveCapture}>
         {!file ? <>
-          <div className="documents-file-choices" role="group" aria-label="Choose a capture source">
-            <button type="button" onClick={() => { addingFiles.current = false; cameraInput.current?.click(); }} disabled={saving}><Camera size={17}/>Camera</button>
-            <button type="button" onClick={() => { addingFiles.current = false; galleryInput.current?.click(); }} disabled={saving}><ImageIcon size={17}/>Gallery</button>
-            <button type="button" onClick={() => { addingFiles.current = false; fileInput.current?.click(); }} disabled={saving}><UploadCloud size={17}/>Upload files</button>
+          <div className="documents-file-choices" role="group" aria-label={tx("files.chooseSource")}>
+            <button type="button" onClick={() => { addingFiles.current = false; cameraInput.current?.click(); }} disabled={saving}><Camera size={17}/>{tx("files.camera")}</button>
+            <button type="button" onClick={() => { addingFiles.current = false; galleryInput.current?.click(); }} disabled={saving}><ImageIcon size={17}/>{tx("files.gallery")}</button>
+            <button type="button" onClick={() => { addingFiles.current = false; fileInput.current?.click(); }} disabled={saving}><UploadCloud size={17}/>{tx("files.upload")}</button>
           </div>
-          <small className="documents-capture-hint">Camera prefers the rear camera on mobile. If camera capture is unavailable, choose an image file.</small>
+          <small className="documents-capture-hint">{tx("files.cameraHint")}</small>
         </> : <div className="documents-file-preview">
           {file.type.startsWith("image/") && filePreviewUrl
-            ? <PrivateDocumentImage src={filePreviewUrl} alt={`Preview of ${safeFileName(file.name)}`} />
+            ? <PrivateDocumentImage src={filePreviewUrl} alt={tx("files.previewOf", { title: safeFileName(file.name) })} />
             : <span className="documents-file-preview-icon"><FileText size={23}/></span>}
           <div className="documents-file-preview-meta"><strong>{safeFileName(file.name)}</strong><small>{readableSize(file.size)}</small></div>
-          {!moreFiles.length && file.type.startsWith("image/") && <button type="button" onClick={() => { addingFiles.current = false; cameraInput.current?.click(); }} disabled={saving}><Camera size={15}/>Retake</button>}
-          {!moreFiles.length && <button type="button" onClick={() => { addingFiles.current = false; (file.type.startsWith("image/") ? galleryInput : fileInput).current?.click(); }} disabled={saving}><UploadCloud size={15}/>{file.type.startsWith("image/") ? "Replace" : "Replace file"}</button>}
-          <button type="button" className="documents-remove-file" onClick={removeCaptureFile} disabled={saving}><X size={15}/>{moreFiles.length ? "Remove all" : "Remove"}</button>
-          {moreFiles.length > 0 && <ul className="documents-more-files" aria-label="More files to save">{moreFiles.map(item => <li key={item.id}>
+          {!moreFiles.length && file.type.startsWith("image/") && <button type="button" onClick={() => { addingFiles.current = false; cameraInput.current?.click(); }} disabled={saving}><Camera size={15}/>{tx("files.retake")}</button>}
+          {!moreFiles.length && <button type="button" onClick={() => { addingFiles.current = false; (file.type.startsWith("image/") ? galleryInput : fileInput).current?.click(); }} disabled={saving}><UploadCloud size={15}/>{file.type.startsWith("image/") ? tx("files.replace") : tx("files.replaceFile")}</button>}
+          <button type="button" className="documents-remove-file" onClick={removeCaptureFile} disabled={saving}><X size={15}/>{moreFiles.length ? tx("files.removeAll") : tx("files.removeOne")}</button>
+          {moreFiles.length > 0 && <ul className="documents-more-files" aria-label={tx("files.moreToSave")}>{moreFiles.map(item => <li key={item.id}>
             <span>{safeFileName(item.file.name)}</span><small>{readableSize(item.file.size)}</small>
-            <button type="button" aria-label={`Remove ${safeFileName(item.file.name)}`} onClick={() => setMoreFiles(list => list.filter(other => other.id !== item.id))} disabled={saving}><X size={14}/></button>
+            <button type="button" aria-label={tx("files.removeNamed", { name: safeFileName(item.file.name) })} onClick={() => setMoreFiles(list => list.filter(other => other.id !== item.id))} disabled={saving}><X size={14}/></button>
           </li>)}</ul>}
           <div className="documents-add-files">
-            {captureOrigin === "camera" && <button type="button" onClick={() => { addingFiles.current = true; cameraInput.current?.click(); }} disabled={saving}><Camera size={15}/>Take another photo</button>}
-            <button type="button" onClick={() => { addingFiles.current = true; fileInput.current?.click(); }} disabled={saving}><UploadCloud size={15}/>Add more files</button>
+            {captureOrigin === "camera" && <button type="button" onClick={() => { addingFiles.current = true; cameraInput.current?.click(); }} disabled={saving}><Camera size={15}/>{tx("files.anotherPhoto")}</button>}
+            <button type="button" onClick={() => { addingFiles.current = true; fileInput.current?.click(); }} disabled={saving}><UploadCloud size={15}/>{tx("files.addMore")}</button>
           </div>
         </div>}
         <input ref={fileInput} className="documents-picker-input" id="document-file" type="file" multiple accept="application/pdf,image/jpeg,image/png,image/webp,.doc,.docx,.xls,.xlsx" onChange={handleFileSelection} tabIndex={-1} aria-hidden="true" disabled={saving} />
         <input ref={galleryInput} className="documents-picker-input" id="document-gallery" type="file" multiple accept="image/*" onChange={handleFileSelection} tabIndex={-1} aria-hidden="true" disabled={saving} />
         <input ref={cameraInput} className="documents-picker-input" id="document-camera" type="file" accept="image/*" capture="environment" onChange={handleFileSelection} tabIndex={-1} aria-hidden="true" disabled={saving} />
-        <details className="documents-capture-classification"><summary>Classification · optional</summary>
-          <label htmlFor="document-classification">Document classification</label><select id="document-classification" value={classification} onChange={event => setClassification(event.target.value as DocumentClassification)}>{DOCUMENT_CLASSIFICATIONS.map(value => <option key={value} value={value}>{value}</option>)}</select>
-          <small>Saved to Files by default. Choose Note &amp; Idea to save text only.</small>
+        <details className="documents-capture-classification"><summary>{tx("files.classification")}</summary>
+          <label htmlFor="document-classification">{tx("files.classificationLabel")}</label><select id="document-classification" value={classification} onChange={event => setClassification(event.target.value as DocumentClassification)}>{DOCUMENT_CLASSIFICATIONS.map(value => <option key={value} value={value}>{say(value)}</option>)}</select>
+          <small>{tx("files.classificationHint")}</small>
         </details>
-        <label htmlFor="document-title">Title <span>Optional</span></label><input id="document-title" maxLength={180} value={title} onChange={event => { setTitle(event.target.value); if (event.target.value.trim() !== captureAutoTitle.current) captureAutoTitle.current = null; }} placeholder="Give this capture a useful name" />
-        <label htmlFor="document-note">Note or context <span>Optional</span></label><textarea id="document-note" maxLength={4000} value={noteText} onChange={event => setNoteText(event.target.value)} placeholder="Add a short note for later…" rows={5}/>
-        <p className="documents-privacy-note">Files stay in private storage. Text extraction runs on this device; AI analysis shares selected content with DeepSeek only when requested.</p>
-        {!accountReady && <p className="documents-auth-help" role="status">Checking your sign-in…</p>}
-        {accountReady && (!userId || userId !== ownerId) && !error && isSupabaseConfigured() && <div className="documents-auth-help" role="status"><p>Sign in to save this capture. After signing in, choose the file again.</p><button type="button" onClick={() => router.push(`/login?next=${encodeURIComponent("/?view=documents&captureDocument=1")}`)}>Sign in to continue <ArrowRight size={13}/></button></div>}
-        {error && <p className="storage-error" role="alert">{error}</p>}
+        <label htmlFor="document-title">{tx("common.title")} <span>{tx("common.optional")}</span></label><input id="document-title" maxLength={180} value={title} onChange={event => { setTitle(event.target.value); if (event.target.value.trim() !== captureAutoTitle.current) captureAutoTitle.current = null; }} placeholder={tx("files.titleHint")} />
+        <label htmlFor="document-note">{tx("files.note")} <span>{tx("common.optional")}</span></label><textarea id="document-note" maxLength={4000} value={noteText} onChange={event => setNoteText(event.target.value)} placeholder={tx("files.noteHint")} rows={5}/>
+        <p className="documents-privacy-note">{tx("files.privacy")}</p>
+        {!accountReady && <p className="documents-auth-help" role="status">{tx("files.checkingSignIn")}</p>}
+        {accountReady && (!userId || userId !== ownerId) && !error && isSupabaseConfigured() && <div className="documents-auth-help" role="status"><p>{tx("files.signInToSave")}</p><button type="button" onClick={() => router.push(`/login?next=${encodeURIComponent("/?view=documents&captureDocument=1")}`)}>{tx("files.signInContinue")} <ArrowRight size={13}/></button></div>}
+        {error && <p className="storage-error" role="alert">{say(error)}</p>}
       </form>
-      <div className="form-foot"><span>Maximum file size: 10 MB.</span><button className="button button-dark" type="submit" form="document-capture-form" disabled={saving || !userId || userId !== ownerId || (!file && (classification !== "Note & Idea" || !noteText.trim())) || Boolean(file && (!documentMimeType(file) || file.size < 1 || file.size > MAX_DOCUMENT_BYTES))}>{saving ? busyMessage || "Saving…" : moreFiles.length ? `Save ${moreFiles.length + 1} files` : "Save capture"}<ArrowRight size={14}/></button></div>
+      <div className="form-foot"><span>{tx("files.maxSize")}</span><button className="button button-dark" type="submit" form="document-capture-form" disabled={saving || !userId || userId !== ownerId || (!file && (classification !== "Note & Idea" || !noteText.trim())) || Boolean(file && (!documentMimeType(file) || file.size < 1 || file.size > MAX_DOCUMENT_BYTES))}>{saving ? say(busyMessage) || tx("common.saving") : moreFiles.length ? tx("files.saveMany", { count: moreFiles.length + 1 }) : tx("files.save")}<ArrowRight size={14}/></button></div>
     </section></div>, document.body)}
 
-    {currentPreview && <div className="modal-backdrop" onClick={closePreview}><section className="document-preview-modal" role="dialog" aria-modal="true" aria-label={`Preview ${currentPreview.document.title}`} onClick={event => event.stopPropagation()}>
-      <header><div><div className="section-kicker">{currentPreview.document.classification}</div><h2>{currentPreview.document.title}</h2></div><div className="document-preview-header-actions">
-        {isOfficeDocumentMimeType(currentPreview.document.mime_type) && currentPreview.url && <a className="button button-outline-light" href={currentPreview.url} download={currentPreview.document.file_name ?? currentPreview.document.title}><Download size={14}/>Download original</a>}
-        <button type="button" onClick={closePreview} aria-label="Close preview"><X size={18}/></button>
+    {currentPreview && <div className="modal-backdrop" onClick={closePreview}><section className="document-preview-modal" role="dialog" aria-modal="true" aria-label={tx("files.previewOf", { title: currentPreview.document.title })} onClick={event => event.stopPropagation()}>
+      <header><div><div className="section-kicker">{say(currentPreview.document.classification)}</div><h2>{currentPreview.document.title}</h2></div><div className="document-preview-header-actions">
+        {isOfficeDocumentMimeType(currentPreview.document.mime_type) && currentPreview.url && <a className="button button-outline-light" href={currentPreview.url} download={currentPreview.document.file_name ?? currentPreview.document.title}><Download size={14}/>{tx("files.download")}</a>}
+        <button type="button" onClick={closePreview} aria-label={tx("files.closePreview")}><X size={18}/></button>
       </div></header>
       {currentPreview.document.note_text && <p className="document-preview-note">{currentPreview.document.note_text}</p>}
       {currentPreview.url && currentPreview.document.mime_type?.startsWith("image/") && <PrivateDocumentImage src={currentPreview.url} alt={currentPreview.document.title} />}
-      {currentPreview.url && currentPreview.document.mime_type === "application/pdf" && <iframe title={`PDF preview: ${currentPreview.document.title}`} src={currentPreview.url} />}
-      {isOfficeDocumentMimeType(currentPreview.document.mime_type) && currentPreview.loading && <div className="document-local-preview-status" role="status"><LoaderCircle className="documents-spinner" size={17}/><span>{(currentPreview.document.byte_size ?? 0) > 5 * 1024 * 1024 ? "Large Office file over 5 MB. Downloading it for a local preview may take a moment…" : "Downloading the private file to this browser for local preview…"}</span></div>}
+      {currentPreview.url && currentPreview.document.mime_type === "application/pdf" && <iframe title={tx("files.pdfPreview", { title: currentPreview.document.title })} src={currentPreview.url} />}
+      {isOfficeDocumentMimeType(currentPreview.document.mime_type) && currentPreview.loading && <div className="document-local-preview-status" role="status"><LoaderCircle className="documents-spinner" size={17}/><span>{(currentPreview.document.byte_size ?? 0) > 5 * 1024 * 1024 ? tx("files.largeOffice") : tx("files.loadingOffice")}</span></div>}
       {currentPreview.file && !currentPreview.renderFailed && <OfficeDocumentPreview
         key={currentPreview.document.id}
         file={currentPreview.file}
@@ -631,9 +634,9 @@ export default function DocumentLibrary({
         <p>{isLegacyWordDocument(currentPreview.document.mime_type, currentPreview.document.file_name)
           ? "Save a copy as .docx or PDF to preview it online."
           : "This Office file could not be displayed in the browser. You can download the original file and open it in a compatible app."}</p>
-        {currentPreview.failureMessage && !isLegacyWordDocument(currentPreview.document.mime_type, currentPreview.document.file_name) && <small>{currentPreview.failureMessage}</small>}
+        {currentPreview.failureMessage && !isLegacyWordDocument(currentPreview.document.mime_type, currentPreview.document.file_name) && <small>{say(currentPreview.failureMessage)}</small>}
       </div>}
-      {!currentPreview.document.storage_path && !currentPreview.url && <p>This Note &amp; Idea contains text only.</p>}
+      {!currentPreview.document.storage_path && !currentPreview.url && <p>{tx("files.textOnly")}</p>}
     </section></div>}
   </main>;
 }

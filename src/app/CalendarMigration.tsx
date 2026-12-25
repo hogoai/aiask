@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useInterfaceText } from "../i18n/client";
 import { ArrowRight, Check, LoaderCircle, ShieldCheck, X } from "lucide-react";
 import { PLANNER_KEY } from "../lib/workspace/browser-records";
 import { inspectLocalCalendarSnapshot, type InspectedLegacyCalendarEvent } from "../lib/calendar/import-contracts";
@@ -23,11 +24,11 @@ function subscribe(listener: () => void) {
   return () => { window.removeEventListener("storage", onStorage); window.removeEventListener(CHANGE_EVENT, listener); };
 }
 function statusLabel(status: string) {
-  if (status === "ready") return "Ready";
-  if (status === "retry") return "Retry";
-  if (status === "already_imported") return "Already imported";
-  if (status === "conflict") return "Conflict";
-  return "Needs review";
+  if (status === "ready") return "ready";
+  if (status === "retry") return "retry";
+  if (status === "already_imported") return "done";
+  if (status === "conflict") return "conflict";
+  return "review";
 }
 function issueLabel(code: string | null) {
   const labels: Record<string, string> = {
@@ -51,6 +52,7 @@ function keyFor(userId: string, value: string, retry: number) {
 const EMPTY = { totalCount: 0, invalidCount: 0, conflictCount: 0, unreadable: false, records: [] as InspectedLegacyCalendarEvent[] };
 
 export default function CalendarMigration({ userId, onImported }: { userId: string; onImported: () => Promise<void> }) {
+  const { tx, say } = useInterfaceText();
   const rawSnapshot = useSyncExternalStore(subscribe, snapshot, serverSnapshot);
   const local = useMemo(() => rawSnapshot === UNAVAILABLE ? { ...EMPTY, unreadable: true } : inspectLocalCalendarSnapshot(rawSnapshot, userId), [rawSnapshot, userId]);
   const [open, setOpen] = useState(false);
@@ -96,7 +98,7 @@ export default function CalendarMigration({ userId, onImported }: { userId: stri
   }, [local.records, loading, preview]);
   const candidates = useMemo(() => local.records.filter(record => record.status === "ready"
     && (preview?.statuses[record.sourceRecordId]?.status === "ready" || preview?.statuses[record.sourceRecordId]?.status === "retry")), [local.records, preview]);
-  const recipient = preview?.accountEmail || preview?.userId || "your signed-in account";
+  const recipient = preview?.accountEmail || preview?.userId || tx("migration.signedInAccount");
   const unownedCount = local.records.filter(record => record.owner === "unowned").length;
 
   if (!userId || (local.totalCount === 0 && !local.unreadable)) return null;
@@ -130,55 +132,56 @@ export default function CalendarMigration({ userId, onImported }: { userId: stri
   }
 
   return <>
-    <aside className="notes-migration-banner" aria-label="Local Calendar import">
+    <aside className="notes-migration-banner" aria-label={tx("migration.eventsLabel")}>
       <div className="notes-migration-icon"><ShieldCheck size={17}/></div>
       <div className="notes-migration-copy">
-        <b>{local.unreadable ? "Browser Calendar storage is unavailable" : local.totalCount + " local Calendar event" + (local.totalCount === 1 ? "" : "s") + " found in this browser"}</b>
-        <span>Calendar events stay here until you review and confirm an import. Task deadline projections are excluded.</span>
+        <b>{local.unreadable ? tx("migration.eventsNoStorage") : tx("migration.eventsFound", { count: local.totalCount })}</b>
+        <span>{tx("migration.eventsSeparate")}</span>
       </div>
-      <button type="button" className="notes-migration-open" onClick={() => { setOpen(true); setError(""); }}>Review local events <ArrowRight size={14}/></button>
+      <button type="button" className="notes-migration-open" onClick={() => { setOpen(true); setError(""); }}>{tx("migration.eventsOpen")} <ArrowRight size={14}/></button>
     </aside>
-    {previewError && !open && <p className="notes-migration-error" role="alert">{previewError} <button type="button" onClick={() => setRetry(value => value + 1)}>Retry preview</button></p>}
+    {previewError && !open && <p className="notes-migration-error" role="alert">{say(previewError)} <button type="button" onClick={() => setRetry(value => value + 1)}>{tx("migration.retryPreview")}</button></p>}
     {open && <div className="modal-backdrop notes-migration-backdrop" onClick={() => !busy && setOpen(false)}>
       <section className="notes-migration-modal" role="dialog" aria-modal="true" aria-labelledby="calendar-migration-title" onClick={event => event.stopPropagation()}>
-        <button type="button" className="notes-migration-close" aria-label="Close" disabled={busy} onClick={() => setOpen(false)}><X size={17}/></button>
-        <div className="section-kicker">LOCAL DATA REVIEW</div>
-        <h2 id="calendar-migration-title">Review browser Calendar events.</h2>
-        <p className="notes-migration-lead">These events are saved only in this browser. Review the destination and import status first. Nothing is sent until you confirm.</p>
+        <button type="button" className="notes-migration-close" aria-label={tx("common.close")} disabled={busy} onClick={() => setOpen(false)}><X size={17}/></button>
+        <div className="section-kicker">{tx("migration.kicker")}</div>
+        <h2 id="calendar-migration-title">{tx("migration.eventsTitle")}</h2>
+        <p className="notes-migration-lead">{tx("migration.eventsLead")}</p>
         <dl className="notes-migration-counts">
-          <div><dt>Local events</dt><dd>{local.totalCount}</dd></div>
-          <div><dt>Ready to import</dt><dd>{loading ? "—" : counts.ready}</dd></div>
-          <div><dt>Failed imports to retry</dt><dd>{loading ? "—" : counts.retry}</dd></div>
-          <div><dt>Already imported</dt><dd>{loading ? "—" : counts.already}</dd></div>
-          <div><dt>Invalid or conflicting</dt><dd>{counts.review + counts.conflicts}</dd></div>
+          <div><dt>{tx("migration.eventsLocal")}</dt><dd>{local.totalCount}</dd></div>
+          <div><dt>{tx("migration.ready")}</dt><dd>{loading ? "—" : counts.ready}</dd></div>
+          <div><dt>{tx("migration.failed")}</dt><dd>{loading ? "—" : counts.retry}</dd></div>
+          <div><dt>{tx("migration.already")}</dt><dd>{loading ? "—" : counts.already}</dd></div>
+          <div><dt>{tx("migration.conflicting")}</dt><dd>{counts.review + counts.conflicts}</dd></div>
         </dl>
-        <p className="notes-migration-recipient">Destination account: <b>{recipient}</b></p>
-        {unownedCount > 0 && <p className="notes-migration-privacy">{unownedCount} event(s) have no stored account owner. Confirming explicitly copies eligible events to {recipient}.</p>}
-        {local.conflictCount > 0 && <p className="notes-migration-privacy">{local.conflictCount} event(s) have another account owner, duplicate IDs, or invalid ownership. They remain local for review.</p>}
-        {local.unreadable && <p className="notes-migration-error" role="alert">The local planner data could not be read safely. It has not been changed or sent.</p>}
+        <p className="notes-migration-recipient">{tx("migration.destination")} <b>{recipient}</b></p>
+        {unownedCount > 0 && <p className="notes-migration-privacy">{tx("migration.eventsUnowned", { count: unownedCount, account: recipient })}</p>}
+        {local.conflictCount > 0 && <p className="notes-migration-privacy">{tx("migration.eventsOther", { count: local.conflictCount })}</p>}
+        {local.unreadable && <p className="notes-migration-error" role="alert">{tx("migration.unsafe")}</p>}
         {local.records.length > 0 && <div className="notes-migration-record-preview">
-          <b>Local Calendar review</b>
+          <b>{tx("migration.eventsReview")}</b>
           <ul>{local.records.slice(0, 5).map(record => {
-            const state = record.status !== "ready" ? "Needs review" : loading ? "Checking…" : statusLabel(preview?.statuses[record.sourceRecordId]?.status ?? "needs_review");
+            const state = record.status === "ready" && loading ? tx("migration.checking")
+              : tx(`migration.status.${statusLabel(record.status === "ready" ? preview?.statuses[record.sourceRecordId]?.status ?? "needs_review" : "needs_review")}`);
             const reason = record.status !== "ready" ? issueLabel(record.reason) : loading ? null : issueLabel(preview?.statuses[record.sourceRecordId]?.issueCode ?? null);
-            return <li key={record.sourceRecordId}><span><strong>{state}</strong><small>{record.title || "Untitled local event"}</small>{reason && <small className="notes-migration-review-reason">{reason}</small>}</span></li>;
+            return <li key={record.sourceRecordId}><span><strong>{state}</strong><small>{record.title || tx("migration.untitledEvent")}</small>{reason && <small className="notes-migration-review-reason">{say(reason)}</small>}</span></li>;
           })}</ul>
-          {local.records.length > 5 && <small>And {local.records.length - 5} more local event(s).</small>}
+          {local.records.length > 5 && <small>{tx("migration.eventsMore", { count: local.records.length - 5 })}</small>}
         </div>}
-        <p className="notes-migration-privacy">Import creates a cloud copy. It does not delete or rewrite local Calendar events or linked tasks. Calendar deadlines are never imported as separate events.</p>
-        {error && <p className="notes-migration-error" role="alert">{error}</p>}
-        {previewError && <p className="notes-migration-error" role="alert">{previewError}</p>}
-        {busy && <p className="notes-migration-result" role="status"><LoaderCircle className="notes-migration-spinner" size={15}/>Imported and verified {progress} of {candidates.length} event(s)…</p>}
-        {result && <p className="notes-migration-result" role="status"><Check size={15}/>{result.importedCount} imported and verified; {result.alreadyImportedCount} already present; {result.needsReviewCount + result.failedCount} need review or retry.</p>}
-        {loading && <p role="status">Checking this account’s Calendar import history…</p>}
+        <p className="notes-migration-privacy">{tx("migration.eventsCopy")}</p>
+        {error && <p className="notes-migration-error" role="alert">{say(error)}</p>}
+        {previewError && <p className="notes-migration-error" role="alert">{say(previewError)}</p>}
+        {busy && <p className="notes-migration-result" role="status"><LoaderCircle className="notes-migration-spinner" size={15}/>{tx("migration.eventsProgress", { done: progress, total: candidates.length })}</p>}
+        {result && <p className="notes-migration-result" role="status"><Check size={15}/>{tx("migration.result", { imported: result.importedCount, present: result.alreadyImportedCount, review: result.needsReviewCount + result.failedCount })}</p>}
+        {loading && <p role="status">{tx("migration.history")}</p>}
         <div className="notes-migration-actions">
-          <button type="button" className="button button-outline-light" disabled={busy} onClick={() => setOpen(false)}>Later</button>
-          {(previewError || local.unreadable) && <button type="button" className="button button-outline-light" disabled={busy} onClick={() => setRetry(value => value + 1)}>Retry</button>}
+          <button type="button" className="button button-outline-light" disabled={busy} onClick={() => setOpen(false)}>{tx("migration.later")}</button>
+          {(previewError || local.unreadable) && <button type="button" className="button button-outline-light" disabled={busy} onClick={() => setRetry(value => value + 1)}>{tx("common.retry")}</button>}
           {!loading && !previewError && candidates.length > 0 && <button type="button" className="button button-dark" disabled={busy} onClick={() => void importEvents()}>
-            {busy ? <><LoaderCircle className="notes-migration-spinner" size={14}/> Importing…</> : counts.retry > 0 && counts.ready === 0 ? "Retry " + counts.retry + " event" + (counts.retry === 1 ? "" : "s") : "Import " + candidates.length + " event" + (candidates.length === 1 ? "" : "s")} <ArrowRight size={14}/>
+            {busy ? <><LoaderCircle className="notes-migration-spinner" size={14}/> {tx("migration.importing")}</> : counts.retry > 0 && counts.ready === 0 ? tx("migration.eventsRetry", { count: counts.retry }) : tx("migration.eventsImport", { count: candidates.length })} <ArrowRight size={14}/>
           </button>}
         </div>
-        <small>Original browser records are retained. There is no ongoing sync.</small>
+        <small>{tx("migration.retained")}</small>
       </section>
     </div>}
   </>;

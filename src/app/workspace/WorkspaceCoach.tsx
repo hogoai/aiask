@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useTranslations } from "next-intl";
+import { useInterfaceText } from "../../i18n/client";
 import { ChevronDown, Send, Sparkles } from "lucide-react";
 import MarkdownContent from "../partners/MarkdownContent";
 import { additionalSections } from "../../lib/ai/presentation";
@@ -37,6 +38,7 @@ function shortCoachText(value: string, maxLength = 320) {
 
 export default function WorkspaceCoach({ onShowHistory, workflowRequest, expectedUserId, onClearWorkflow, onConversationLinked }: WorkspaceCoachProps) {
   const ui = useTranslations("simple");
+  const { tx, say } = useInterfaceText();
   const [messages, setMessages] = useState<CoachMessage[]>([]);
   const [draft, setDraft] = useState(workflowRequest?.draft ?? "");
   const [contextEnabled, setContextEnabled] = useState(true);
@@ -221,51 +223,51 @@ export default function WorkspaceCoach({ onShowHistory, workflowRequest, expecte
     <div className="workspace-coach-heading">
       <div className="workspace-coach-identity">
         <span className="workspace-coach-icon"><Sparkles size={17} /></span>
-        <div><span className="panel-kicker">{ui("partner")}</span><h2 id="workspace-coach-title">{ui("partnerNext")}</h2><p>Ask about your ideas, actions, upcoming plans, or progress.</p></div>
+        <div><span className="panel-kicker">{ui("partner")}</span><h2 id="workspace-coach-title">{ui("partnerNext")}</h2><p>{tx("coach.lead")}</p></div>
       </div>
       <div className="workspace-coach-actions">
         {messages.length > 0 && <button type="button" onClick={startNewConversation} disabled={loading}>{ui("newChat")}</button>}
         <button type="button" onClick={onShowHistory}>{ui("chatHistory")}</button>
       </div>
     </div>
-    <p className="workspace-coach-boundary">Advice only. Nothing will be added to Actions or Calendar.</p>
-    {workflowRequest && <div className="proactive-coach-context"><strong>AI Partner · Connected workflow</strong><p>{workflowRequest.handoff.context.source.snapshot.title}</p>
-      <p>Only this workflow&apos;s reviewed task, confirmed facts and clearly labelled proposals are included. Review the draft and send when ready.</p>
-      <button type="button" onClick={onClearWorkflow} disabled={loading}>Return to Workspace context</button></div>}
+    <p className="workspace-coach-boundary">{tx("coach.adviceOnly")}</p>
+    {workflowRequest && <div className="proactive-coach-context"><strong>{tx("coach.workflowTitle")}</strong><p>{workflowRequest.handoff.context.source.snapshot.title}</p>
+      <p>{tx("coach.workflowLead")}</p>
+      <button type="button" onClick={onClearWorkflow} disabled={loading}>{tx("coach.back")}</button></div>}
     <AIDataAccess/>
     {workflowRequest && <div className="workspace-coach-context-controls">
-      <label><input type="checkbox" checked={contextEnabled} onChange={event => setContextEnabled(event.target.checked)} /><span>{workflowRequest ? "Use this workflow snapshot" : "Use my Workspace snapshot"}</span></label>
-      <button type="button" aria-expanded={contextDetailsOpen} onClick={() => setContextDetailsOpen(open => !open)}>What&apos;s shared? <ChevronDown size={13} /></button>
-      {contextEnabled && snapshotTotal > 0 && <span className="workspace-coach-context-count">{counts.ideas} notes | {counts.actions} actions | {counts.calendar} plans | {counts.outcomes} progress records</span>}
-      {contextEnabled && snapshotTotal === 0 && <span className="workspace-coach-context-count">No Workspace records to include yet</span>}
+      <label><input type="checkbox" checked={contextEnabled} onChange={event => setContextEnabled(event.target.checked)} /><span>{workflowRequest ? tx("coach.useWorkflow") : tx("coach.useWorkspace")}</span></label>
+      <button type="button" aria-expanded={contextDetailsOpen} onClick={() => setContextDetailsOpen(open => !open)}>{tx("coach.shared")} <ChevronDown size={13} /></button>
+      {contextEnabled && snapshotTotal > 0 && <span className="workspace-coach-context-count">{tx("coach.counts", { ideas: counts.ideas, actions: counts.actions, plans: counts.calendar, outcomes: counts.outcomes })}</span>}
+      {contextEnabled && snapshotTotal === 0 && <span className="workspace-coach-context-count">{tx("coach.nothing")}</span>}
     </div>}
-    {workflowRequest && contextDetailsOpen && <p className="workspace-coach-privacy">{"Only this reviewed task, up to 5 confirmed facts, 3 labelled unconfirmed proposals and 3 original replies are shared. Your question and AI Partner replies are saved in AI Conversations. No broader Workspace snapshot is added."}</p>}
-    <div className="workspace-coach-prompts" role="group" aria-label="Suggested questions">
-      {(workflowRequest ? workflowPrompts : coachPrompts).map(prompt => <button type="button" key={prompt} onClick={() => setDraft(prompt)} disabled={loading || historyLoading}>{prompt}</button>)}
+    {workflowRequest && contextDetailsOpen && <p className="workspace-coach-privacy">{tx("coach.workflowPrivacy")}</p>}
+    <div className="workspace-coach-prompts" role="group" aria-label={tx("coach.suggested")}>
+      {(workflowRequest ? workflowPrompts : coachPrompts).map(prompt => <button type="button" key={prompt} onClick={() => setDraft(say(prompt))} disabled={loading || historyLoading}>{say(prompt)}</button>)}
     </div>
-    <div className="workspace-coach-thread" role="log" aria-label="AI Partner conversation" aria-live="polite">
-      {messages.length === 0 && !loading && <p className="workspace-coach-empty">Your Workspace follows your lead. Ask for a reflection, or choose a question above.</p>}
+    <div className="workspace-coach-thread" role="log" aria-label={tx("coach.region")} aria-live="polite">
+      {messages.length === 0 && !loading && <p className="workspace-coach-empty">{tx("coach.empty")}</p>}
       {messages.map(message => <article className={"workspace-coach-message " + message.role} key={message.id}>
-        <div className="workspace-coach-message-meta"><b>{message.role === "user" ? ui("you") : ui("partner")}</b>{message.role === "user" && message.status === "pending" && <span>Sending...</span>}{message.role === "user" && message.status === "failed" && <span>Not completed</span>}</div>
+        <div className="workspace-coach-message-meta"><b>{message.role === "user" ? ui("you") : ui("partner")}</b>{message.role === "user" && message.status === "pending" && <span>{tx("coach.sending")}</span>}{message.role === "user" && message.status === "failed" && <span>{tx("coach.failed")}</span>}</div>
         {message.role === "user" ? <p className="workspace-coach-user-text">{message.content}</p> : message.result && additionalSections(message.result).length ? <div className="workspace-coach-result">
-          <section><h3>What I notice</h3><p>{message.result.perspective}</p></section>
-          {message.result.opportunities.length > 0 && <section><h3>Ways to improve</h3><ul>{message.result.opportunities.map((item, index) => <li key={index}>{item}</li>)}</ul></section>}
-          {message.result.risks.length > 0 && <section><h3>What may get in the way</h3><ul>{message.result.risks.map((item, index) => <li key={index}>{item}</li>)}</ul></section>}
-          <section className="workspace-coach-next-step"><h3>A possible next step</h3><p>{message.result.nextStep}</p></section>
-          {message.result.questions.length > 0 && <details><summary>Questions to consider</summary><ul>{message.result.questions.map((item, index) => <li key={index}>{item}</li>)}</ul></details>}
-          {message.result.uncertainty.length > 0 && <details><summary>What I cannot infer yet</summary><ul>{message.result.uncertainty.map((item, index) => <li key={index}>{item}</li>)}</ul></details>}
+          <section><h3>{tx("coach.notice")}</h3><p>{message.result.perspective}</p></section>
+          {message.result.opportunities.length > 0 && <section><h3>{tx("coach.improve")}</h3><ul>{message.result.opportunities.map((item, index) => <li key={index}>{item}</li>)}</ul></section>}
+          {message.result.risks.length > 0 && <section><h3>{tx("coach.risks")}</h3><ul>{message.result.risks.map((item, index) => <li key={index}>{item}</li>)}</ul></section>}
+          <section className="workspace-coach-next-step"><h3>{tx("coach.nextStep")}</h3><p>{message.result.nextStep}</p></section>
+          {message.result.questions.length > 0 && <details><summary>{tx("coach.questions")}</summary><ul>{message.result.questions.map((item, index) => <li key={index}>{item}</li>)}</ul></details>}
+          {message.result.uncertainty.length > 0 && <details><summary>{tx("coach.unknown")}</summary><ul>{message.result.uncertainty.map((item, index) => <li key={index}>{item}</li>)}</ul></details>}
         </div> : <MarkdownContent content={message.content} />}
       </article>)}
-      {(loading || historyLoading) && <p className="workspace-coach-loading" role="status"><span />{historyLoading ? "Loading the linked discussion..." : "Reading your shared context..."}</p>}
+      {(loading || historyLoading) && <p className="workspace-coach-loading" role="status"><span />{historyLoading ? tx("coach.loadingLinked") : tx("coach.reading")}</p>}
     </div>
     <form className="workspace-coach-form" onSubmit={submitQuestion}>
-      <label className="sr-only" htmlFor="workspace-coach-input">Ask the AI Partner</label>
-      <textarea id="workspace-coach-input" value={draft} onChange={event => setDraft(event.target.value)} onKeyDown={event => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} maxLength={1200} rows={2} placeholder="Ask about your Workspace..." disabled={loading || historyLoading || historyFailed} />
-      <div className="workspace-coach-form-footer"><span>{draft.length}/1200 | Enter to send, Shift+Enter for a new line</span><button type="submit" disabled={!draft.trim() || loading || historyLoading || historyFailed}>{loading ? "Thinking..." : ui("ask")}<Send size={14} /></button></div>
+      <label className="sr-only" htmlFor="workspace-coach-input">{tx("coach.askLabel")}</label>
+      <textarea id="workspace-coach-input" value={draft} onChange={event => setDraft(event.target.value)} onKeyDown={event => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} maxLength={1200} rows={2} placeholder={tx("coach.placeholder")} disabled={loading || historyLoading || historyFailed} />
+      <div className="workspace-coach-form-footer"><span>{tx("coach.keys", { count: draft.length })}</span><button type="submit" disabled={!draft.trim() || loading || historyLoading || historyFailed}>{loading ? tx("coach.thinking") : ui("ask")}<Send size={14} /></button></div>
     </form>
-    {error && <p className="workspace-coach-error" role="alert">{error.message}{error.needsSignIn && <> <Link href="/login?next=%2Fworkspace">Sign in</Link></>}{error.retryable && retry && <button type="button" onClick={retryRequest} disabled={loading}>Try again</button>}</p>}
-    {historyFailed && <button type="button" onClick={startNewConversation}>Start a new discussion</button>}
-    {saveStatus !== "idle" && <p className="workspace-coach-save-status" role="status">{saveStatus === "saving" ? "Saving this conversation..." : saveStatus === "saved" ? "Saved in AI Conversations" : "The reply is ready, but the conversation may not have been saved."}</p>}
-    <div className="workspace-coach-footer"><Sparkles size={12} /><span>Suggestions reflect only the records shared with this question.</span><Link href="/about">How AIASK thinks</Link></div>
+    {error && <p className="workspace-coach-error" role="alert">{say(error.message)}{error.needsSignIn && <> <Link href="/login?next=%2Fworkspace">{tx("common.signIn")}</Link></>}{error.retryable && retry && <button type="button" onClick={retryRequest} disabled={loading}>{tx("common.tryAgain")}</button>}</p>}
+    {historyFailed && <button type="button" onClick={startNewConversation}>{tx("coach.startNew")}</button>}
+    {saveStatus !== "idle" && <p className="workspace-coach-save-status" role="status">{saveStatus === "saving" ? tx("coach.saving") : saveStatus === "saved" ? tx("coach.saved") : tx("coach.unsaved")}</p>}
+    <div className="workspace-coach-footer"><Sparkles size={12} /><span>{tx("coach.basis")}</span><Link href="/about">{tx("coach.how")}</Link></div>
   </section>;
 }

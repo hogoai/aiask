@@ -22,6 +22,6 @@ export function localFollowUpInstant(value: string, timeZone: string): string {
   return new Date([...candidates][0]).toISOString();
 }
 
-export function formatWorkflowTime(instant: string, timeZone: string) {
-  return new Intl.DateTimeFormat("en", { timeZone, dateStyle: "medium", timeStyle: "short" }).format(new Date(instant));
+export function formatWorkflowTime(instant: string, timeZone: string, language = "en") {
+  return new Intl.DateTimeFormat(language, { timeZone, dateStyle: "medium", timeStyle: "short" }).format(new Date(instant));
 }

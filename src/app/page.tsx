@@ -24,7 +24,8 @@ import DocumentLibrary from "./documents/DocumentLibrary";
 import NotesMigration from "./NotesMigration";
 import TaskMigration from "./TaskMigration";
 import CalendarMigration from "./CalendarMigration";
-import { defaultLocale } from "../i18n/config";
+import { useInterfaceText } from "../i18n/client";
+import { dateLocales } from "../i18n/config";
 import "./site-navigation.css";
 import { isSupabaseConfigured } from "../lib/supabase/config";
 import { createClient } from "../lib/supabase/client";
@@ -214,7 +215,7 @@ function ideaTitleAndSummary(text: string) {
   const lines = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
   return {
     title: lines[0] ?? text.trim(),
-    summary: lines.slice(1).join(" ") || "No additional details captured.",
+    summary: lines.slice(1).join(" "),
   };
 }
 
@@ -384,12 +385,14 @@ function cloudWriteFromPlanner(todo: PlannerTodo): ClientTaskWrite {
 
 
 export default function Home() {
-  return <Suspense fallback={<main className="wrap auth-gate-loading" role="status">Opening AIASK…</main>}><HomeContent /></Suspense>;
+  const tx = useTranslations();
+  return <Suspense fallback={<main className="wrap auth-gate-loading" role="status">{tx("notes.opening")}</main>}><HomeContent /></Suspense>;
 }
 
 function HomeContent() {
   const ui = useTranslations("simple");
   const captureText = useTranslations("capture");
+  const { tx, say, locale } = useInterfaceText();
   const { account: workflowAccount, tasks: taskCloud } = useApplication();
   const plannerSnapshot = useSyncExternalStore(subscribeToPlanner, getPlannerSnapshot, getServerPlannerSnapshot);
   const parsedPlannerSnapshot = useMemo(() => parsePlannerSnapshot(plannerSnapshot), [plannerSnapshot]);
@@ -691,7 +694,7 @@ function HomeContent() {
   }
   const resumedPlannerNotice = resumedTodoTitle
     ? resumedDocumentTodoDraft
-      ? `Review this suggested action from “${resumedDocumentTodoDraft.sourceDocument?.title ?? "your document"}”. Edit its details and submit to create it.`
+      ? tx("planner.reviewAction", { title: resumedDocumentTodoDraft.sourceDocument?.title ?? tx("planner.yourDocument") })
       : "Review this next step, choose a due date or reminder, then add it to your To-do list."
     : "";
   const plannerNotice = plannerNoticeState?.scopeKey === plannerScopeKey
@@ -802,14 +805,14 @@ function HomeContent() {
       if ("Notification" in window && Notification.permission === "granted" && document.visibilityState !== "visible") {
         try {
           activeBrowserNotificationRef.current?.close();
-          activeBrowserNotificationRef.current = new Notification("AIASK reminder", { body: "Next step: " + dueTodo.title });
+          activeBrowserNotificationRef.current = new Notification(tx("planner.reminderTitle"), { body: tx("planner.reminderBody") + " " + dueTodo.title });
         } catch { /* The in-app reminder remains available. */ }
       }
     }
     checkForReminder();
     const timer = window.setInterval(checkForReminder, 10000);
     return () => window.clearInterval(timer);
-  }, [activeReminder, plannerData, accountScopedTodos, plannerScopeReady, storageReady, cloudTaskMode, activateReminder, setStorageError]);
+  }, [activeReminder, plannerData, accountScopedTodos, plannerScopeReady, storageReady, cloudTaskMode, activateReminder, setStorageError, tx]);
 
   useEffect(() => {
     if (cloudTaskMode || parsedPlannerSnapshot.error) return;
@@ -1017,7 +1020,7 @@ function HomeContent() {
       });
       if (newItems.length && !persistWorkMemory([...newItems, ...workMemory])) return;
       setWorkMemoryFeedback({ memoId: item.id, message: newItems.length
-        ? `${newItems.length} suggestion${newItems.length === 1 ? "" : "s"} ready to review. Confirm each item to add it to your Work Memory.`
+        ? tx("memory.ready", { count: newItems.length })
         : extracted.length
           ? "These details are already in this Memo’s Work Memory."
           : "No clear people, commitments, decisions, or facts found in this Memo." });
@@ -1065,7 +1068,7 @@ function HomeContent() {
       }
       return;
     }
-    const record: IdeaRecord = { id: photo?.id ?? crypto.randomUUID(), text: homeIdea.trim() || "Photo note",
+    const record: IdeaRecord = { id: photo?.id ?? crypto.randomUUID(), text: homeIdea.trim() || tx("notes.photoNote"),
       createdAt: new Date().toISOString(), status: "Saved", type };
     try {
       // Save the note first. A failed transfer can be retried without creating a second note.
@@ -1135,7 +1138,7 @@ function HomeContent() {
     if (!checkInIdea || analyzingIdeaId || refiningNextStep) return;
     const partnerRole = reviewPartnerRole;
     const requestText = [
-      "Suggest one clear, realistic next step based on the user's idea and current draft. Do not create or schedule anything.",
+      "Suggest one clear, realistic next step based on the user's idea and current draft. Write it in the language of the original idea. Do not create or schedule anything.",
       `Original Idea:\n${checkInIdea.text.slice(0, 2200)}`,
       `Current Next Step:\n${nextStepDraft.trim().slice(0, 1000) || "No next step has been written yet."}`,
     ].join("\n\n").slice(0, 3900);
@@ -1322,7 +1325,7 @@ function HomeContent() {
         setSelectedCalendarDate(dueDate);
         setCalendarCursor(new Date(due.getFullYear(), due.getMonth(), 1));
       }
-      return { ok: true, message: `“${title}” was added to To-do${dueDate ? ` and Calendar for ${formatScheduleDate(dueDate)}` : ""}.` };
+      return { ok: true, message: dueDate ? tx("planner.addedBoth", { title, date: formatScheduleDate(dueDate) }) : tx("planner.added", { title }) };
     }
 
     if (action.action === "set_follow_up") {
@@ -1446,7 +1449,7 @@ function HomeContent() {
     }
     if (cloudTaskMode) {
       if (!await updateCloudTodo(task, { sourceDocumentId: source.id })) return;
-      setPlannerNotice(`“${task.title}” is now linked to “${source.title}”.`);
+      setPlannerNotice(tx("planner.linked", { title: task.title, source: source.title }));
       clearTodoDraftHandoff();
       setLinkDocumentDraft(null);
       setLinkExistingTodoId("");
@@ -1459,7 +1462,7 @@ function HomeContent() {
       ? { ...item, sourceDocumentId: source.id, sourceDocumentTitle: undefined }
       : item);
     if (persistPlanner({ todos, events })) {
-      setPlannerNotice(`“${task.title}” is now linked to “${source.title}”. The To-do remains in this browser.`);
+      setPlannerNotice(tx("planner.linkedLocal", { title: task.title, source: source.title }));
       clearTodoDraftHandoff();
       setLinkDocumentDraft(null);
       setLinkExistingTodoId("");
@@ -1697,8 +1700,8 @@ function HomeContent() {
       setTodoTitle(""); setTodoDescription(""); setTodoSourceDocument(null); setDraftOrigin(null); setTodoDueDate(""); setTodoReminderAt(""); setTodoIdeaId(""); setNewTodoPriority("onTrack");
       clearTodoDraftHandoff();
       setPlannerNotice(calendarEvent
-        ? `“${todo.title}” was added to To-do and Calendar for ${formatScheduleDate(todoDueDate)}${reminderDate ? `, with a reminder for ${formatDate(reminderDate.toISOString())}` : ""}.`
-        : `“${todo.title}” was added to To-do${reminderDate ? `, with a reminder for ${formatDate(reminderDate.toISOString())}` : ". Add a due date to also place it on Calendar."}`);
+        ? reminderDate ? tx("planner.addedBothReminder", { title: todo.title, date: formatScheduleDate(todoDueDate), reminder: formatDate(reminderDate.toISOString()) }) : tx("planner.addedBoth", { title: todo.title, date: formatScheduleDate(todoDueDate) })
+        : reminderDate ? tx("planner.addedReminder", { title: todo.title, reminder: formatDate(reminderDate.toISOString()) }) : tx("planner.addedNoDate", { title: todo.title }));
     }
   }
 
@@ -1735,7 +1738,7 @@ function HomeContent() {
       if (!persistPlanner({ events: plannerData.events, todos: plannerData.todos.map(item => item.id === todo.id ? updated : item) })) return;
     }
     setEditingTodoId(null);
-    setPlannerNotice(`“${title}” was updated.`);
+    setPlannerNotice(tx("planner.updated", { title }));
   }
 
   async function enableBrowserNotifications() {
@@ -1770,7 +1773,7 @@ function HomeContent() {
     const todos = plannerData.todos.map(todo => todo.id === activeReminder.id
       ? { ...todo, remindAt, remindedAt: undefined, reminderPending: false } : todo);
     if (persistPlanner({ ...plannerData, todos })) {
-      setPlannerNotice(`Reminder for “${activeReminder.title}” moved to ${formatDate(remindAt)}.`);
+      setPlannerNotice(tx("planner.reminderMoved", { title: activeReminder.title, date: formatDate(remindAt) }));
       dismissReminder();
     }
   }
@@ -1924,7 +1927,7 @@ function HomeContent() {
 
   function closeCapture() {
     if (captureLock.current) return;
-    if (!editingIdeaId && (homeIdea.trim() || photo) && !window.confirm("Discard this unsaved capture?")) return;
+    if (!editingIdeaId && (homeIdea.trim() || photo) && !window.confirm(tx("notes.discard"))) return;
     if (!editingIdeaId) { setHomeIdea(""); setHomeIdeaSaved(false); setPhotoDraft(undefined); }
     if (workflowOwnerId && view === "home" && searchParams.get("capture") === "1") router.replace("/home");
     setCaptureOpen(false);
@@ -1967,7 +1970,7 @@ function HomeContent() {
     const existing = visibleTodos.find(todo => todo.status === "Open" && todo.ideaId === item.id
       && todo.title.trim().replace(/\s+/g, " ").toLocaleLowerCase() === normalizedTitle);
     if (existing) {
-      setNoteWorkflowNotice({ message: `“${existing.title}” is already linked to this Memo.` });
+      setNoteWorkflowNotice({ message: tx("planner.alreadyLinked", { title: existing.title }) });
       return;
     }
 
@@ -1994,7 +1997,7 @@ function HomeContent() {
       return;
     }
     if (!cloudTaskMode) window.dispatchEvent(new CustomEvent(TASK_CREATED_EVENT, { detail: { record: savedTodo, createdAt: now } }));
-    setNoteWorkflowNotice({ message: `“${title}” was added to To-do and linked to this Memo.`, undoTodoId: savedTodo.id });
+    setNoteWorkflowNotice({ message: tx("planner.addedFromNote", { title }), undoTodoId: savedTodo.id });
   }
 
   async function undoNoteToDo() {
@@ -2030,12 +2033,12 @@ function HomeContent() {
     setSelectedCalendarDate(date);
     const calendarDate = dateFromInput(date);
     setCalendarCursor(new Date(calendarDate.getFullYear(), calendarDate.getMonth(), 1));
-    setPlannerNotice(`Review the date and time for “${title}”, then add it to Calendar and To-do.`);
+    setPlannerNotice(tx("planner.reviewTime", { title }));
     setOpenIdeaMenuId(null);
     setView("calendar");
   }
-  function formatDate(date: string) { return new Intl.DateTimeFormat(defaultLocale, { dateStyle: "medium", timeStyle: "short" }).format(new Date(date)); }
-  function formatScheduleDate(date: string) { return new Intl.DateTimeFormat(defaultLocale, { dateStyle: "long" }).format(new Date(`${date}T00:00:00`)); }
+  function formatDate(date: string) { return new Intl.DateTimeFormat(dateLocales[locale], { dateStyle: "medium", timeStyle: "short" }).format(new Date(date)); }
+  function formatScheduleDate(date: string) { return new Intl.DateTimeFormat(dateLocales[locale], { dateStyle: "long" }).format(new Date(`${date}T00:00:00`)); }
 
   const quickCapture = <form className="idea-quick-capture" onSubmit={event => captureFromHome(event, "Quick Note")}>
           <div className="idea-quick-capture-heading">
@@ -2065,7 +2068,7 @@ function HomeContent() {
             <span>{ui(photo?.document ? "documentsTitle" : "inboxTitle")}</span>
             <button className="button button-dark" type="submit" disabled={(!homeIdea.trim() && !photo) || (!photo?.document && (!storageReady || notesReadFailed || ideasIncomplete)) || ideasSaving || uploading}>{captureText(uploading ? "uploading" : ideasSaving ? "saving" : photo?.document ? "saveFile" : photo?.saved ? "retryUpload" : "saveNote")} <ArrowUpRight size={15}/></button>
           </div>
-          {captureOpen && storageError && <p role="alert" className="storage-error">{storageError}</p>}
+          {captureOpen && storageError && <p role="alert" className="storage-error">{say(storageError)}</p>}
           {captureOpen && homeIdeaSaved && <small role="status">{captureText("noteSaved")}</small>}
           {documentSaved && <small role="status">{captureText("fileSaved")}</small>}
         </form>;
@@ -2078,7 +2081,7 @@ function HomeContent() {
     {view !== "documents" && !workflowOwnerId && <div className="wrap local-data-notice" role="status"><b>{ui("storage")}</b>
       <span>{ui(workflowAccount.status === "unavailable" ? "storageAuth" : "storageLocal")}</span></div>}
     {(view === "calendar" || view === "todos") && <TaskCreationBridge workspaceData={unifiedData} />}
-    {(view === "calendar" || view === "todos") && visibleStorageError && <div className="storage-error" role="alert">{visibleStorageError}</div>}
+    {(view === "calendar" || view === "todos") && visibleStorageError && <div className="storage-error" role="alert">{say(visibleStorageError)}</div>}
 
     {view === "documents" ? <DocumentLibrary key={`${workflowOwnerId ?? workflowAccount.status}:${searchParams.get("captureDocument") === "1" ? "capture" : "library"}`} openCapture={searchParams.get("captureDocument") === "1"} openDocumentId={searchParams.get("documentId") ?? undefined} initialFilter={searchParams.get("files") === "created" ? "created" : "all"} ownerId={workflowOwnerId} authState={workflowAccount.status} onContinueCalendarDraft={draft => {
       clearCalendarDraftHandoff();
@@ -2089,75 +2092,75 @@ function HomeContent() {
       setEventTimeState("");
       setEventReminderAtState("");
       setEventIdeaIdState("");
-      setPlannerNotice(`Review this suggested calendar entry from “${draft.sourceDocument.title}”. Set its date, time, and optional reminder, then submit to create it.`);
+      setPlannerNotice(tx("planner.reviewEvent", { title: draft.sourceDocument.title }));
       router.push("/?view=calendar");
     }} /> : view === "inbox" ? (
       <section className="idea-box wrap">
-        <button className="inbox-back" type="button" onClick={() => { router.push(workflowOwnerId ? "/home" : "/"); setSelectedIdea(null); setOpenIdeaMenuId(null); }}><ArrowLeft size={15}/> Home</button>
+        <button className="inbox-back" type="button" onClick={() => { router.push(workflowOwnerId ? "/home" : "/"); setSelectedIdea(null); setOpenIdeaMenuId(null); }}><ArrowLeft size={15}/> {tx("common.home")}</button>
 
-        <div className="notes-page-heading"><div><span className="section-kicker">CAPTURE EVERYTHING. DISCOVER WHAT MATTERS.</span><h1>Notes</h1><p>Save it first. Decide what it means when you are ready.</p></div>{storageReady && !notesReadFailed && <span className="idea-inbox-count">{ideas.length} {ideas.length === 1 ? "record" : "records"}</span>}</div>
-        {workflowAccount.status === "ready" && <div className={`notes-storage-status${workflowOwnerId ? " cloud" : " demo"}`} role="status"><b>{workflowOwnerId ? "Cloud Notes" : "Local demo Notes"}</b><span>{workflowOwnerId ? "Saved to your account." : "Saved only in this browser. These notes are not synced to an account."}</span></div>}
+        <div className="notes-page-heading"><div><span className="section-kicker">{tx("notes.kicker")}</span><h1>{tx("notes.title")}</h1><p>{tx("notes.lead")}</p></div>{storageReady && !notesReadFailed && <span className="idea-inbox-count">{tx("notes.records", { count: ideas.length })}</span>}</div>
+        {workflowAccount.status === "ready" && <div className={`notes-storage-status${workflowOwnerId ? " cloud" : " demo"}`} role="status"><b>{workflowOwnerId ? tx("notes.cloud") : tx("notes.local")}</b><span>{workflowOwnerId ? tx("notes.cloudHint") : tx("notes.localHint")}</span></div>}
         {workflowOwnerId && storageReady && <NotesMigration userId={workflowOwnerId} onImported={reloadCloudNotes} />}
-        {storageError && storageReady && <div className="notes-load-error" role="alert"><span>{storageError}</span>{workflowAccount.status === "unavailable"
-          ? <button type="button" onClick={() => router.push("/login?next=%2F%3Fview%3Dinbox")}>Sign in</button>
-          : workflowOwnerId && <button type="button" onClick={() => setNotesReloadKey(value => value + 1)}>Retry</button>}</div>}
-        {noteWorkflowNotice && <div className={`planner-sync-notice note-workflow-notice${noteWorkflowNotice.error ? " error" : ""}`} role={noteWorkflowNotice.error ? "alert" : "status"} aria-live="polite">{noteWorkflowNotice.error ? <X size={15}/> : <Check size={15}/>}<span>{noteWorkflowNotice.message}</span>{noteWorkflowNotice.undoTodoId && <button type="button" className="note-workflow-undo" onClick={undoNoteToDo}>Undo</button>}<button type="button" onClick={() => setNoteWorkflowNotice(null)} aria-label="Dismiss notification"><X size={14}/></button></div>}
+        {storageError && storageReady && <div className="notes-load-error" role="alert"><span>{say(storageError)}</span>{workflowAccount.status === "unavailable"
+          ? <button type="button" onClick={() => router.push("/login?next=%2F%3Fview%3Dinbox")}>{tx("common.signIn")}</button>
+          : workflowOwnerId && <button type="button" onClick={() => setNotesReloadKey(value => value + 1)}>{tx("common.retry")}</button>}</div>}
+        {noteWorkflowNotice && <div className={`planner-sync-notice note-workflow-notice${noteWorkflowNotice.error ? " error" : ""}`} role={noteWorkflowNotice.error ? "alert" : "status"} aria-live="polite">{noteWorkflowNotice.error ? <X size={15}/> : <Check size={15}/>}<span>{say(noteWorkflowNotice.message)}</span>{noteWorkflowNotice.undoTodoId && <button type="button" className="note-workflow-undo" onClick={undoNoteToDo}>{tx("common.undo")}</button>}<button type="button" onClick={() => setNoteWorkflowNotice(null)} aria-label={tx("common.dismissNotice")}><X size={14}/></button></div>}
 
         {!captureOpen && quickCapture}
-        {photos.failed && <p role="alert">Photos could not be loaded. <button type="button" onClick={photos.refresh}>Retry</button></p>}
-        {homeIdeaSaved && <div className="idea-capture-confirm" role="status"><Check size={15}/> Note saved.</div>}
+        {photos.failed && <p role="alert">{tx("notes.photosFailed")} <button type="button" onClick={photos.refresh}>{tx("common.retry")}</button></p>}
+        {homeIdeaSaved && <div className="idea-capture-confirm" role="status"><Check size={15}/> {tx("notes.saved")}</div>}
 
         <div className="notes-ai-workbench">
         <section className="idea-inbox-panel" aria-labelledby="idea-inbox-title">
           <header className="idea-inbox-panel-heading">
-            <div><span className="section-kicker">YOUR PERSONAL NOTEBOOK</span><h2 id="idea-inbox-title">Browse your records</h2></div>
+            <div><span className="section-kicker">{tx("notes.bookKicker")}</span><h2 id="idea-inbox-title">{tx("notes.browse")}</h2></div>
           </header>
-          <div className="notes-view-switch" role="tablist" aria-label="Notes view">
-            <button type="button" role="tab" aria-selected={notesView === "daily"} className={notesView === "daily" ? "selected" : ""} onClick={() => setNotesView("daily")}>Daily Notes</button>
-            <button type="button" role="tab" aria-selected={notesView === "all"} className={notesView === "all" ? "selected" : ""} onClick={() => setNotesView("all")}>All Notes</button>
+          <div className="notes-view-switch" role="tablist" aria-label={tx("notes.view")}>
+            <button type="button" role="tab" aria-selected={notesView === "daily"} className={notesView === "daily" ? "selected" : ""} onClick={() => setNotesView("daily")}>{tx("notes.daily")}</button>
+            <button type="button" role="tab" aria-selected={notesView === "all"} className={notesView === "all" ? "selected" : ""} onClick={() => setNotesView("all")}>{tx("notes.all")}</button>
           </div>
-          {notesView === "daily" && <div className="notes-date-navigation"><button type="button" aria-label="Previous day" onClick={() => setSelectedNoteDate(date => addDays(date, -1))}><ArrowLeft size={14}/></button><label><span className="sr-only">Browse notes by date</span><input type="date" value={selectedNoteDate} onChange={event => event.target.value && setSelectedNoteDate(event.target.value)}/></label><button type="button" aria-label="Next day" onClick={() => setSelectedNoteDate(date => addDays(date, 1))}><ArrowRight size={14}/></button><button type="button" onClick={() => setSelectedNoteDate(toDateInputValue(new Date()))}>Today</button></div>}
-          <div className="idea-inbox-filters notes-type-filters" role="group" aria-label="Filter by record type">
-            {(["All", "Quick Note", "Idea", "Reflection", "Action Item"] as const).map(filter => <button key={filter} type="button" className={(noteTypeFilter === filter ? "selected" : "")} aria-pressed={noteTypeFilter === filter} onClick={() => setNoteTypeFilter(filter)}>{filter === "Quick Note" ? "Quick Notes" : filter === "Idea" ? "Ideas" : filter === "Reflection" ? "Reflections" : filter === "Action Item" ? "Action Items" : filter}{storageReady && !notesReadFailed && <span>{filter === "All" ? ideas.length : ideas.filter(item => noteType(item) === filter).length}</span>}</button>)}
+          {notesView === "daily" && <div className="notes-date-navigation"><button type="button" aria-label={tx("common.previousDay")} onClick={() => setSelectedNoteDate(date => addDays(date, -1))}><ArrowLeft size={14}/></button><label><span className="sr-only">{tx("notes.byDate")}</span><input type="date" value={selectedNoteDate} onChange={event => event.target.value && setSelectedNoteDate(event.target.value)}/></label><button type="button" aria-label={tx("common.nextDay")} onClick={() => setSelectedNoteDate(date => addDays(date, 1))}><ArrowRight size={14}/></button><button type="button" onClick={() => setSelectedNoteDate(toDateInputValue(new Date()))}>{tx("common.today")}</button></div>}
+          <div className="idea-inbox-filters notes-type-filters" role="group" aria-label={tx("notes.filterType")}>
+            {(["All", "Quick Note", "Idea", "Reflection", "Action Item"] as const).map(filter => <button key={filter} type="button" className={(noteTypeFilter === filter ? "selected" : "")} aria-pressed={noteTypeFilter === filter} onClick={() => setNoteTypeFilter(filter)}>{filter === "Quick Note" ? tx("notes.quickNotes") : filter === "Idea" ? tx("notes.ideas") : filter === "Reflection" ? tx("notes.reflections") : filter === "Action Item" ? tx("notes.actionItems") : say(filter)}{storageReady && !notesReadFailed && <span>{filter === "All" ? ideas.length : ideas.filter(item => noteType(item) === filter).length}</span>}</button>)}
           </div>
-          <div className="idea-inbox-filters notes-status-filters" role="group" aria-label="Filter by progress">
-            {ideaInboxFilters.map(filter => <button key={filter} type="button" className={ideaInboxFilter === filter ? "selected" : ""} aria-pressed={ideaInboxFilter === filter} onClick={() => { setIdeaInboxFilter(filter); setOpenIdeaMenuId(null); }}>{filter === "All" ? "All progress" : filter}</button>)}
+          <div className="idea-inbox-filters notes-status-filters" role="group" aria-label={tx("notes.filterProgress")}>
+            {ideaInboxFilters.map(filter => <button key={filter} type="button" className={ideaInboxFilter === filter ? "selected" : ""} aria-pressed={ideaInboxFilter === filter} onClick={() => { setIdeaInboxFilter(filter); setOpenIdeaMenuId(null); }}>{filter === "All" ? tx("notes.allProgress") : say(filter)}</button>)}
           </div>
 
-          {!storageReady ? <div className="inbox-loading" role="status">Opening Notes...</div> : notesReadFailed ? null : visibleInboxIdeas.length === 0 ? (
+          {!storageReady ? <div className="inbox-loading" role="status">{tx("notes.loading")}</div> : notesReadFailed ? null : visibleInboxIdeas.length === 0 ? (
             <div className="idea-inbox-empty">
               <span className="empty-icon"><Lightbulb size={21}/></span>
-              <h2>{ideas.length === 0 ? "Your Notes space is ready." : notesView === "daily" ? "No notes for this day." : "No notes match these filters."}</h2>
-              <p>{ideas.length === 0 ? "Capture a thought above. It will be saved as a Quick Note." : notesView === "daily" ? "Choose another date or switch to All Notes." : "Try another record type or progress filter."}</p>
+              <h2>{ideas.length === 0 ? tx("notes.emptyTitle") : notesView === "daily" ? tx("notes.emptyDay") : tx("notes.emptyFilter")}</h2>
+              <p>{ideas.length === 0 ? tx("notes.emptyTitleHint") : notesView === "daily" ? tx("notes.emptyDayHint") : tx("notes.emptyFilterHint")}</p>
             </div>
           ) : (
             <div className="notes-date-groups">
-              {inboxNoteGroups.map(([dateKey, group]) => <section className="notes-date-group" key={dateKey} aria-label={new Intl.DateTimeFormat(defaultLocale, { dateStyle: "full" }).format(dateFromInput(dateKey))}>
-                <header className="notes-date-heading"><h3>{new Intl.DateTimeFormat(defaultLocale, { dateStyle: "full" }).format(dateFromInput(dateKey))}</h3><span>{group.length} {group.length === 1 ? "note" : "notes"}</span></header>
+              {inboxNoteGroups.map(([dateKey, group]) => <section className="notes-date-group" key={dateKey} aria-label={new Intl.DateTimeFormat(dateLocales[locale], { dateStyle: "full" }).format(dateFromInput(dateKey))}>
+                <header className="notes-date-heading"><h3>{new Intl.DateTimeFormat(dateLocales[locale], { dateStyle: "full" }).format(dateFromInput(dateKey))}</h3><span>{tx("notes.count", { count: group.length })}</span></header>
                 <div className="idea-inbox-list">{group.map(item => {
                 const display = ideaTitleAndSummary(item.text);
                 const status = item.status ?? "Saved";
                 const updatedAt = item.updatedAt ?? item.createdAt;
                 const statusClass = status === "In progress" ? "in-progress" : status === "Done" ? "done" : "saved";
                 return <article className="idea-inbox-row" key={item.id}>
-                  <button className={`idea-inbox-row-open${chatNoteId === item.id ? " chat-selected" : ""}`} type="button" aria-pressed={chatNoteId === item.id} onClick={() => { selectNoteForAIChat(item.id); setOpenIdeaMenuId(null); }} aria-label={"Select note for AI Partner chat: " + display.title}>
+                  <button className={`idea-inbox-row-open${chatNoteId === item.id ? " chat-selected" : ""}`} type="button" aria-pressed={chatNoteId === item.id} onClick={() => { selectNoteForAIChat(item.id); setOpenIdeaMenuId(null); }} aria-label={tx("notes.selectFor") + " " + display.title}>
                     <BookOpen size={22} strokeWidth={1.8}/>
                     <span className="idea-inbox-row-main">
                       <b>{display.title}</b>
-                      <small>{display.summary}</small>
-                    <span className="idea-inbox-row-meta"><span className="note-type-pill">{noteType(item)}</span><span className={"idea-inbox-status-pill " + statusClass}>{status}</span><time>Created {formatDate(item.createdAt)}{updatedAt !== item.createdAt ? ` · Updated ${formatDate(updatedAt)}` : ""}</time><span className="note-ai-select-action">{chatNoteId === item.id ? "Selected for AI Partner" : "Select for AI Partner"}</span></span>
+                      <small>{display.summary || tx("notes.noDetails")}</small>
+                    <span className="idea-inbox-row-meta"><span className="note-type-pill">{say(noteType(item))}</span><span className={"idea-inbox-status-pill " + statusClass}>{say(status)}</span><time>{tx("notes.created", { date: formatDate(item.createdAt), updated: updatedAt !== item.createdAt ? tx("notes.updated", { date: formatDate(updatedAt) }) : "" })}</time><span className="note-ai-select-action">{chatNoteId === item.id ? tx("notes.selected") : tx("notes.select")}</span></span>
                     </span>
                   </button>
                   <div className="idea-inbox-row-menu-wrap">
-                    <button className="idea-inbox-row-menu-trigger" type="button" aria-label={"Actions for " + display.title} aria-haspopup="menu" aria-expanded={openIdeaMenuId === item.id} onClick={() => setOpenIdeaMenuId(current => current === item.id ? null : item.id)}><MoreHorizontal size={20}/></button>
+                    <button className="idea-inbox-row-menu-trigger" type="button" aria-label={tx("notes.actionsFor") + " " + display.title} aria-haspopup="menu" aria-expanded={openIdeaMenuId === item.id} onClick={() => setOpenIdeaMenuId(current => current === item.id ? null : item.id)}><MoreHorizontal size={20}/></button>
                     {openIdeaMenuId === item.id && <div className="idea-inbox-row-menu" role="menu">
-                      <button type="button" role="menuitem" onClick={() => { setOpenIdeaMenuId(null); setSelectedIdea(item); }}>Open details</button>
-                      <button type="button" role="menuitem" onClick={() => addNoteToTodo(item)}>Add to To-do</button>
-                      <button type="button" role="menuitem" onClick={() => scheduleNoteInCalendar(item)}>Schedule in Calendar</button>
+                      <button type="button" role="menuitem" onClick={() => { setOpenIdeaMenuId(null); setSelectedIdea(item); }}>{tx("notes.openDetails")}</button>
+                      <button type="button" role="menuitem" onClick={() => addNoteToTodo(item)}>{tx("notes.addTodo")}</button>
+                      <button type="button" role="menuitem" onClick={() => scheduleNoteInCalendar(item)}>{tx("notes.schedule")}</button>
                       <button type="button" role="menuitem" onClick={() => { setOpenIdeaMenuId(null); router.push(`/home?ideaId=${encodeURIComponent(item.id)}`); }}>{ui("ask")}</button>
-                      <button type="button" role="menuitem" onClick={() => { setOpenIdeaMenuId(null); setSelectedIdea(item); void analyzeIdea(item); }}>Organize with AI</button>
-                      <button type="button" role="menuitem" onClick={() => { setOpenIdeaMenuId(null); openEditor(item); }}>Edit note</button>
-                      <button type="button" role="menuitem" className="danger" disabled={ideasIncomplete || ideasSaving} onClick={() => { setOpenIdeaMenuId(null); void deleteIdea(item); }}>Delete note</button>
+                      <button type="button" role="menuitem" onClick={() => { setOpenIdeaMenuId(null); setSelectedIdea(item); void analyzeIdea(item); }}>{tx("notes.organize")}</button>
+                      <button type="button" role="menuitem" onClick={() => { setOpenIdeaMenuId(null); openEditor(item); }}>{tx("notes.edit")}</button>
+                      <button type="button" role="menuitem" className="danger" disabled={ideasIncomplete || ideasSaving} onClick={() => { setOpenIdeaMenuId(null); void deleteIdea(item); }}>{tx("notes.delete")}</button>
                     </div>}
                   </div>
                   {workflowOwnerId && photos.has(item.id) && <SavedPhoto owner={workflowOwnerId} id={item.id} refresh={photos.refresh}/>}
@@ -2166,80 +2169,80 @@ function HomeContent() {
               </section>)}
             </div>
           )}
-          {storageError && <p className="storage-error" role="alert">{storageError}</p>}
+          {storageError && <p className="storage-error" role="alert">{say(storageError)}</p>}
         </section>
         <NotesAIChat hasPhoto={!!selectedChatNote && photos.has(selectedChatNote.id)} key={`${workflowOwnerId ?? "signed-out"}:${selectedChatNote?.id ?? "no-note"}`} note={selectedChatNote} currentViewNotes={visibleInboxIdeas} currentViewKey={currentViewKey} currentViewReady={storageReady} selectionIntent={notesChatSelectionIntent} userId={workflowOwnerId} accountStatus={workflowAccount.status} panelOpen={notesChatOpen} onTogglePanel={() => setNotesChatOpen(open => !open)} onConfirmAction={confirmNotesChatAction} />
         </div>
       </section>
     ) : view === "calendar" ? <section className="planner-page wrap calendar-page-redesign">
-      <button className="planner-back" type="button" onClick={() => router.push(workflowOwnerId ? "/home" : "/")}><ArrowLeft size={14}/> Home</button>
+      <button className="planner-back" type="button" onClick={() => router.push(workflowOwnerId ? "/home" : "/")}><ArrowLeft size={14}/> {tx("common.home")}</button>
       <header className="planner-page-heading calendar-page-header">
-        <div><div className="section-kicker">YOUR TIME, IN ONE PLACE</div><h1>AIASK <em>Calendar.</em></h1><p>Plan your time. Stay ahead.</p></div>
-        <div className="calendar-header-actions"><div className="planner-total"><CalendarDays size={17}/><span>{actualCalendarEvents.length} {actualCalendarEvents.length === 1 ? "event" : "events"}</span></div><button className="button button-dark" type="button" onClick={openCalendarEventForm}><Plus size={15}/> Add event</button></div>
+        <div><div className="section-kicker">{tx("calendar.kicker")}</div><h1>AIASK <em>{tx("calendar.title")}</em></h1><p>{tx("calendar.lead")}</p></div>
+        <div className="calendar-header-actions"><div className="planner-total"><CalendarDays size={17}/><span>{tx("calendar.eventCount", { count: actualCalendarEvents.length })}</span></div><button className="button button-dark" type="button" onClick={openCalendarEventForm}><Plus size={15}/> {tx("calendar.add")}</button></div>
       </header>
-      {cloudTaskMode && calendarCloud.loading && <p className="planner-sync-hint" role="status">Loading your cloud Calendar…</p>}
-      {cloudTaskMode && calendarCloud.error && <div className="reminder-error" role="alert">{calendarCloud.error} <button type="button" onClick={() => void calendarCloud.reload()} disabled={calendarCloud.loading}>Retry</button></div>}
+      {cloudTaskMode && calendarCloud.loading && <p className="planner-sync-hint" role="status">{tx("calendar.loading")}</p>}
+      {cloudTaskMode && calendarCloud.error && <div className="reminder-error" role="alert">{say(calendarCloud.error)} <button type="button" onClick={() => void calendarCloud.reload()} disabled={calendarCloud.loading}>{tx("common.retry")}</button></div>}
       {cloudTaskMode && workflowOwnerId && <CalendarMigration key={`calendar-migration-${workflowOwnerId}`} userId={workflowOwnerId} onImported={calendarCloud.reload} />}
-      {plannerNotice && <div className="planner-sync-notice" role="status" aria-live="polite"><Check size={15}/><span>{plannerNotice}</span><button type="button" onClick={() => setPlannerNotice("")} aria-label="Dismiss notification"><X size={14}/></button></div>}
+      {plannerNotice && <div className="planner-sync-notice" role="status" aria-live="polite"><Check size={15}/><span>{say(plannerNotice)}</span><button type="button" onClick={() => setPlannerNotice("")} aria-label={tx("common.dismissNotice")}><X size={14}/></button></div>}
       <div className="calendar-layout calendar-redesign-layout">
-        <section className="calendar-panel calendar-month-panel" aria-label="Monthly calendar">
-          <div className="calendar-toolbar calendar-redesign-toolbar"><h2>{new Intl.DateTimeFormat(defaultLocale, { month: "long", year: "numeric" }).format(calendarCursor)}</h2><div className="calendar-month-actions"><button type="button" aria-label="Previous month" onClick={() => changeCalendarMonth(-1)}><ArrowLeft size={15}/></button><button type="button" className="calendar-today" onClick={() => selectCalendarDay(toDateInputValue(new Date()))}>Today</button><button type="button" aria-label="Next month" onClick={() => changeCalendarMonth(1)}><ArrowRight size={15}/></button></div></div>
-          <div className="calendar-priority-legend" aria-label="Priority color key"><span><i className="priority-urgent"/>Urgent</span><span><i className="priority-attention"/>Attention</span><span><i className="priority-onTrack"/>On Track</span></div>
-          <div className="calendar-weekdays" aria-hidden="true">{["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map(day => <span key={day}>{day}</span>)}</div>
-          <div className="calendar-grid calendar-redesign-grid" role="group" aria-label="Calendar dates">{calendarDates.map(day => {
+        <section className="calendar-panel calendar-month-panel" aria-label={tx("calendar.monthly")}>
+          <div className="calendar-toolbar calendar-redesign-toolbar"><h2>{new Intl.DateTimeFormat(dateLocales[locale], { month: "long", year: "numeric" }).format(calendarCursor)}</h2><div className="calendar-month-actions"><button type="button" aria-label={tx("calendar.previousMonth")} onClick={() => changeCalendarMonth(-1)}><ArrowLeft size={15}/></button><button type="button" className="calendar-today" onClick={() => selectCalendarDay(toDateInputValue(new Date()))}>{tx("common.today")}</button><button type="button" aria-label={tx("calendar.nextMonth")} onClick={() => changeCalendarMonth(1)}><ArrowRight size={15}/></button></div></div>
+          <div className="calendar-priority-legend" aria-label={tx("calendar.priorityKey")}><span><i className="priority-urgent"/>{tx("priority.urgent")}</span><span><i className="priority-attention"/>{tx("priority.attention")}</span><span><i className="priority-onTrack"/>{tx("priority.onTrack")}</span></div>
+          <div className="calendar-weekdays" aria-hidden="true">{[1, 2, 3, 4, 5, 6, 7].map(day => <span key={day}>{new Intl.DateTimeFormat(dateLocales[locale], { weekday: "short" }).format(new Date(2024, 0, day))}</span>)}</div>
+          <div className="calendar-grid calendar-redesign-grid" role="group" aria-label={tx("calendar.dates")}>{calendarDates.map(day => {
             const cell = calendarDayCellItems(day.date, calendarEvents, visibleTodos, 3);
             const today = day.date === toDateInputValue(new Date());
             const selected = selectedCalendarDate === day.date;
-            const labels = cell.items.map(item => `${item.kind === "task" ? "To-do due" : "Event"}: ${item.title}`);
-            const ariaLabel = `${formatScheduleDate(day.date)}; ${cell.eventCount} Calendar events; ${cell.taskCount} To-dos due${labels.length ? `; ${labels.join("; ")}` : ""}${cell.overflow ? `; ${cell.overflow} more` : ""}`;
+            const labels = cell.items.map(item => `${item.kind === "task" ? tx("calendar.todoDue") : tx("calendar.event")}: ${item.title}`);
+            const ariaLabel = tx("calendar.dayLabel", { date: formatScheduleDate(day.date), events: cell.eventCount, tasks: cell.taskCount, items: labels.length ? `; ${labels.join("; ")}` : "", more: cell.overflow ? tx("calendar.dayMore", { count: cell.overflow }) : "" });
             return <button type="button" id={`calendar-day-${day.date}`} key={day.date} aria-label={ariaLabel} aria-pressed={selected} aria-current={today ? "date" : undefined} className={`calendar-day calendar-redesign-day${day.inMonth ? "" : " outside"}${selected ? " selected" : ""}${today ? " today" : ""}`} onClick={() => selectCalendarDay(day.date)} onKeyDown={event => handleCalendarDayKeyDown(event, day.date)}>
               <span className="calendar-day-number">{day.day}</span><span className="calendar-day-items" aria-hidden="true">
                 {cell.items.map(item => <span className={`calendar-cell-item ${item.kind}${item.completed ? " completed" : ""} priority-${getTaskPriority(item.priority)}`} key={`${item.kind}:${item.id}`} title={item.title}><i/>{item.title}</span>)}
-                {cell.overflow > 0 && <span className="calendar-cell-overflow">+{cell.overflow} more</span>}{cell.items.length === 0 && <span className="calendar-no-events">—</span>}
-              </span>{(cell.eventCount > 0 || cell.taskCount > 0) && <span className="calendar-cell-counts" aria-hidden="true">{cell.eventCount > 0 && <span className="calendar-event-count">{cell.eventCount} event{cell.eventCount === 1 ? "" : "s"}</span>}{cell.taskCount > 0 && <span className="calendar-task-count">{cell.taskCount} task{cell.taskCount === 1 ? "" : "s"}</span>}</span>}
+                {cell.overflow > 0 && <span className="calendar-cell-overflow">{tx("calendar.more", { count: cell.overflow })}</span>}{cell.items.length === 0 && <span className="calendar-no-events">—</span>}
+              </span>{(cell.eventCount > 0 || cell.taskCount > 0) && <span className="calendar-cell-counts" aria-hidden="true">{cell.eventCount > 0 && <span className="calendar-event-count">{tx("calendar.eventCount", { count: cell.eventCount })}</span>}{cell.taskCount > 0 && <span className="calendar-task-count">{tx("calendar.taskCount", { count: cell.taskCount })}</span>}</span>}
             </button>;
           })}</div>
         </section>
         <aside className="calendar-agenda calendar-redesign-agenda" aria-labelledby="calendar-agenda-title">
-          <div className="calendar-agenda-date"><div className="section-kicker">SELECTED DAY</div><h2 id="calendar-agenda-title">{formatScheduleDate(selectedCalendarDate)}</h2></div>
-          <section className="calendar-agenda-group" aria-labelledby="calendar-events-heading"><div className="calendar-agenda-group-heading"><h3 id="calendar-events-heading">Day Agenda</h3><span>{selectedDateEvents.length}</span></div>
-            {selectedDateEvents.length === 0 ? <p className="agenda-empty">No Calendar events for this day.</p> : selectedDateEvents.map(event => {
+          <div className="calendar-agenda-date"><div className="section-kicker">{tx("calendar.selectedDay")}</div><h2 id="calendar-agenda-title">{formatScheduleDate(selectedCalendarDate)}</h2></div>
+          <section className="calendar-agenda-group" aria-labelledby="calendar-events-heading"><div className="calendar-agenda-group-heading"><h3 id="calendar-events-heading">{tx("calendar.agenda")}</h3><span>{selectedDateEvents.length}</span></div>
+            {selectedDateEvents.length === 0 ? <p className="agenda-empty">{tx("calendar.noEvents")}</p> : selectedDateEvents.map(event => {
               const linkedTodo = visibleTodos.find(todo => todo.id === event.todoId || todo.eventId === event.id || todo.id === event.cloudTaskId);
               const priority = getTaskPriority(event.priority ?? linkedTodo?.priority);
               const lateDays = linkedTodo?.status === "Open" ? overdueDays(linkedTodo.dueDate, todayDate) : 0;
               return <article className={`agenda-event agenda-event-card priority-event-${priority}`} key={event.id}>
-                <div className="agenda-event-time">{event.scheduledTime ?? "ALL DAY"}</div><h4>{event.title}</h4>
-                <PriorityControl value={priority} onChange={value => setEventPriority(event.id, value)} label={`Priority for ${event.title}`} className="compact"/>
-                {lateDays > 0 && <span className="todo-overdue-status">{lateDays} {lateDays === 1 ? "day" : "days"} overdue</span>}
-                {event.description !== event.title && <p>{event.description}</p>}{event.ideaId && <small>Linked to: {ideas.find(item => item.id === event.ideaId)?.text.slice(0, 58) ?? "Saved idea"}</small>}
-                {event.sourceDocumentId && <small><Link href={`/?view=documents&documentId=${encodeURIComponent(event.sourceDocumentId)}`}>Open source document</Link></small>}
-                <div className="agenda-event-actions">{linkedTodo && <button type="button" onClick={() => void togglePlannerTodo(linkedTodo.id)}><Check size={13}/>{linkedTodo.status === "Done" ? "Reopen To-do" : "Complete To-do"}</button>}{event.cloudBacked && <button type="button" onClick={() => beginEditCalendarEvent(event)}><Pencil size={13}/> Edit</button>}<button type="button" aria-label={`Delete ${event.title}`} onClick={() => void deleteCalendarEvent(event.id)}><Trash2 size={13}/></button></div>
+                <div className="agenda-event-time">{event.scheduledTime ?? tx("calendar.allDay")}</div><h4>{event.title}</h4>
+                <PriorityControl value={priority} onChange={value => setEventPriority(event.id, value)} label={tx("planner.priorityFor", { title: event.title })} className="compact"/>
+                {lateDays > 0 && <span className="todo-overdue-status">{tx("planner.overdue", { days: lateDays })}</span>}
+                {event.description !== event.title && <p>{event.description}</p>}{event.ideaId && <small>{tx("calendar.linkedTo", { title: ideas.find(item => item.id === event.ideaId)?.text.slice(0, 58) ?? tx("planner.savedIdea") })}</small>}
+                {event.sourceDocumentId && <small><Link href={`/?view=documents&documentId=${encodeURIComponent(event.sourceDocumentId)}`}>{tx("planner.openSource")}</Link></small>}
+                <div className="agenda-event-actions">{linkedTodo && <button type="button" onClick={() => void togglePlannerTodo(linkedTodo.id)}><Check size={13}/>{linkedTodo.status === "Done" ? tx("calendar.reopen") : tx("calendar.complete")}</button>}{event.cloudBacked && <button type="button" onClick={() => beginEditCalendarEvent(event)}><Pencil size={13}/> {tx("common.edit")}</button>}<button type="button" aria-label={tx("planner.deleteItem", { title: event.title })} onClick={() => void deleteCalendarEvent(event.id)}><Trash2 size={13}/></button></div>
               </article>;
             })}
           </section>
-          <section className="calendar-agenda-group" aria-labelledby="calendar-tasks-heading"><div className="calendar-agenda-group-heading"><h3 id="calendar-tasks-heading">Tasks due</h3><span>{selectedDateTasks.length}</span></div>
-            {selectedDateTasks.length === 0 ? <p className="agenda-empty">No To-dos are due on this day.</p> : selectedDateTasks.map(todo => <article className={`calendar-due-task${todo.status === "Done" ? " completed" : ""}`} key={todo.id}>
-              <button type="button" className={`todo-check-button${todo.status === "Done" ? " checked" : ""}`} aria-label={todo.status === "Done" ? `Reopen ${todo.title}` : `Complete ${todo.title}`} onClick={() => void togglePlannerTodo(todo.id)}>{todo.status === "Done" && <Check size={13}/>}</button>
-              <div className="calendar-due-task-copy"><h4>{todo.title}</h4>{todo.remindAt && <small><Clock3 size={12}/> Reminder {formatDate(todo.remindAt)}</small>}</div>
-              <PriorityControl value={getTaskPriority(todo.priority)} onChange={value => void setTodoPriority(todo.id, value)} label={`Priority for ${todo.title}`} className="compact"/>
-              <button type="button" className="calendar-agenda-icon-button" aria-label={`Edit ${todo.title}`} onClick={() => { setView("todos"); beginEditTodo(todo); }}><Pencil size={14}/></button>
-              <button type="button" className="calendar-agenda-icon-button" aria-label={`Delete ${todo.title}`} onClick={() => void deleteTodo(todo.id)}><Trash2 size={14}/></button>
+          <section className="calendar-agenda-group" aria-labelledby="calendar-tasks-heading"><div className="calendar-agenda-group-heading"><h3 id="calendar-tasks-heading">{tx("calendar.tasksDue")}</h3><span>{selectedDateTasks.length}</span></div>
+            {selectedDateTasks.length === 0 ? <p className="agenda-empty">{tx("calendar.noTasks")}</p> : selectedDateTasks.map(todo => <article className={`calendar-due-task${todo.status === "Done" ? " completed" : ""}`} key={todo.id}>
+              <button type="button" className={`todo-check-button${todo.status === "Done" ? " checked" : ""}`} aria-label={todo.status === "Done" ? tx("planner.reopenItem", { title: todo.title }) : tx("planner.completeItem", { title: todo.title })} onClick={() => void togglePlannerTodo(todo.id)}>{todo.status === "Done" && <Check size={13}/>}</button>
+              <div className="calendar-due-task-copy"><h4>{todo.title}</h4>{todo.remindAt && <small><Clock3 size={12}/> {tx("planner.reminderAt", { date: formatDate(todo.remindAt) })}</small>}</div>
+              <PriorityControl value={getTaskPriority(todo.priority)} onChange={value => void setTodoPriority(todo.id, value)} label={tx("planner.priorityFor", { title: todo.title })} className="compact"/>
+              <button type="button" className="calendar-agenda-icon-button" aria-label={tx("planner.editItem", { title: todo.title })} onClick={() => { setView("todos"); beginEditTodo(todo); }}><Pencil size={14}/></button>
+              <button type="button" className="calendar-agenda-icon-button" aria-label={tx("planner.deleteItem", { title: todo.title })} onClick={() => void deleteTodo(todo.id)}><Trash2 size={14}/></button>
             </article>)}
           </section>
-          <div className="calendar-quick-add"><span className="section-kicker">QUICK ADD</span><div><button type="button" onClick={openCalendarEventForm}><Plus size={14}/> Event</button><button type="button" onClick={quickAddCalendarTask}><Check size={14}/> To-do</button></div></div>
+          <div className="calendar-quick-add"><span className="section-kicker">{tx("calendar.quickAdd")}</span><div><button type="button" onClick={openCalendarEventForm}><Plus size={14}/> {tx("calendar.event")}</button><button type="button" onClick={quickAddCalendarTask}><Check size={14}/> {tx("planner.todo")}</button></div></div>
           {calendarFormOpen && <form className="planner-form calendar-event-form" onSubmit={addCalendarEvent}>
-            <div className="section-kicker">{editingCalendarEvent?.scopeKey === plannerScopeKey ? "EDIT CALENDAR EVENT" : "ADD TO CALENDAR"}</div>
-            <label htmlFor="event-title">What’s happening?</label><input id="event-title" required value={eventTitle} onChange={event => updateCalendarEventDraft("title", event.target.value)} placeholder="e.g. Call the gallery"/>
-            <div className="planner-form-row"><label>Date<input type="date" required value={eventDate} onChange={event => updateCalendarEventDraft("date", event.target.value)}/></label><label>Time<input type="time" step="1" value={eventTime} onChange={event => updateCalendarEventDraft("time", event.target.value)}/></label></div>
-            <label htmlFor="event-description">Description <span>Optional</span></label><textarea id="event-description" value={eventDescription} onChange={event => updateCalendarEventDraft("description", event.target.value)} rows={3} placeholder="Add details for this calendar entry"/>
-            {eventSourceDocument && <p className="planner-source-reference">Source document: <Link href={`/?view=documents&documentId=${encodeURIComponent(eventSourceDocument.id)}`}>{eventSourceDocument.title}</Link>. Only its reference is linked.</p>}
-            {!editingCalendarEvent && <><label className="planner-event-link-task"><input type="checkbox" checked={eventCreateLinkedTask} onChange={event => { setEventCreateLinkedTask(event.target.checked); if (event.target.checked) { setEventDraftScopeKey(plannerScopeKey); setEventLinkedTaskIdState(""); } setReminderError(""); }}/> Create a linked To-do</label>
-              {!eventCreateLinkedTask && <><label htmlFor="event-link-existing-task">Link an existing To-do <span>Optional</span></label><select id="event-link-existing-task" value={eventLinkedTaskId} onChange={event => { setEventDraftScopeKey(plannerScopeKey); setEventLinkedTaskIdState(event.target.value); }}><option value="">No linked To-do</option>{visibleTodos.filter(todo => todo.status !== "Done").map(todo => <option key={todo.id} value={todo.id}>{todo.title}</option>)}</select></>}
-              {eventCreateLinkedTask ? <><label htmlFor="event-reminder">Remind me <span>Optional</span></label><input id="event-reminder" type="datetime-local" min={reminderMinimumTime} value={eventReminderAt} onChange={event => { updateCalendarEventDraft("reminderAt", event.target.value); setReminderError(""); }}/><small className="planner-sync-hint">In-app reminders are stored on the newly linked To-do.</small></> : <small className="planner-sync-hint">A Calendar event can stand alone or link to a To-do. Its reminder stays unchanged.</small>}</>}
-            {reminderError && <p className="reminder-error" role="alert">{reminderError}</p>}
-            <label htmlFor="event-idea">Related idea <span>Optional</span></label><select id="event-idea" value={eventIdeaId} onChange={event => updateCalendarEventDraft("ideaId", event.target.value)}><option value="">No linked idea</option>{ideas.map(item => <option key={item.id} value={item.id}>{item.text.replace(/\s+/g, " ").slice(0, 60)}</option>)}</select>
-            <PriorityControl value={eventPriority} onChange={setNewEventPriority} label="Priority for calendar event" className="priority-form-control"/>
-            <div className="document-link-actions"><button className="button button-dark" type="submit">{editingCalendarEvent?.scopeKey === plannerScopeKey ? "Save event changes" : <><Plus size={14}/> {eventCreateLinkedTask ? "Add event & linked To-do" : "Add event"}</>}</button><button className="button button-outline-light" type="button" onClick={resetCalendarEventForm}>Cancel</button></div>
+            <div className="section-kicker">{editingCalendarEvent?.scopeKey === plannerScopeKey ? tx("calendar.editEvent") : tx("calendar.addToCalendar")}</div>
+            <label htmlFor="event-title">{tx("calendar.what")}</label><input id="event-title" required value={eventTitle} onChange={event => updateCalendarEventDraft("title", event.target.value)} placeholder={tx("calendar.whatHint")}/>
+            <div className="planner-form-row"><label>{tx("common.date")}<input type="date" required value={eventDate} onChange={event => updateCalendarEventDraft("date", event.target.value)}/></label><label>{tx("common.time")}<input type="time" step="1" value={eventTime} onChange={event => updateCalendarEventDraft("time", event.target.value)}/></label></div>
+            <label htmlFor="event-description">{tx("common.description")} <span>{tx("common.optional")}</span></label><textarea id="event-description" value={eventDescription} onChange={event => updateCalendarEventDraft("description", event.target.value)} rows={3} placeholder={tx("calendar.descriptionHint")}/>
+            {eventSourceDocument && <p className="planner-source-reference">{tx("planner.source")} <Link href={`/?view=documents&documentId=${encodeURIComponent(eventSourceDocument.id)}`}>{eventSourceDocument.title}</Link>{tx("planner.sourceHint")}</p>}
+            {!editingCalendarEvent && <><label className="planner-event-link-task"><input type="checkbox" checked={eventCreateLinkedTask} onChange={event => { setEventCreateLinkedTask(event.target.checked); if (event.target.checked) { setEventDraftScopeKey(plannerScopeKey); setEventLinkedTaskIdState(""); } setReminderError(""); }}/> {tx("calendar.createTodo")}</label>
+              {!eventCreateLinkedTask && <><label htmlFor="event-link-existing-task">{tx("calendar.linkTodo")} <span>{tx("common.optional")}</span></label><select id="event-link-existing-task" value={eventLinkedTaskId} onChange={event => { setEventDraftScopeKey(plannerScopeKey); setEventLinkedTaskIdState(event.target.value); }}><option value="">{tx("calendar.noTodo")}</option>{visibleTodos.filter(todo => todo.status !== "Done").map(todo => <option key={todo.id} value={todo.id}>{todo.title}</option>)}</select></>}
+              {eventCreateLinkedTask ? <><label htmlFor="event-reminder">{tx("planner.remindMe")} <span>{tx("common.optional")}</span></label><input id="event-reminder" type="datetime-local" min={reminderMinimumTime} value={eventReminderAt} onChange={event => { updateCalendarEventDraft("reminderAt", event.target.value); setReminderError(""); }}/><small className="planner-sync-hint">{tx("calendar.reminderHint")}</small></> : <small className="planner-sync-hint">{tx("calendar.standalone")}</small>}</>}
+            {reminderError && <p className="reminder-error" role="alert">{say(reminderError)}</p>}
+            <label htmlFor="event-idea">{tx("planner.relatedIdea")} <span>{tx("common.optional")}</span></label><select id="event-idea" value={eventIdeaId} onChange={event => updateCalendarEventDraft("ideaId", event.target.value)}><option value="">{tx("planner.noIdea")}</option>{ideas.map(item => <option key={item.id} value={item.id}>{item.text.replace(/\s+/g, " ").slice(0, 60)}</option>)}</select>
+            <PriorityControl value={eventPriority} onChange={setNewEventPriority} label={tx("calendar.priority")} className="priority-form-control"/>
+            <div className="document-link-actions"><button className="button button-dark" type="submit">{editingCalendarEvent?.scopeKey === plannerScopeKey ? tx("calendar.save") : <><Plus size={14}/> {eventCreateLinkedTask ? tx("calendar.addBoth") : tx("calendar.add")}</>}</button><button className="button button-outline-light" type="button" onClick={resetCalendarEventForm}>{tx("common.cancel")}</button></div>
           </form>}
         </aside>
         <section className="calendar-ai-planner" aria-labelledby="calendar-ai-planner-title"><div className="calendar-ai-planner-heading"><Sparkles size={16}/><div><div className="section-kicker">{ui("partner")}</div><h2 id="calendar-ai-planner-title">{ui("plan")}</h2></div></div><PlannerAIChat key={`calendar-ai-chat-${workflowOwnerId ?? "local"}`} scope="calendar" context={calendarAIContext}
@@ -2249,48 +2252,48 @@ function HomeContent() {
     </section> : view === "todos" ? <section className="planner-page wrap">
 
 
-      <button className="planner-back" onClick={() => router.push(workflowOwnerId ? "/home" : "/")}><ArrowLeft size={14}/> Home</button><div className="planner-page-heading"><div><div className="section-kicker">SMALL STEPS, KEPT VISIBLE</div><h1>Your <em>To-do list.</em></h1><p>Set a due date to add the task to Calendar automatically. Add a reminder and AIASK will bring the next step back at the time you choose.</p></div><div className="planner-total"><Check size={17}/><span>{openTodos.length} open</span></div></div>
+      <button className="planner-back" onClick={() => router.push(workflowOwnerId ? "/home" : "/")}><ArrowLeft size={14}/> {tx("common.home")}</button><div className="planner-page-heading"><div><div className="section-kicker">{tx("todo.kicker")}</div><h1>{tx("todo.titleStart")} <em>{tx("todo.titleEnd")}</em></h1><p>{tx("todo.lead")}</p></div><div className="planner-total"><Check size={17}/><span>{tx("todo.open", { count: openTodos.length })}</span></div></div>
       {cloudTaskMode && workflowOwnerId && <TaskMigration key={`task-migration-${workflowOwnerId}`} userId={workflowOwnerId} onImported={taskCloud.reload} />}
       <PlannerAIChat key={`todo-ai-chat-${workflowOwnerId ?? "local"}`} scope="todos" context={todosAIContext} taskStatus={taskCloud.mutating ? "loading" : unifiedData.collections.tasks.status} userId={workflowOwnerId} onConfirm={(change, conversationId) => confirmAIPlannerChange(change, conversationId)} />
-      {cloudTaskMode && <div className="planner-sync-hint" role="status">Saved to your account. Browser tasks require import.</div>}
-      {cloudTaskMode && taskCloud.error && <div className="reminder-error" role="alert">{taskCloud.error} <button type="button" onClick={() => void taskCloud.reload()} disabled={taskCloud.loading}>Retry</button></div>}
-      {cloudTaskMode && taskCloud.loading && visibleTodos.length === 0 && <p role="status">Loading your cloud To-dos…</p>}
+      {cloudTaskMode && <div className="planner-sync-hint" role="status">{tx("todo.cloudHint")}</div>}
+      {cloudTaskMode && taskCloud.error && <div className="reminder-error" role="alert">{say(taskCloud.error)} <button type="button" onClick={() => void taskCloud.reload()} disabled={taskCloud.loading}>{tx("common.retry")}</button></div>}
+      {cloudTaskMode && taskCloud.loading && visibleTodos.length === 0 && <p role="status">{tx("todo.loading")}</p>}
       {editingTodoId && editingTodoOwnerKey === plannerScopeKey && <form className="planner-form todo-edit-form" onSubmit={saveTodoEdit}>
-        <div className="section-kicker">EDIT TO-DO</div>
-        <label htmlFor="edit-todo-title">Title</label><input id="edit-todo-title" required maxLength={240} value={editTodoTitle} onChange={event => setEditTodoTitle(event.target.value)} />
-        <label htmlFor="edit-todo-description">Description</label><textarea id="edit-todo-description" maxLength={4000} rows={3} value={editTodoDescription} onChange={event => setEditTodoDescription(event.target.value)} />
-        <label htmlFor="edit-todo-date">Due date</label><input id="edit-todo-date" type="date" value={editTodoDueDate} onChange={event => setEditTodoDueDate(event.target.value)} />
-        <label htmlFor="edit-todo-reminder">Reminder</label><input id="edit-todo-reminder" type="datetime-local" value={editTodoReminderAt} onChange={event => setEditTodoReminderAt(event.target.value)} />
-        <div className="document-link-actions"><button className="button button-dark" type="submit" disabled={taskCloud.mutating}>Save changes</button><button className="button button-outline-light" type="button" onClick={() => { setEditingTodoId(null); setEditingTodoOwnerKey(null); }}>Cancel</button></div>
+        <div className="section-kicker">{tx("todo.editKicker")}</div>
+        <label htmlFor="edit-todo-title">{tx("common.title")}</label><input id="edit-todo-title" required maxLength={240} value={editTodoTitle} onChange={event => setEditTodoTitle(event.target.value)} />
+        <label htmlFor="edit-todo-description">{tx("common.description")}</label><textarea id="edit-todo-description" maxLength={4000} rows={3} value={editTodoDescription} onChange={event => setEditTodoDescription(event.target.value)} />
+        <label htmlFor="edit-todo-date">{tx("todo.dueDate")}</label><input id="edit-todo-date" type="date" value={editTodoDueDate} onChange={event => setEditTodoDueDate(event.target.value)} />
+        <label htmlFor="edit-todo-reminder">{tx("todo.reminder")}</label><input id="edit-todo-reminder" type="datetime-local" value={editTodoReminderAt} onChange={event => setEditTodoReminderAt(event.target.value)} />
+        <div className="document-link-actions"><button className="button button-dark" type="submit" disabled={taskCloud.mutating}>{tx("common.saveChanges")}</button><button className="button button-outline-light" type="button" onClick={() => { setEditingTodoId(null); setEditingTodoOwnerKey(null); }}>{tx("common.cancel")}</button></div>
       </form>}
-      {plannerNotice && <div className="planner-sync-notice" role="status" aria-live="polite"><Check size={15}/><span>{plannerNotice}</span><button type="button" onClick={() => setPlannerNotice("")} aria-label="Dismiss notification"><X size={14}/></button></div>}
-      {linkDocumentDraft?.sourceDocument && <section className="document-link-review" aria-labelledby="document-link-title"><div><span className="section-kicker">DOCUMENT FOLLOW-UP</span><h2 id="document-link-title">Link an existing To-do</h2><p>Selected source: <Link href={`/?view=documents&documentId=${encodeURIComponent(linkDocumentDraft.sourceDocument.id)}`}>{linkDocumentDraft.sourceDocument.title}</Link>. This stores only the document reference on the {cloudTaskMode ? "cloud task" : "browser-based task"}.</p></div>{visibleTodos.length === 0 ? <p className="planner-sync-hint">There are no To-dos to link yet.</p> : <><label htmlFor="link-existing-todo">Choose a To-do</label><select id="link-existing-todo" value={linkExistingTodoId} onChange={event => setLinkExistingTodoId(event.target.value)}><option value="">Choose a task</option>{visibleTodos.map(item => <option key={item.id} value={item.id} disabled={Boolean(item.sourceDocumentId && item.sourceDocumentId !== linkDocumentDraft.sourceDocument?.id)}>{item.title} · {item.status}{item.sourceDocumentId ? " · already linked" : ""}</option>)}</select><div className="document-link-actions"><button type="button" className="button button-dark" disabled={!linkExistingTodoId || taskCloud.mutating} onClick={linkSelectedTaskToDocument}>Link selected task</button><button type="button" className="button button-outline-light" onClick={() => { setLinkDocumentDraft(null); setLinkExistingTodoId(""); setTodoSourceDocument(null); }}>Cancel</button></div></>}</section>}
-      <div className="todo-layout"><form className="planner-form todo-create-form" onSubmit={addTodo}><div className="section-kicker">ADD A TO-DO</div>{openTodos.length === 0 && doneTodos.length === 0 && <p className="reminder-first-use">Start with one real task. AIASK can remind you when it is time to take the next step.</p>}<label htmlFor="todo-title">What needs doing?</label><input id="todo-title" required value={todoTitle} onChange={event => { beginTodoDraftForCurrentScope(); setTodoTitle(event.target.value); }} placeholder="Write a clear next step"/><label htmlFor="todo-description">Description <span>Optional</span></label><textarea id="todo-description" value={todoDescription} onChange={event => { beginTodoDraftForCurrentScope(); setTodoDescription(event.target.value); }} rows={3} placeholder="Add details for this task"/>{todoSourceDocument && <p className="planner-source-reference">Source document: <Link href={`/?view=documents&documentId=${encodeURIComponent(todoSourceDocument.id)}`}>{todoSourceDocument.title}</Link>. Only its reference is linked.</p>}<label htmlFor="todo-date">Due date <span>Optional</span></label><input id="todo-date" type="date" value={todoDueDate} onChange={event => { beginTodoDraftForCurrentScope(); setTodoDueDate(event.target.value); }}/><small className="planner-sync-hint">{todoDueDate ? "This task will also appear on Calendar as an all-day item." : "Choose a date to link it to Calendar."}</small><label htmlFor="todo-reminder">Remind me <span>Optional</span></label><input id="todo-reminder" type="datetime-local" min={reminderMinimumTime} value={todoReminderAt} onChange={event => { beginTodoDraftForCurrentScope(); setTodoReminderAt(event.target.value); setReminderError(""); }}/><small className="planner-sync-hint">AIASK checks reminders while this page is open. You can enable browser notifications for a desktop alert.</small><div className="notification-permission-row">{notificationPermission === "default" && <button type="button" onClick={enableBrowserNotifications}><Bell size={13}/> Enable browser notifications</button>}{notificationPermission === "granted" && <span><Bell size={13}/> Browser notifications enabled</span>}{notificationPermission === "denied" && <span>Browser notifications are blocked. In-app reminders still work while AIASK is open.</span>}{notificationPermission === "unsupported" && <span>In-app reminders work while AIASK is open.</span>}</div>{reminderError && <p className="reminder-error" role="alert">{reminderError}</p>}<label htmlFor="todo-idea">Related idea <span>Optional</span></label><select id="todo-idea" value={todoIdeaId} onChange={event => { beginTodoDraftForCurrentScope(); setTodoIdeaId(event.target.value); }}><option value="">No linked idea</option>{ideas.map(item => <option key={item.id} value={item.id}>{item.text.replace(/\s+/g, " ").slice(0, 60)}</option>)}</select><PriorityControl value={todoPriority} onChange={setNewTodoPriority} label="Priority for new to-do" className="priority-form-control"/><button className="button button-dark" type="submit"><Plus size={14}/> {todoDueDate ? "Add to-do & Calendar" : "Add to-do"}</button></form>
+      {plannerNotice && <div className="planner-sync-notice" role="status" aria-live="polite"><Check size={15}/><span>{say(plannerNotice)}</span><button type="button" onClick={() => setPlannerNotice("")} aria-label={tx("common.dismissNotice")}><X size={14}/></button></div>}
+      {linkDocumentDraft?.sourceDocument && <section className="document-link-review" aria-labelledby="document-link-title"><div><span className="section-kicker">{tx("todo.linkKicker")}</span><h2 id="document-link-title">{tx("todo.linkTitle")}</h2><p>{tx("todo.linkSource")} <Link href={`/?view=documents&documentId=${encodeURIComponent(linkDocumentDraft.sourceDocument.id)}`}>{linkDocumentDraft.sourceDocument.title}</Link>{tx("todo.linkHint", { kind: cloudTaskMode ? tx("todo.cloudTask") : tx("todo.browserTask") })}</p></div>{visibleTodos.length === 0 ? <p className="planner-sync-hint">{tx("todo.nothingToLink")}</p> : <><label htmlFor="link-existing-todo">{tx("todo.choose")}</label><select id="link-existing-todo" value={linkExistingTodoId} onChange={event => setLinkExistingTodoId(event.target.value)}><option value="">{tx("todo.chooseTask")}</option>{visibleTodos.map(item => <option key={item.id} value={item.id} disabled={Boolean(item.sourceDocumentId && item.sourceDocumentId !== linkDocumentDraft.sourceDocument?.id)}>{item.title} · {say(item.status)}{item.sourceDocumentId ? tx("todo.alreadyLinked") : ""}</option>)}</select><div className="document-link-actions"><button type="button" className="button button-dark" disabled={!linkExistingTodoId || taskCloud.mutating} onClick={linkSelectedTaskToDocument}>{tx("todo.link")}</button><button type="button" className="button button-outline-light" onClick={() => { setLinkDocumentDraft(null); setLinkExistingTodoId(""); setTodoSourceDocument(null); }}>{tx("common.cancel")}</button></div></>}</section>}
+      <div className="todo-layout"><form className="planner-form todo-create-form" onSubmit={addTodo}><div className="section-kicker">{tx("todo.addKicker")}</div>{openTodos.length === 0 && doneTodos.length === 0 && <p className="reminder-first-use">{tx("todo.addLead")}</p>}<label htmlFor="todo-title">{tx("todo.what")}</label><input id="todo-title" required value={todoTitle} onChange={event => { beginTodoDraftForCurrentScope(); setTodoTitle(event.target.value); }} placeholder={tx("todo.whatHint")}/><label htmlFor="todo-description">{tx("common.description")} <span>{tx("common.optional")}</span></label><textarea id="todo-description" value={todoDescription} onChange={event => { beginTodoDraftForCurrentScope(); setTodoDescription(event.target.value); }} rows={3} placeholder={tx("todo.descriptionHint")}/>{todoSourceDocument && <p className="planner-source-reference">{tx("planner.source")} <Link href={`/?view=documents&documentId=${encodeURIComponent(todoSourceDocument.id)}`}>{todoSourceDocument.title}</Link>{tx("planner.sourceHint")}</p>}<label htmlFor="todo-date">{tx("todo.dueDate")} <span>{tx("common.optional")}</span></label><input id="todo-date" type="date" value={todoDueDate} onChange={event => { beginTodoDraftForCurrentScope(); setTodoDueDate(event.target.value); }}/><small className="planner-sync-hint">{todoDueDate ? tx("todo.dueHint") : tx("todo.noDueHint")}</small><label htmlFor="todo-reminder">{tx("planner.remindMe")} <span>{tx("common.optional")}</span></label><input id="todo-reminder" type="datetime-local" min={reminderMinimumTime} value={todoReminderAt} onChange={event => { beginTodoDraftForCurrentScope(); setTodoReminderAt(event.target.value); setReminderError(""); }}/><small className="planner-sync-hint">{tx("todo.notifyHint")}</small><div className="notification-permission-row">{notificationPermission === "default" && <button type="button" onClick={enableBrowserNotifications}><Bell size={13}/> {tx("todo.notifyEnable")}</button>}{notificationPermission === "granted" && <span><Bell size={13}/> {tx("todo.notifyOn")}</span>}{notificationPermission === "denied" && <span>{tx("todo.notifyBlocked")}</span>}{notificationPermission === "unsupported" && <span>{tx("todo.notifyInApp")}</span>}</div>{reminderError && <p className="reminder-error" role="alert">{say(reminderError)}</p>}<label htmlFor="todo-idea">{tx("planner.relatedIdea")} <span>{tx("common.optional")}</span></label><select id="todo-idea" value={todoIdeaId} onChange={event => { beginTodoDraftForCurrentScope(); setTodoIdeaId(event.target.value); }}><option value="">{tx("planner.noIdea")}</option>{ideas.map(item => <option key={item.id} value={item.id}>{item.text.replace(/\s+/g, " ").slice(0, 60)}</option>)}</select><PriorityControl value={todoPriority} onChange={setNewTodoPriority} label={tx("todo.priority")} className="priority-form-control"/><button className="button button-dark" type="submit"><Plus size={14}/> {todoDueDate ? tx("todo.addBoth") : tx("todo.add")}</button></form>
         <div className="todo-list-panel">
-          <div className="todo-list-heading"><div><div className="section-kicker">UP NEXT</div><h2>{openTodos.length} open {openTodos.length === 1 ? "task" : "tasks"}</h2></div></div>
-          {cloudTaskMode && taskCloud.loading && visibleTodos.length === 0 ? <div className="todo-empty" role="status">Loading your cloud To-dos…</div> : cloudTaskMode && taskCloud.error && visibleTodos.length === 0 ? <div className="todo-empty" role="alert">Your cloud task list is unavailable. Use Retry above after the connection recovers.</div> : openTodos.length === 0 && doneTodos.length === 0 ? <div className="todo-empty"><span className="empty-icon"><Check size={21}/></span><h3>Your list is clear.</h3><p>Add a next step or create one from a calendar event.</p></div> : <>
+          <div className="todo-list-heading"><div><div className="section-kicker">{tx("todo.next")}</div><h2>{tx("todo.openTasks", { count: openTodos.length })}</h2></div></div>
+          {cloudTaskMode && taskCloud.loading && visibleTodos.length === 0 ? <div className="todo-empty" role="status">{tx("todo.loading")}</div> : cloudTaskMode && taskCloud.error && visibleTodos.length === 0 ? <div className="todo-empty" role="alert">{tx("todo.unavailable")}</div> : openTodos.length === 0 && doneTodos.length === 0 ? <div className="todo-empty"><span className="empty-icon"><Check size={21}/></span><h3>{tx("todo.clear")}</h3><p>{tx("todo.clearHint")}</p></div> : <>
             {openTodos.slice().sort((a, b) => (a.dueDate || "9999").localeCompare(b.dueDate || "9999")).map(todo => {
               const lateDays = overdueDays(todo.dueDate, todayDate);
               return <article className="todo-item" key={todo.id}>
-                <button className="todo-check-button" aria-label={`Mark ${todo.title} complete`} onClick={() => togglePlannerTodo(todo.id)}><span/></button>
+                <button className="todo-check-button" aria-label={tx("planner.completeItem", { title: todo.title })} onClick={() => togglePlannerTodo(todo.id)}><span/></button>
                 <div className="todo-item-copy">
                   <h3>{todo.title}</h3>
                   <div className="todo-item-meta">
-                    {todo.dueDate && <span><CalendarDays size={12}/> Due {formatScheduleDate(todo.dueDate)}</span>}
-                    {lateDays > 0 && <span className="todo-overdue-status">{lateDays} {lateDays === 1 ? "day" : "days"} overdue</span>}
-                    {todo.remindAt && <span><Clock3 size={12}/> Reminder {formatDate(todo.remindAt)}</span>}
-                    {todo.eventId && <span>Calendar linked</span>}
-                    {todo.ideaId && <span>Idea: {ideas.find(item => item.id === todo.ideaId)?.text.replace(/\s+/g, " ").slice(0, 45) ?? "Saved idea"}</span>}
+                    {todo.dueDate && <span><CalendarDays size={12}/> {tx("todo.due", { date: formatScheduleDate(todo.dueDate) })}</span>}
+                    {lateDays > 0 && <span className="todo-overdue-status">{tx("planner.overdue", { days: lateDays })}</span>}
+                    {todo.remindAt && <span><Clock3 size={12}/> {tx("planner.reminderAt", { date: formatDate(todo.remindAt) })}</span>}
+                    {todo.eventId && <span>{tx("todo.calendarLinked")}</span>}
+                    {todo.ideaId && <span>{tx("todo.idea", { title: ideas.find(item => item.id === todo.ideaId)?.text.replace(/\s+/g, " ").slice(0, 45) ?? tx("planner.savedIdea") })}</span>}
                   </div>
                   {todo.description && <p className="todo-description">{todo.description}</p>}
-                  {todo.sourceDocumentId && <Link className="planner-document-source-link" href={`/?view=documents&documentId=${encodeURIComponent(todo.sourceDocumentId)}`}>Open source document</Link>}
+                  {todo.sourceDocumentId && <Link className="planner-document-source-link" href={`/?view=documents&documentId=${encodeURIComponent(todo.sourceDocumentId)}`}>{tx("planner.openSource")}</Link>}
                 </div>
-                <button type="button" className="button button-outline-light" onClick={() => beginEditTodo(todo)} disabled={taskCloud.mutating}><Pencil size={13}/> Edit</button>
-                <PriorityControl value={todo.priority} onChange={value => setTodoPriority(todo.id, value)} label={`Priority for ${todo.title}`}/>
-                <button className="todo-delete" aria-label="Delete to-do" onClick={() => deleteTodo(todo.id)}><Trash2 size={14}/></button>
+                <button type="button" className="button button-outline-light" onClick={() => beginEditTodo(todo)} disabled={taskCloud.mutating}><Pencil size={13}/> {tx("common.edit")}</button>
+                <PriorityControl value={todo.priority} onChange={value => setTodoPriority(todo.id, value)} label={tx("planner.priorityFor", { title: todo.title })}/>
+                <button className="todo-delete" aria-label={tx("todo.delete")} onClick={() => deleteTodo(todo.id)}><Trash2 size={14}/></button>
               </article>;
             })}
-            {doneTodos.length > 0 && <><div className="section-kicker todo-done-heading">COMPLETED · {doneTodos.length}</div>{doneTodos.map(todo => <article className="todo-item done" key={todo.id}><button className="todo-check-button checked" aria-label="Reopen to-do" onClick={() => togglePlannerTodo(todo.id)}><Check size={13}/></button><div className="todo-item-copy"><h3>{todo.title}</h3><div className="todo-item-meta"><span>Completed</span>{todo.dueDate && <span>Due {formatScheduleDate(todo.dueDate)}</span>}</div></div><button type="button" className="button button-outline-light" onClick={() => beginEditTodo(todo)} disabled={taskCloud.mutating}><Pencil size={13}/> Edit</button><PriorityControl value={todo.priority} onChange={value => setTodoPriority(todo.id, value)} label={`Priority for ${todo.title}`}/><button className="todo-delete" aria-label="Delete to-do" onClick={() => deleteTodo(todo.id)}><Trash2 size={14}/></button></article>)}</>}
+            {doneTodos.length > 0 && <><div className="section-kicker todo-done-heading">{tx("todo.completedCount", { count: doneTodos.length })}</div>{doneTodos.map(todo => <article className="todo-item done" key={todo.id}><button className="todo-check-button checked" aria-label={tx("calendar.reopen")} onClick={() => togglePlannerTodo(todo.id)}><Check size={13}/></button><div className="todo-item-copy"><h3>{todo.title}</h3><div className="todo-item-meta"><span>{tx("todo.completed")}</span>{todo.dueDate && <span>{tx("todo.due", { date: formatScheduleDate(todo.dueDate) })}</span>}</div></div><button type="button" className="button button-outline-light" onClick={() => beginEditTodo(todo)} disabled={taskCloud.mutating}><Pencil size={13}/> {tx("common.edit")}</button><PriorityControl value={todo.priority} onChange={value => setTodoPriority(todo.id, value)} label={tx("planner.priorityFor", { title: todo.title })}/><button className="todo-delete" aria-label={tx("todo.delete")} onClick={() => deleteTodo(todo.id)}><Trash2 size={14}/></button></article>)}</>}
           </>}
         </div>
       </div>
@@ -2300,19 +2303,19 @@ function HomeContent() {
       onOpenView={setView}
       capture={<>
         <form className="lp-capture-form" onSubmit={captureFromHome}>
-          <label className="lp-capture-label" htmlFor="home-idea">What’s your idea?</label>
+          <label className="lp-capture-label" htmlFor="home-idea">{tx("notes.ideaTitle")}</label>
           <textarea id="home-idea" value={homeIdea} onChange={event => { setHomeIdea(event.target.value); setHomeIdeaSaved(false); }}
-            placeholder="A problem you’d love to solve. Something you want to create. A possibility worth exploring…" rows={3} />
-          <div><small>Keep it in Notes. Explore when you’re ready.</small><button type="submit" disabled={!homeIdea.trim() || !storageReady || ideasIncomplete || ideasSaving}>{ideasSaving ? "Saving…" : "Save my idea"} <ArrowUpRight size={14} aria-hidden="true" /></button></div>
+            placeholder={tx("notes.ideaHint")} rows={3} />
+          <div><small>{tx("notes.ideaKeep")}</small><button type="submit" disabled={!homeIdea.trim() || !storageReady || ideasIncomplete || ideasSaving}>{ideasSaving ? "Saving…" : "Save my idea"} <ArrowUpRight size={14} aria-hidden="true" /></button></div>
         </form>
-        {storageError && !captureOpen && <p className="storage-error" role="alert">{storageError}</p>}
-        {homeIdeaSaved && <div className="lp-capture-confirm" role="status"><Check size={14} />Saved to Notes <button type="button" onClick={() => { setView("inbox"); setSelectedIdea(null); }}>Open Notes <ArrowRight size={13} /></button></div>}
+        {storageError && !captureOpen && <p className="storage-error" role="alert">{say(storageError)}</p>}
+        {homeIdeaSaved && <div className="lp-capture-confirm" role="status"><Check size={14} />{tx("notes.ideaSaved")} <button type="button" onClick={() => { setView("inbox"); setSelectedIdea(null); }}>{tx("notes.open")} <ArrowRight size={13} /></button></div>}
       </>}
     />
 
     </>}
 
-    {view !== "home" && <footer className="page-footer wrap"><Link href="/about">About Us</Link></footer>}
+    {view !== "home" && <footer className="page-footer wrap"><Link href="/about">{tx("notes.about")}</Link></footer>}
 
     {view === "inbox" && selectedIdea && (() => {
       const display = ideaTitleAndSummary(selectedIdea.text);
@@ -2320,138 +2323,138 @@ function HomeContent() {
       const currentAnalysisError = ideaAnalysisError && ideaAnalysisError.ideaId === selectedIdea.id && ideaAnalysisError.partnerRole === PARTNER_ROLE_ID.guide ? ideaAnalysisError.message : "";
       const isAnalyzing = analyzingIdeaId === selectedIdea.id;
       return <div className="idea-drawer-layer">
-        <button className="idea-drawer-backdrop" type="button" aria-label="Close idea details" onClick={() => setSelectedIdea(null)} />
+        <button className="idea-drawer-backdrop" type="button" aria-label={tx("notes.closeIdea")} onClick={() => setSelectedIdea(null)} />
         <aside className="idea-drawer" role="dialog" aria-modal="true" aria-labelledby="idea-drawer-title">
             <div className="idea-drawer-heading">
-            <div><span className="section-kicker">NOTES</span><h2 id="idea-drawer-title">{display.title}</h2></div>
-            <button className="modal-close" type="button" onClick={() => setSelectedIdea(null)} aria-label="Close details"><X size={18}/></button>
+            <div><span className="section-kicker">{tx("notes.titleUpper")}</span><h2 id="idea-drawer-title">{display.title}</h2></div>
+            <button className="modal-close" type="button" onClick={() => setSelectedIdea(null)} aria-label={tx("notes.closeDetails")}><X size={18}/></button>
           </div>
           <div className="idea-drawer-scroll">
-            <div className="idea-drawer-meta"><span className="idea-status"><i/> {selectedIdea.status ?? "Saved"}</span><time>Created {formatDate(selectedIdea.createdAt)}</time></div>
-              <label className="note-type-control">Record type<select value={noteType(selectedIdea)} disabled={ideasIncomplete || ideasSaving} onChange={event => { void changeIdeaType(selectedIdea, event.target.value as NoteType); }}>{(["Quick Note", "Idea", "Reflection", "Action Item"] as NoteType[]).map(type => <option key={type} value={type}>{type}</option>)}</select></label>
-            <div className="idea-drawer-original"><span>ORIGINAL NOTE</span><p>{selectedIdea.text}</p></div>
+            <div className="idea-drawer-meta"><span className="idea-status"><i/> {say(selectedIdea.status ?? "Saved")}</span><time>{tx("notes.createdAt", { date: formatDate(selectedIdea.createdAt) })}</time></div>
+              <label className="note-type-control">{tx("notes.recordType")}<select value={noteType(selectedIdea)} disabled={ideasIncomplete || ideasSaving} onChange={event => { void changeIdeaType(selectedIdea, event.target.value as NoteType); }}>{(["Quick Note", "Idea", "Reflection", "Action Item"] as NoteType[]).map(type => <option key={type} value={type}>{say(type)}</option>)}</select></label>
+            <div className="idea-drawer-original"><span>{tx("notes.original")}</span><p>{selectedIdea.text}</p></div>
 
             <section className="work-memory-panel" aria-labelledby="work-memory-heading">
-              <div className="work-memory-heading"><div><span className="section-kicker">WORK MEMORY</span><h3 id="work-memory-heading">From this Memo</h3></div><Sparkles size={17}/></div>
-              <p className="work-memory-intro">AI suggests people, commitments, decisions, and facts from this note. Check the source and confirm each detail before it becomes work memory.</p>
+              <div className="work-memory-heading"><div><span className="section-kicker">{tx("memory.kicker")}</span><h3 id="work-memory-heading">{tx("memory.title")}</h3></div><Sparkles size={17}/></div>
+              <p className="work-memory-intro">{tx("memory.lead")}</p>
               <button className="button button-dark work-memory-extract" type="button" onClick={() => void extractMemoWorkMemory(selectedIdea)} disabled={extractingMemoryMemoId !== null || workMemoryIncomplete || !workflowOwnerId || selectedIdea.text.length > 8000}>
-                {extractingMemoryMemoId === selectedIdea.id ? "Reviewing Memo…" : "Extract Work Memory"}<Sparkles size={14}/>
+                {extractingMemoryMemoId === selectedIdea.id ? tx("memory.reviewing") : tx("memory.extract")}<Sparkles size={14}/>
               </button>
-              {!workflowOwnerId && <p className="work-memory-hint">Sign in to extract Work Memory from this Memo.</p>}
-              {selectedIdea.text.length > 8000 && <p className="work-memory-hint">This Memo is too long for extraction. Shorten it to 8,000 characters or fewer.</p>}
-              {workMemoryIncomplete && <p className="work-memory-error" role="alert">Saved Work Memory could not be read safely, so changes are paused.</p>}
-              {workMemoryFeedback?.memoId === selectedIdea.id && <p className={workMemoryFeedback.error ? "work-memory-error" : "work-memory-feedback"} role={workMemoryFeedback.error ? "alert" : "status"}>{workMemoryFeedback.message}</p>}
+              {!workflowOwnerId && <p className="work-memory-hint">{tx("memory.signIn")}</p>}
+              {selectedIdea.text.length > 8000 && <p className="work-memory-hint">{tx("memory.tooLong")}</p>}
+              {workMemoryIncomplete && <p className="work-memory-error" role="alert">{tx("memory.paused")}</p>}
+              {workMemoryFeedback?.memoId === selectedIdea.id && <p className={workMemoryFeedback.error ? "work-memory-error" : "work-memory-feedback"} role={workMemoryFeedback.error ? "alert" : "status"}>{say(workMemoryFeedback.message)}</p>}
 
               {selectedMemoWorkMemory.filter(memory => memory.status !== "dismissed").map(memory => <article className={`work-memory-item ${memory.status}`} key={memory.id}>
-                <div className="work-memory-item-heading"><span className="work-memory-type">{memory.type}</span><span className={`work-memory-status ${memory.status}`}>{memory.status === "confirmed" ? "Confirmed by you" : "AI suggestion · not confirmed"}</span></div>
+                <div className="work-memory-item-heading"><span className="work-memory-type">{tx(`memory.${memory.type}`)}</span><span className={`work-memory-status ${memory.status}`}>{memory.status === "confirmed" ? tx("memory.confirmed") : tx("memory.suggested")}</span></div>
                 <h4>{memory.label}</h4><p className="work-memory-value">{memory.value}</p>
-                <blockquote><span>Source · this Memo</span><p>“{memory.evidence}”</p></blockquote>
-                {memory.sourceMemoUpdatedAt !== (selectedIdea.updatedAt ?? selectedIdea.createdAt) && <p className="work-memory-needs-confirmation">This Memo changed after extraction. Recheck the source before confirming.</p>}
-                {memory.needsConfirmation && <p className="work-memory-needs-confirmation">Date, identity, or context needs your confirmation.</p>}
-                {memory.status === "suggested" && <div className="work-memory-actions"><button type="button" className="button button-dark" onClick={() => updateWorkMemoryStatus(memory.id, "confirmed")} disabled={workMemoryIncomplete}><Check size={14}/> Confirm and save</button><button type="button" className="work-memory-dismiss" onClick={() => updateWorkMemoryStatus(memory.id, "dismissed")} disabled={workMemoryIncomplete}>Dismiss</button></div>}
+                <blockquote><span>{tx("memory.source")}</span><p>“{memory.evidence}”</p></blockquote>
+                {memory.sourceMemoUpdatedAt !== (selectedIdea.updatedAt ?? selectedIdea.createdAt) && <p className="work-memory-needs-confirmation">{tx("memory.changed")}</p>}
+                {memory.needsConfirmation && <p className="work-memory-needs-confirmation">{tx("memory.needsReview")}</p>}
+                {memory.status === "suggested" && <div className="work-memory-actions"><button type="button" className="button button-dark" onClick={() => updateWorkMemoryStatus(memory.id, "confirmed")} disabled={workMemoryIncomplete}><Check size={14}/> {tx("memory.confirm")}</button><button type="button" className="work-memory-dismiss" onClick={() => updateWorkMemoryStatus(memory.id, "dismissed")} disabled={workMemoryIncomplete}>{tx("common.dismiss")}</button></div>}
               </article>)}
-              {selectedMemoWorkMemory.filter(memory => memory.status === "dismissed").length > 0 && <details className="work-memory-dismissed"><summary>Dismissed ({selectedMemoWorkMemory.filter(memory => memory.status === "dismissed").length})</summary>{selectedMemoWorkMemory.filter(memory => memory.status === "dismissed").map(memory => <div key={memory.id}><span>{memory.type}</span><p><b>{memory.label}:</b> {memory.value}</p><button type="button" onClick={() => updateWorkMemoryStatus(memory.id, "suggested")} disabled={workMemoryIncomplete}>Restore suggestion</button></div>)}</details>}
+              {selectedMemoWorkMemory.filter(memory => memory.status === "dismissed").length > 0 && <details className="work-memory-dismissed"><summary>{tx("memory.dismissed", { count: selectedMemoWorkMemory.filter(memory => memory.status === "dismissed").length })}</summary>{selectedMemoWorkMemory.filter(memory => memory.status === "dismissed").map(memory => <div key={memory.id}><span>{tx(`memory.${memory.type}`)}</span><p><b>{memory.label}:</b> {memory.value}</p><button type="button" onClick={() => updateWorkMemoryStatus(memory.id, "suggested")} disabled={workMemoryIncomplete}>{tx("memory.restore")}</button></div>)}</details>}
             </section>
 
-            {calendarEvents.filter(event => event.ideaId === selectedIdea.id).map(event => <div className="detail-schedule" key={event.id}><span><CalendarDays size={14}/> CALENDAR &amp; TO-DO</span><b>{event.title}</b><small>{formatScheduleDate(event.scheduledDate)}{event.scheduledTime ? " - " + event.scheduledTime : " - All day"} - {visibleTodos.find(todo => todo.id === event.todoId || todo.id === event.cloudTaskId)?.status ?? "Open"}</small></div>)}
-            {visibleTodos.filter(todo => todo.ideaId === selectedIdea.id && !todo.eventId).map(todo => <div className="detail-schedule" key={todo.id}><span><Check size={14}/> LINKED TO-DO</span><b>{todo.title}</b><small>{todo.dueDate ? "Due " + formatScheduleDate(todo.dueDate) : "No due date"} - {todo.status}</small></div>)}
-            {selectedIdea.progressUpdatedAt && <p className="idea-drawer-updated">Last check-in {formatDate(selectedIdea.progressUpdatedAt)}</p>}
-            {selectedIdea.updatedAt && !selectedIdea.progressUpdatedAt && <p className="idea-drawer-updated">Edited {formatDate(selectedIdea.updatedAt)}</p>}
+            {calendarEvents.filter(event => event.ideaId === selectedIdea.id).map(event => <div className="detail-schedule" key={event.id}><span><CalendarDays size={14}/> {tx("notes.calendarTodo")}</span><b>{event.title}</b><small>{formatScheduleDate(event.scheduledDate)}{event.scheduledTime ? " - " + event.scheduledTime : tx("notes.allDay")} - {say(visibleTodos.find(todo => todo.id === event.todoId || todo.id === event.cloudTaskId)?.status ?? "Open")}</small></div>)}
+            {visibleTodos.filter(todo => todo.ideaId === selectedIdea.id && !todo.eventId).map(todo => <div className="detail-schedule" key={todo.id}><span><Check size={14}/> {tx("notes.linkedTodo")}</span><b>{todo.title}</b><small>{todo.dueDate ? tx("notes.due") + " " + formatScheduleDate(todo.dueDate) : tx("notes.noDue")} - {say(todo.status)}</small></div>)}
+            {selectedIdea.progressUpdatedAt && <p className="idea-drawer-updated">{tx("notes.lastCheckIn", { date: formatDate(selectedIdea.progressUpdatedAt) })}</p>}
+            {selectedIdea.updatedAt && !selectedIdea.progressUpdatedAt && <p className="idea-drawer-updated">{tx("notes.editedAt", { date: formatDate(selectedIdea.updatedAt) })}</p>}
 
-            {noteType(selectedIdea) === "Action Item" && <div className="note-action-item-help"><p>Action Items stay in Notes until you choose to create a task.</p><button type="button" className="button button-outline-light" onClick={() => prepareTodoFromNote(selectedIdea)}>Prepare a To-do draft <ArrowRight size={14}/></button><small>Review and edit it before adding it. To set a follow-up later, connect the saved task in Workspace.</small></div>}
+            {noteType(selectedIdea) === "Action Item" && <div className="note-action-item-help"><p>{tx("notes.actionKept")}</p><button type="button" className="button button-outline-light" onClick={() => prepareTodoFromNote(selectedIdea)}>{tx("notes.prepareTodo")} <ArrowRight size={14}/></button><small>{tx("notes.prepareHint")}</small></div>}
 
             <section className="idea-analysis" aria-labelledby="idea-analysis-heading">
-              <div className="idea-analysis-heading"><div><span className="section-kicker">{ui("partner")}</span><h3 id="idea-analysis-heading">Organize with AI</h3></div><Sparkles size={17}/></div>
-              <p className="idea-analysis-intro">Ask AI Partner for a perspective, useful questions, and a possible next step. Your saved note stays unchanged.</p>
+              <div className="idea-analysis-heading"><div><span className="section-kicker">{ui("partner")}</span><h3 id="idea-analysis-heading">{tx("notes.organize")}</h3></div><Sparkles size={17}/></div>
+              <p className="idea-analysis-intro">{tx("notes.organizeLead")}</p>
               <button className="button button-dark idea-analysis-button" type="button" onClick={() => void analyzeIdea(selectedIdea)} disabled={analyzingIdeaId !== null}>
-                <Sparkles size={15}/>{isAnalyzing ? "Organizing..." : currentAnalysis ? "Organize again" : "Organize with AI"}
+                <Sparkles size={15}/>{isAnalyzing ? tx("notes.organizing") : currentAnalysis ? tx("notes.organizeAgain") : tx("notes.organize")}
               </button>
-              {isAnalyzing && <div className="idea-analysis-loading" role="status" aria-live="polite"><span/> AI Partner is reviewing your note...</div>}
-              {currentAnalysisError && <p className="idea-analysis-error" role="alert">{currentAnalysisError}</p>}
+              {isAnalyzing && <div className="idea-analysis-loading" role="status" aria-live="polite"><span/> {tx("notes.reviewing")}</div>}
+              {currentAnalysisError && <p className="idea-analysis-error" role="alert">{say(currentAnalysisError)}</p>}
               {currentAnalysis && <div className="idea-analysis-result">
-                {!currentAnalysis.saved && <p className="idea-analysis-save-note" role="status">AI Partner responded, but the conversation could not be saved.</p>}
-                <article><h4>Perspective</h4><p>{currentAnalysis.result.perspective}</p></article>
-                {currentAnalysis.result.questions.length > 0 && <article><h4>Questions to consider</h4><ul>{currentAnalysis.result.questions.map((question, index) => <li key={index}>{question}</li>)}</ul></article>}
-                {currentAnalysis.result.risks.length > 0 && <article><h4>Risks</h4><ul>{currentAnalysis.result.risks.map((risk, index) => <li key={index}>{risk}</li>)}</ul></article>}
-                {currentAnalysis.result.opportunities.length > 0 && <article><h4>Opportunities</h4><ul>{currentAnalysis.result.opportunities.map((opportunity, index) => <li key={index}>{opportunity}</li>)}</ul></article>}
+                {!currentAnalysis.saved && <p className="idea-analysis-save-note" role="status">{tx("notes.notSaved")}</p>}
+                <article><h4>{tx("review.perspective")}</h4><p>{currentAnalysis.result.perspective}</p></article>
+                {currentAnalysis.result.questions.length > 0 && <article><h4>{tx("review.questions")}</h4><ul>{currentAnalysis.result.questions.map((question, index) => <li key={index}>{question}</li>)}</ul></article>}
+                {currentAnalysis.result.risks.length > 0 && <article><h4>{tx("review.risks")}</h4><ul>{currentAnalysis.result.risks.map((risk, index) => <li key={index}>{risk}</li>)}</ul></article>}
+                {currentAnalysis.result.opportunities.length > 0 && <article><h4>{tx("review.opportunities")}</h4><ul>{currentAnalysis.result.opportunities.map((opportunity, index) => <li key={index}>{opportunity}</li>)}</ul></article>}
 
-                {currentAnalysis.result.uncertainty.length > 0 && <article><h4>Uncertainties</h4><ul>{currentAnalysis.result.uncertainty.map((item, index) => <li key={index}>{item}</li>)}</ul></article>}
+                {currentAnalysis.result.uncertainty.length > 0 && <article><h4>{tx("review.uncertainties")}</h4><ul>{currentAnalysis.result.uncertainty.map((item, index) => <li key={index}>{item}</li>)}</ul></article>}
               </div>}
             </section>
 
             <div className="idea-actions idea-drawer-actions">
               <Link className="button button-outline-light" href={`/home?ideaId=${encodeURIComponent(selectedIdea.id)}`}><MessageCircleQuestion size={15}/> {ui("ask")}</Link>
-              <button className="button button-outline-light" type="button" onClick={() => openCheckIn(selectedIdea.id)}><Sparkles size={15}/> Continue with AIASK</button>
-              <button className="button button-outline-light" type="button" disabled={ideasIncomplete || ideasSaving} onClick={() => openEditor(selectedIdea)}><Pencil size={15}/> Edit note</button>
-              <button className="icon-button danger" type="button" aria-label="Delete note" disabled={ideasIncomplete || ideasSaving} onClick={() => { void deleteIdea(selectedIdea); }}><Trash2 size={16}/> Delete</button>
+              <button className="button button-outline-light" type="button" onClick={() => openCheckIn(selectedIdea.id)}><Sparkles size={15}/> {tx("notes.continue")}</button>
+              <button className="button button-outline-light" type="button" disabled={ideasIncomplete || ideasSaving} onClick={() => openEditor(selectedIdea)}><Pencil size={15}/> {tx("notes.edit")}</button>
+              <button className="icon-button danger" type="button" aria-label={tx("notes.delete")} disabled={ideasIncomplete || ideasSaving} onClick={() => { void deleteIdea(selectedIdea); }}><Trash2 size={16}/> {tx("common.delete")}</button>
             </div>
           </div>
         </aside>
       </div>;
     })()}
 
-    {captureOpen && <div className="modal-backdrop" onClick={closeCapture}><section className="capture-modal" role="dialog" aria-modal="true" aria-labelledby="capture-title" onClick={e => e.stopPropagation()}><button className="modal-close" onClick={closeCapture} aria-label="Close"><X size={18}/></button>{!editingIdeaId ? quickCapture : <>
-      <h2 id="capture-title">Edit your note</h2>
-      <form onSubmit={saveEdit}><label htmlFor="idea-input">Note</label>
+    {captureOpen && <div className="modal-backdrop" onClick={closeCapture}><section className="capture-modal" role="dialog" aria-modal="true" aria-labelledby="capture-title" onClick={e => e.stopPropagation()}><button className="modal-close" onClick={closeCapture} aria-label={tx("common.close")}><X size={18}/></button>{!editingIdeaId ? quickCapture : <>
+      <h2 id="capture-title">{tx("notes.editTitle")}</h2>
+      <form onSubmit={saveEdit}><label htmlFor="idea-input">{tx("notes.note")}</label>
       <textarea autoFocus id="idea-input" value={idea} onChange={e => setIdea(e.target.value)} rows={4}/>
-      <label className="note-type-control" htmlFor="idea-type-draft">Record type<select id="idea-type-draft" value={ideaTypeDraft} disabled={ideasIncomplete} onChange={event => setIdeaTypeDraft(event.target.value as NoteType)}>{(["Quick Note", "Idea", "Reflection", "Action Item"] as NoteType[]).map(type => <option key={type} value={type}>{type}</option>)}</select></label>{storageError && <p className="storage-error" role="alert">{storageError}</p>}<div className="form-foot"><button className="button button-dark" type="submit" disabled={!idea.trim() || !storageReady || ideasIncomplete}>Save changes <Send size={14}/></button></div>
+      <label className="note-type-control" htmlFor="idea-type-draft">{tx("notes.recordType")}<select id="idea-type-draft" value={ideaTypeDraft} disabled={ideasIncomplete} onChange={event => setIdeaTypeDraft(event.target.value as NoteType)}>{(["Quick Note", "Idea", "Reflection", "Action Item"] as NoteType[]).map(type => <option key={type} value={type}>{say(type)}</option>)}</select></label>{storageError && <p className="storage-error" role="alert">{say(storageError)}</p>}<div className="form-foot"><button className="button button-dark" type="submit" disabled={!idea.trim() || !storageReady || ideasIncomplete}>{tx("common.saveChanges")} <Send size={14}/></button></div>
       </form></>}</section></div>}
 
-    {proactiveOpen && <div className="modal-backdrop proactive-backdrop" onClick={() => setProactiveOpen(false)}><section className="proactive-modal checkin-modal checkin-modal-v2" role="dialog" aria-modal="true" aria-label="Idea progress check-in" onClick={event => event.stopPropagation()}>
-      <button type="button" className="modal-close checkin-modal-close" onClick={() => setProactiveOpen(false)} aria-label="Close"><X size={18}/></button>
-      {!storageReady ? <div className="checkin-empty"><div className="section-kicker">NOTES</div><h2>Loading your saved notes…</h2></div> : ideas.length === 0 ? <div className="checkin-empty"><span className="empty-icon"><Compass size={22}/></span><div className="section-kicker">NOTES</div><h2>Your saved notes will show up here.</h2><p>Capture a note, then decide whether it needs a next step.</p><button type="button" className="button button-dark" onClick={() => { setProactiveOpen(false); setView("inbox"); }}>View Notes <ArrowRight size={14}/></button></div> : checkInIdea ? <>
+    {proactiveOpen && <div className="modal-backdrop proactive-backdrop" onClick={() => setProactiveOpen(false)}><section className="proactive-modal checkin-modal checkin-modal-v2" role="dialog" aria-modal="true" aria-label={tx("checkin.label")} onClick={event => event.stopPropagation()}>
+      <button type="button" className="modal-close checkin-modal-close" onClick={() => setProactiveOpen(false)} aria-label={tx("common.close")}><X size={18}/></button>
+      {!storageReady ? <div className="checkin-empty"><div className="section-kicker">{tx("notes.titleUpper")}</div><h2>{tx("checkin.loading")}</h2></div> : ideas.length === 0 ? <div className="checkin-empty"><span className="empty-icon"><Compass size={22}/></span><div className="section-kicker">{tx("notes.titleUpper")}</div><h2>{tx("checkin.empty")}</h2><p>{tx("checkin.emptyHint")}</p><button type="button" className="button button-dark" onClick={() => { setProactiveOpen(false); setView("inbox"); }}>{tx("checkin.viewNotes")} <ArrowRight size={14}/></button></div> : checkInIdea ? <>
         <header className="checkin-modal-header">
           <div className="checkin-header-copy">
-            <div className="proactive-modal-eyebrow"><span className="pulse"/> NOTES · PROGRESS</div>
+            <div className="proactive-modal-eyebrow"><span className="pulse"/> {tx("checkin.kicker")}</div>
             <h2 id="proactive-title">{ideaTitleAndSummary(checkInIdea.text).title}</h2>
-            <p>How is this moving along? <span>Saved {formatDate(checkInIdea.createdAt)}</span></p>
+            <p>{tx("checkin.how")} <span>{tx("checkin.savedAt", { date: formatDate(checkInIdea.createdAt) })}</span></p>
           </div>
           <span className="checkin-count">{ideas.findIndex(item => item.id === checkInIdea.id) + 1} / {ideas.length}</span>
         </header>
         <div className="checkin-scroll">
-          {ideas.length > 1 && <div className="checkin-select-wrap"><label className="checkin-select-label" htmlFor="checkin-item">Choose an idea</label><select id="checkin-item" className="checkin-select" value={checkInIdea.id} onChange={event => selectCheckIn(event.target.value)}>{ideas.map(item => <option key={item.id} value={item.id}>{item.text.replace(/\s+/g, " ").slice(0, 74)}</option>)}</select></div>}
-          <article className="checkin-item"><div className="checkin-item-meta"><span><Lightbulb size={14}/> ORIGINAL IDEA</span><time>Saved {formatDate(checkInIdea.createdAt)}</time></div><p>{checkInIdea.text}</p></article>
+          {ideas.length > 1 && <div className="checkin-select-wrap"><label className="checkin-select-label" htmlFor="checkin-item">{tx("checkin.choose")}</label><select id="checkin-item" className="checkin-select" value={checkInIdea.id} onChange={event => selectCheckIn(event.target.value)}>{ideas.map(item => <option key={item.id} value={item.id}>{item.text.replace(/\s+/g, " ").slice(0, 74)}</option>)}</select></div>}
+          <article className="checkin-item"><div className="checkin-item-meta"><span><Lightbulb size={14}/> {tx("checkin.original")}</span><time>{tx("checkin.savedAt", { date: formatDate(checkInIdea.createdAt) })}</time></div><p>{checkInIdea.text}</p></article>
 
           <section className="checkin-review" aria-labelledby="checkin-review-title">
-            <div className="checkin-review-head"><div><span className="section-kicker">{ui("partner")}</span><h3 id="checkin-review-title">AI Partner Review</h3></div>
+            <div className="checkin-review-head"><div><span className="section-kicker">{ui("partner")}</span><h3 id="checkin-review-title">{tx("checkin.review")}</h3></div>
               {!SIMPLE_MODE && <label className="checkin-role-picker"><span>Choose a partner</span><select aria-label="Choose an AI partner" value={reviewPartnerRole} onChange={event => setReviewPartnerRole(event.target.value as PartnerRole)}>{AI_PARTNER_OPTIONS.map(partner => <option key={partner.id} value={partner.id}>{partner.name}</option>)}</select></label>}
             </div>
-            {!checkInAnalysis && !isAnalyzingCheckInIdea && !checkInAnalysisError && <p className="checkin-review-intro">Ask an AI partner to help you clarify this idea, evaluate risks, or identify a useful next step.</p>}
+            {!checkInAnalysis && !isAnalyzingCheckInIdea && !checkInAnalysisError && <p className="checkin-review-intro">{tx("checkin.reviewLead")}</p>}
             <button type="button" className="button button-dark checkin-ai-button" onClick={() => void analyzeIdea(checkInIdea, reviewPartnerRole)} disabled={analyzingIdeaId !== null || refiningNextStep || checkInSaving}>
-              {isAnalyzingCheckInIdea ? "Reviewing…" : checkInAnalysisError ? "Retry AI Partner Review" : checkInAnalysis ? "Ask AI Partner again" : "Ask AI Partner"}
+              {isAnalyzingCheckInIdea ? tx("checkin.reviewing") : checkInAnalysisError ? tx("checkin.retryReview") : checkInAnalysis ? tx("checkin.askAgain") : tx("checkin.ask")}
               {!isAnalyzingCheckInIdea && <Sparkles size={14}/>}
             </button>
-            {isAnalyzingCheckInIdea && <p className="checkin-ai-status" role="status">{aiPartnerName(reviewPartnerRole)} is reviewing your idea…</p>}
-            {checkInAnalysisError && <p className="checkin-ai-error" role="alert">{checkInAnalysisError}</p>}
+            {isAnalyzingCheckInIdea && <p className="checkin-ai-status" role="status">{tx("checkin.isReviewing")}</p>}
+            {checkInAnalysisError && <p className="checkin-ai-error" role="alert">{say(checkInAnalysisError)}</p>}
             {checkInAnalysis && <div className="checkin-review-result">
-              <div className="checkin-review-result-meta">{aiPartnerName(checkInAnalysis.partnerRole)} · AI suggestion</div>
+              <div className="checkin-review-result-meta">{tx("checkin.suggestion")}</div>
               <p className="checkin-review-perspective">{checkInAnalysis.result.perspective}</p>
-              {checkInAnalysis.result.questions.length > 0 && <div className="checkin-review-detail"><b>Questions</b><ul>{checkInAnalysis.result.questions.map((item, index) => <li key={`question-${index}`}>{item}</li>)}</ul></div>}
-              {checkInAnalysis.result.risks.length > 0 && <div className="checkin-review-detail"><b>Risks to consider</b><ul>{checkInAnalysis.result.risks.map((item, index) => <li key={`risk-${index}`}>{item}</li>)}</ul></div>}
-              {checkInAnalysis.result.opportunities.length > 0 && <div className="checkin-review-detail"><b>Other angles</b><ul>{checkInAnalysis.result.opportunities.map((item, index) => <li key={`opportunity-${index}`}>{item}</li>)}</ul></div>}
-              <div className="checkin-review-next-step"><b>Possible next step</b><p>{checkInAnalysis.result.nextStep}</p></div>
-              {checkInAnalysis.result.uncertainty.length > 0 && <div className="checkin-review-detail"><b>Still unclear</b><ul>{checkInAnalysis.result.uncertainty.map((item, index) => <li key={`uncertainty-${index}`}>{item}</li>)}</ul></div>}
-              {!checkInAnalysis.saved && <p className="checkin-ai-save-note" role="status">The review is shown here, but its conversation could not be saved.</p>}
+              {checkInAnalysis.result.questions.length > 0 && <div className="checkin-review-detail"><b>{tx("review.questionsShort")}</b><ul>{checkInAnalysis.result.questions.map((item, index) => <li key={`question-${index}`}>{item}</li>)}</ul></div>}
+              {checkInAnalysis.result.risks.length > 0 && <div className="checkin-review-detail"><b>{tx("review.risksConsider")}</b><ul>{checkInAnalysis.result.risks.map((item, index) => <li key={`risk-${index}`}>{item}</li>)}</ul></div>}
+              {checkInAnalysis.result.opportunities.length > 0 && <div className="checkin-review-detail"><b>{tx("review.angles")}</b><ul>{checkInAnalysis.result.opportunities.map((item, index) => <li key={`opportunity-${index}`}>{item}</li>)}</ul></div>}
+              <div className="checkin-review-next-step"><b>{tx("review.nextStep")}</b><p>{checkInAnalysis.result.nextStep}</p></div>
+              {checkInAnalysis.result.uncertainty.length > 0 && <div className="checkin-review-detail"><b>{tx("review.unclear")}</b><ul>{checkInAnalysis.result.uncertainty.map((item, index) => <li key={`uncertainty-${index}`}>{item}</li>)}</ul></div>}
+              {!checkInAnalysis.saved && <p className="checkin-ai-save-note" role="status">{tx("checkin.reviewNotSaved")}</p>}
             </div>}
           </section>
 
           <section className="checkin-field checkin-progress-field" aria-labelledby="checkin-progress-title">
-            <div className="checkin-section-heading"><div><span className="checkin-label">CURRENT PROGRESS</span><h3 id="checkin-progress-title">Where is this idea now?</h3></div></div>
-            <p className="checkin-field-hint">Track work progress; this is not a decision about the idea’s value.</p>
-            <div className="status-options" role="group" aria-label="Current progress">{(["Saved", "In progress", "Done"] as const).map(status => <button type="button" key={status} aria-pressed={checkInStatus === status} className={checkInStatus === status ? "selected" : ""} disabled={checkInSaving} onClick={() => { setCheckInStatus(status); setCheckInSaved(false); setCheckInSaveError(""); }}>{status === "Done" && <Check size={13}/>} {status}</button>)}</div>
+            <div className="checkin-section-heading"><div><span className="checkin-label">{tx("checkin.progressKicker")}</span><h3 id="checkin-progress-title">{tx("checkin.where")}</h3></div></div>
+            <p className="checkin-field-hint">{tx("checkin.progressHint")}</p>
+            <div className="status-options" role="group" aria-label={tx("checkin.progress")}>{(["Saved", "In progress", "Done"] as const).map(status => <button type="button" key={status} aria-pressed={checkInStatus === status} className={checkInStatus === status ? "selected" : ""} disabled={checkInSaving} onClick={() => { setCheckInStatus(status); setCheckInSaved(false); setCheckInSaveError(""); }}>{status === "Done" && <Check size={13}/>} {say(status)}</button>)}</div>
           </section>
 
           <section className="checkin-field checkin-next-step-field" aria-labelledby="checkin-next-step-title">
-            <div className="checkin-next-step-heading"><label className="checkin-label" htmlFor="next-step">NEXT STEP</label><button type="button" className="checkin-refine-button" onClick={() => void refineNextStep()} disabled={!checkInIdea || refiningNextStep || analyzingIdeaId !== null || checkInSaving}>{refiningNextStep ? "Refining…" : <><Sparkles size={13}/> Refine with AI</>}</button></div>
-            <textarea id="next-step" value={nextStepDraft} onChange={event => { setNextStepDraft(event.target.value); setCheckInSaved(false); setCheckInSaveError(""); }} placeholder="What’s one small action that would move this forward?" rows={3} disabled={checkInSaving}/>
-            {refiningNextStep && <p className="checkin-ai-status" role="status">{aiPartnerName(reviewPartnerRole)} is drafting a suggestion…</p>}
-            {nextStepError && <p className="checkin-ai-error" role="alert">{nextStepError}</p>}
-            {checkInSuggestion && <aside className="checkin-suggestion"><div className="checkin-suggestion-meta">Suggestion from {aiPartnerName(checkInSuggestion.partnerRole)}</div><p>{checkInSuggestion.text}</p><div className="checkin-suggestion-actions"><button type="button" className="button button-dark" onClick={() => { setNextStepDraft(checkInSuggestion.text); setNextStepSuggestion(null); setCheckInSaved(false); setCheckInSaveError(""); }}>Use suggestion</button><button type="button" className="checkin-suggestion-dismiss" onClick={() => setNextStepSuggestion(null)}>Dismiss</button></div>{!checkInSuggestion.saved && <small>The suggestion is available, but its conversation could not be saved.</small>}</aside>}
+            <div className="checkin-next-step-heading"><label className="checkin-label" htmlFor="next-step">{tx("checkin.nextKicker")}</label><button type="button" className="checkin-refine-button" onClick={() => void refineNextStep()} disabled={!checkInIdea || refiningNextStep || analyzingIdeaId !== null || checkInSaving}>{refiningNextStep ? tx("checkin.refining") : <><Sparkles size={13}/> {tx("checkin.refine")}</>}</button></div>
+            <textarea id="next-step" value={nextStepDraft} onChange={event => { setNextStepDraft(event.target.value); setCheckInSaved(false); setCheckInSaveError(""); }} placeholder={tx("checkin.nextHint")} rows={3} disabled={checkInSaving}/>
+            {refiningNextStep && <p className="checkin-ai-status" role="status">{tx("checkin.drafting")}</p>}
+            {nextStepError && <p className="checkin-ai-error" role="alert">{say(nextStepError)}</p>}
+            {checkInSuggestion && <aside className="checkin-suggestion"><div className="checkin-suggestion-meta">{tx("checkin.suggestionFrom")}</div><p>{checkInSuggestion.text}</p><div className="checkin-suggestion-actions"><button type="button" className="button button-dark" onClick={() => { setNextStepDraft(checkInSuggestion.text); setNextStepSuggestion(null); setCheckInSaved(false); setCheckInSaveError(""); }}>{tx("checkin.use")}</button><button type="button" className="checkin-suggestion-dismiss" onClick={() => setNextStepSuggestion(null)}>{tx("common.dismiss")}</button></div>{!checkInSuggestion.saved && <small>{tx("checkin.suggestionNotSaved")}</small>}</aside>}
           </section>
-          {checkInIdea.progressUpdatedAt && <p className="checkin-updated">Last progress update: {formatDate(checkInIdea.progressUpdatedAt)}</p>}
-          {checkInSaveError && <p className="storage-error" role="alert">{checkInSaveError}</p>}
+          {checkInIdea.progressUpdatedAt && <p className="checkin-updated">{tx("checkin.lastUpdate", { date: formatDate(checkInIdea.progressUpdatedAt) })}</p>}
+          {checkInSaveError && <p className="storage-error" role="alert">{say(checkInSaveError)}</p>}
         </div>
-        <footer className="checkin-footer"><div className="proactive-modal-actions"><button type="button" className="button button-outline-light" onClick={() => { setProactiveOpen(false); setView("inbox"); setSelectedIdea(checkInIdea); }}>View in Notes <ArrowUpRight size={14}/></button><button type="button" className="button button-dark" onClick={() => void saveCheckIn()} disabled={checkInSaving || checkInSaved}>{checkInSaving ? "Saving…" : checkInSaved ? "Progress saved" : checkInSaveError ? "Try saving again" : "Save progress"} {!checkInSaving && <Check size={14}/>}</button></div>{checkInSaved && <p className="checkin-saved" role="status"><Check size={14}/> {nextStepDraft.trim() ? "Progress saved. Your next step is in To-do." : "Progress saved."}</p>}</footer>
+        <footer className="checkin-footer"><div className="proactive-modal-actions"><button type="button" className="button button-outline-light" onClick={() => { setProactiveOpen(false); setView("inbox"); setSelectedIdea(checkInIdea); }}>{tx("checkin.viewInNotes")} <ArrowUpRight size={14}/></button><button type="button" className="button button-dark" onClick={() => void saveCheckIn()} disabled={checkInSaving || checkInSaved}>{checkInSaving ? tx("common.saving") : checkInSaved ? tx("checkin.savedShort") : checkInSaveError ? tx("checkin.saveAgain") : tx("checkin.save")} {!checkInSaving && <Check size={14}/>}</button></div>{checkInSaved && <p className="checkin-saved" role="status"><Check size={14}/> {nextStepDraft.trim() ? tx("checkin.savedWithStep") : tx("checkin.savedNote")}</p>}</footer>
       </> : null}
     </section></div>}
     </>}

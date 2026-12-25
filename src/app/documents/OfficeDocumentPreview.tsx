@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useInterfaceText } from "../../i18n/client";
 import { LoaderCircle } from "lucide-react";
 import type { Chart } from "../../lib/analysis/chart-contracts";
 import { SizedChart } from "./ChartView";
@@ -28,6 +29,7 @@ function nextPaint() {
 }
 
 export default function OfficeDocumentPreview({ file, fileName, mimeType, onFailure }: Props) {
+  const { tx } = useInterfaceText();
   const isWord = mimeType === "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
     || fileName.toLowerCase().endsWith(".docx");
   const wordContainer = useRef<HTMLDivElement>(null);
@@ -167,21 +169,21 @@ export default function OfficeDocumentPreview({ file, fileName, mimeType, onFail
   const sheetIsReady = renderedSheet?.index === activeSheet;
   const loading = isWord ? !wordReady : sheetNames.length === 0 || !sheetIsReady;
   const loadingMessage = stage === "loading-word-renderer"
-    ? "Loading the local Word renderer…"
+    ? tx("office.loadingWord")
     : stage === "rendering-word"
-      ? "Rendering the Word document on this device…"
+      ? tx("office.renderingWord")
       : stage === "reading-workbook"
-        ? "Reading the workbook on this device…"
+        ? tx("office.readingSheet")
         : stage === "rendering-worksheet" && sheetNames.length > 0
-          ? `Rendering worksheet ${activeSheet + 1} of ${sheetNames.length} locally…`
-          : "Preparing the local preview…";
+          ? tx("office.renderingSheet", { number: activeSheet + 1, total: sheetNames.length })
+          : tx("office.preparing");
 
   return <div className="document-local-office-preview">
-    {loading && <div className="document-local-preview-status" role="status"><LoaderCircle className="documents-spinner" size={17}/><span>{largeFile ? `Large file over 5 MB. ${loadingMessage}` : loadingMessage}</span></div>}
+    {loading && <div className="document-local-preview-status" role="status"><LoaderCircle className="documents-spinner" size={17}/><span>{largeFile ? tx("office.large", { message: loadingMessage }) : loadingMessage}</span></div>}
     {isWord
       ? <><div ref={wordContainer} className="document-local-word-content" />{charts.map(({ title, chart, place }, index) => createPortal(<SizedChart chart={chart} language="" label={title}/>, place, String(index)))}</>
       : <>
-        {sheetNames.length > 0 && <div className="document-sheet-tabs" role="tablist" aria-label="Workbook worksheets">
+        {sheetNames.length > 0 && <div className="document-sheet-tabs" role="tablist" aria-label={tx("office.sheets")}>
           {sheetNames.map((name, index) => <button
             key={`${index}-${name}`}
             type="button"
@@ -192,9 +194,7 @@ export default function OfficeDocumentPreview({ file, fileName, mimeType, onFail
           >{name}</button>)}
         </div>}
         {sheetIsReady && renderedSheet && <>
-          {(renderedSheet.truncatedRows || renderedSheet.truncatedColumns) && <div className="document-preview-truncation" role="note">
-            Preview limited to {renderedSheet.truncatedRows && `the first ${PREVIEW_MAX_ROWS} rows`}{renderedSheet.truncatedRows && renderedSheet.truncatedColumns && " and "}{renderedSheet.truncatedColumns && `the first ${PREVIEW_MAX_COLUMNS} columns`} of this worksheet. The original workbook is unchanged; download it to view all data.
-          </div>}
+          {(renderedSheet.truncatedRows || renderedSheet.truncatedColumns) && <div className="document-preview-truncation" role="note">{tx("office.limited", { rows: PREVIEW_MAX_ROWS, columns: PREVIEW_MAX_COLUMNS })}</div>}
           {!loading && <div className="document-local-spreadsheet-content" dangerouslySetInnerHTML={{ __html: renderedSheet.html }} />}
         </>}
       </>}
