@@ -211,8 +211,10 @@ test("a page named in a later question about one file is the page that is read",
 test("a poster of the discussed picture is a Word file made from the original", async t => {
   const id = store("Angebot Foto", "仅剩5天 限时立减 ¥1000");
   const poster = { action: "create", document: { title: "限时优惠", showTitle: false, language: "zh", style: { fontSize: 14 }, blocks: [
-    { type: "heading", level: 1, text: "限时立减 ¥1000", align: "center" }, { type: "paragraph", text: "仅剩5天", align: "center" }] } };
-  const calls = model(t, poster, { requirements: [{ text: "海报", met: true, note: "" }] });
+    { type: "heading", level: 1, text: "限时立减 ¥1000", align: "center" }, { type: "paragraph", text: "仅剩5天", align: "center" },
+    { type: "paragraph", text: "【示意图：灰色长方形，上部一个圆形】" }] } };
+  const checked = { requirements: [{ text: "海报", met: true, note: "" }] };
+  const calls = model(t, poster, checked, poster, checked);
   const first = described(id, "一张促销图片。");
   const result = await (await send("请把内容做成一份简单的海报", first.conversationId)).json();
   assert.ok(result.wordDocument, JSON.stringify(result));
@@ -220,6 +222,10 @@ test("a poster of the discussed picture is a Word file made from the original", 
   assert.match(calls[0], /限时立减 ¥1000/);
   assert.match(calls[0], /wants a poster on one page/);
   assert.equal(result.wordDocument.content.blocks[0].align, "center");
+  assert.equal(result.wordDocument.content.blocks.length, 2, "a description of the drawing is not part of the poster");
+  const next = await (await send("请把内容做成一份简单的海报", first.conversationId)).json();
+  assert.ok(next.wordDocument, JSON.stringify(next));
+  assert.match(calls[2], /wants a poster on one page/, "the poster rules also apply after another Word file");
 });
 
 test("another account's file is refused before anything is sent to the model", async t => {
@@ -346,6 +352,17 @@ test("large photos are made smaller together, and small ones stay unchanged", as
   const fitted = await fitImages(parts, noise.length * 2);
   assert.ok(fitted.reduce((sum, part) => sum + part.jpeg.length, 0) <= noise.length * 2);
   assert.equal(await fitImages(parts, noise.length * 4), parts);
+});
+
+test("reading an original for a document brings in no remarks about making files", async t => {
+  const id = store("Angebot Foto", "");
+  originals.set(id, { parts: [{ label: "Image", jpeg: await sharp({ create: { width: 20, height: 20, channels: 3, background: "white" } }).jpeg().toBuffer() }], sourceBytes: Buffer.from("x") });
+  const calls = model(t, "仅剩5天", { action: "create", document: { title: "Angebot", showTitle: true, language: "zh", style: {}, blocks: [{ type: "paragraph", text: "仅剩5天" }] } },
+    { requirements: [{ text: "Word", met: true, note: "" }] });
+  const result = await (await send("请陈述这张图片上的内容，并用WORD形式展示出来", undefined, { selectedDocumentId: id, readOriginal: true })).json();
+  assert.ok(result.wordDocument, JSON.stringify(result));
+  assert.doesNotMatch(calls[0], /preview card|On Home, ask for a document/);
+  assert.match(calls[0], /never write about files/);
 });
 
 test("a picture is read again only when the message names it", () => {
