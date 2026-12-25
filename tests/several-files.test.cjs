@@ -81,6 +81,7 @@ Module._load = function (request, ...args) {
 const { POST } = require("../src/app/api/ai/run/route.ts");
 const { addAttachments, MAX_ATTACHED_FILES } = require("../src/lib/documents/attachments.ts");
 const { refersToAttached, refersToPicture } = require("../src/lib/documents/originals.ts");
+const { withoutPictureNotes } = require("../src/lib/documents/word-generation.ts");
 const { fitImages } = require("../src/lib/documents/visual-source.ts");
 const { joinTables } = require("../src/lib/analysis/analysis-request.ts");
 const { partnerRoleToStoredId } = require("../src/lib/ai/contracts.ts");
@@ -352,6 +353,12 @@ test("large photos are made smaller together, and small ones stay unchanged", as
   const fitted = await fitImages(parts, noise.length * 2);
   assert.ok(fitted.reduce((sum, part) => sum + part.jpeg.length, 0) <= noise.length * 2);
   assert.equal(await fitImages(parts, noise.length * 4), parts);
+});
+
+test("a poster keeps photo credits and loses only descriptions of a picture", () => {
+  const texts = ["Photo: Jane Doe", "Bild: Max Mustermann", "图片：张三", "【示意图：灰色长方形】", "Bildbeschreibung: ein graues Rechteck"];
+  const content = { title: "P", showTitle: false, language: "de", style: {}, blocks: texts.map(text => ({ type: "paragraph", text })) };
+  assert.deepEqual(withoutPictureNotes(content).blocks.map(block => block.text), texts.slice(0, 3));
 });
 
 test("reading an original for a document brings in no remarks about making files", async t => {
