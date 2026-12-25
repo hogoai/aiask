@@ -21,14 +21,14 @@ async function sourceTitles(supabase: Supabase, userId: string, ids: readonly st
 }
 
 /** Read every file, name each part after its file, and list what did not fit. */
-export async function readSeveral(supabase: Supabase, userId: string, ids: readonly string[]) {
+export async function readSeveral(supabase: Supabase, userId: string, ids: readonly string[], question = "") {
   const sources = await sourceTitles(supabase, userId, ids);
   const pages = Math.min(4, Math.max(1, Math.floor(PAGE_BUDGET / ids.length)));
   const limit = Math.floor(TEXT_BUDGET / ids.length);
   const partial: string[] = [];
   const read = await Promise.all(sources.map(async ({ id, title }, index) => {
-    // A page number in the question cannot belong to every file, so each is read from its start.
-    const { parts } = await readPrivateSource(supabase, userId, id, "", false, pages).catch((error: unknown) => {
+    // A page number in the question belongs to a single file. Several files are each read from their start.
+    const { parts } = await readPrivateSource(supabase, userId, id, ids.length === 1 ? question : "", false, pages).catch((error: unknown) => {
       if (error instanceof DocumentError) throw new DocumentError(error.status, `${title}: ${error.message}`);
       throw error;
     });
@@ -39,7 +39,8 @@ export async function readSeveral(supabase: Supabase, userId: string, ids: reado
   }));
   read.forEach((parts, index) => {
     const last = /Page (\d+)\/(\d+)$/.exec(parts.at(-1)?.label ?? "");
-    if (last && Number(last[1]) < Number(last[2])) partial.push(sources[index].title);
+    // A page the user asked for is not the beginning of a file that was cut short.
+    if (last && Number(last[1]) < Number(last[2]) && /Page 1\/\d+$/.test(parts[0].label)) partial.push(sources[index].title);
   });
   return { sources, files: read, partial: [...new Set(partial)] };
 }
@@ -95,7 +96,7 @@ const EARLIER = "The file was attached earlier in this conversation and is suppl
 /** One answer about several private files, or about one that was attached earlier. */
 export async function discussOriginals(supabase: Supabase, userId: string, ids: readonly string[], question: string,
   context?: AIASKContext, history: PartnerFollowUpMessage[] = []) {
-  const { sources, files, partial } = await readSeveral(supabase, userId, ids);
+  const { sources, files, partial } = await readSeveral(supabase, userId, ids, question);
   const parts = await fitImages(files.flat());
   const { answer, model, usage } = await readTwice(() => analyzeParts(parts, question, context, history, true, ids.length > 1 ? TOGETHER : EARLIER));
   const names = partial.join(", ");
