@@ -167,13 +167,15 @@ export function withoutPictureNotes(content: WordContent): WordContent {
   return blocks.length ? { ...content, blocks } : content;
 }
 
-/** Replace or take out statements the user never made. A quote that cannot be found exactly is left for the user to check. */
+/** Replace or take out statements the user never made. A quote that cannot be replaced safely is left for the user to check, and one that is nowhere in the document is no reason for a warning. */
 export function removeUnsupported(content: WordContent, statements: UnsupportedStatement[]) {
   let blocks = structuredClone(content.blocks);
   const removed: string[] = [];
   const unconfirmed: string[] = [];
   const size = (items: WordBlock[]) => items.flatMap(wordBlockTexts).join("").length;
+  const plain = (text: string) => text.replace(/\*\*/g, "").replace(/\s+/g, " ").trim();
   for (const { quote, replacement, about } of statements) {
+    if (!blocks.flatMap(wordBlockTexts).some(text => plain(text).includes(plain(quote)))) continue;
     let found = 0;
     const edit = (text: string) => {
       const at = text.indexOf(quote);

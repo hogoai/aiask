@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import { useInterfaceText } from "../../i18n/client";
 import { useWorkspaceAccount } from "./useWorkspaceAccount";
 import { createClient } from "../../lib/supabase/client";
 import { createProactiveController } from "../../lib/proactive/controller";
@@ -17,6 +18,7 @@ export default function TaskCreationBridge({ workspaceData }: { workspaceData: U
 }
 
 function ScopedCreationBridge({ ownerId, workspaceData }: { ownerId: string; workspaceData: UnifiedWorkspaceData }) {
+  const { tx, say } = useInterfaceText();
   const [notice, setNotice] = useState("");
   const [pendingCloudTaskId, setPendingCloudTaskId] = useState<string | null>(null);
   const controller = useMemo(() => createProactiveController({
@@ -59,5 +61,5 @@ function ScopedCreationBridge({ ownerId, workspaceData }: { ownerId: string; wor
   }, [controller, ownerId]);
 
   useEffect(() => { controller.setWorkspaceData(workspaceData.ownerId === ownerId ? workspaceData : null); }, [controller, ownerId, workspaceData]);
-  return visibleNotice ? <p className="planner-sync-notice" role="status">{visibleNotice} <Link href="/workspace">Open My Workspace</Link></p> : null;
+  return visibleNotice ? <p className="planner-sync-notice" role="status">{say(visibleNotice)} <Link href="/workspace">{tx("insights.openMyWorkspace")}</Link></p> : null;
 }

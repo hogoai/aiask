@@ -2,6 +2,8 @@
 
 import { useState, type FormEvent } from "react";
 import Link from "next/link";
+import { useInterfaceText } from "../../i18n/client";
+import { dateLocales } from "../../i18n/config";
 import { ArrowRight, Download, FileSpreadsheet, FileText, LoaderCircle, MessageCircle, Pencil, Presentation, Trash2, X } from "lucide-react";
 import { openGeneratedFile } from "../../lib/documents/generated-files-client";
 import { saveToDevice } from "../../lib/documents/save-to-device";
@@ -10,8 +12,6 @@ import type { SlideDeck } from "../../lib/documents/slides-contracts";
 import OfficeDocumentPreview from "./OfficeDocumentPreview";
 import SlidesView from "./SlidesView";
 
-const dateFormat = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short" });
-
 function size(bytes: number) {
   return bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
@@ -19,6 +19,8 @@ function size(bytes: number) {
 export default function GeneratedFileItem({ group, onDelete, onRename }: {
   group: GeneratedFileGroup; onDelete: (ids: string[]) => Promise<void>; onRename: (ids: string[], title: string) => Promise<void>;
 }) {
+  const { tx, say, locale } = useInterfaceText();
+  const dateFormat = new Intl.DateTimeFormat(dateLocales[locale], { dateStyle: "medium", timeStyle: "short" });
   const [busy, setBusy] = useState<string>();
   const [error, setError] = useState("");
   const [name, setName] = useState<string>();
@@ -60,44 +62,43 @@ export default function GeneratedFileItem({ group, onDelete, onRename }: {
     });
   }
   function remove() {
-    const count = versions.length > 1 ? `all ${versions.length} versions of ` : "";
-    if (!window.confirm(`Delete ${count}“${latest.title}” from Files? This cannot be undone. The preview in its conversation stays there.`)) return;
+    if (!window.confirm(tx("created.confirmDelete", { count: versions.length, title: latest.title }))) return;
     void act("delete", () => onDelete(versions.map(file => file.id)));
   }
 
   return <article className="document-item">
-    <button type="button" className="document-open" onClick={() => void open()} aria-label={`Preview ${latest.title}`} disabled={Boolean(busy)}>
+    <button type="button" className="document-open" onClick={() => void open()} aria-label={tx("created.preview", { title: latest.title })} disabled={Boolean(busy)}>
       <span className="document-icon">{busy === "preview" ? <LoaderCircle className="documents-spinner" size={18}/> : latest.kind === "xlsx" ? <FileSpreadsheet size={18}/> : latest.kind === "pptx" ? <Presentation size={18}/> : <FileText size={18}/>}</span>
       <span className="document-copy"><strong>{latest.title}</strong>
-        <span>{label} · Created by AIASK · {dateFormat.format(new Date(latest.createdAt))}{versions.length > 1 ? ` · Version ${latest.version}` : ""}</span>
-        <small>{size(latest.byteSize)}{latest.sourceLabel ? ` · From ${latest.sourceLabel}` : ""}</small></span>
+        <span>{tx("created.meta", { type: label, date: dateFormat.format(new Date(latest.createdAt)), version: versions.length > 1 ? tx("created.version", { number: latest.version }) : "" })}</span>
+        <small>{size(latest.byteSize)}{latest.sourceLabel ? tx("created.from", { source: latest.sourceLabel }) : ""}</small></span>
       <ArrowRight size={15} aria-hidden="true" />
     </button>
     {name !== undefined && <form className="generated-rename" onSubmit={rename} onKeyDown={event => { if (event.key === "Escape" && !busy) setName(undefined); }}>
-      <input value={name} onChange={event => setName(event.target.value)} maxLength={MAX_GENERATED_FILE_TITLE} aria-label={`New name for ${latest.title}`} autoFocus onFocus={event => event.target.select()} disabled={Boolean(busy)}/>
-      <button type="submit" disabled={Boolean(busy) || !name.trim()}>{busy === "rename" ? "Saving…" : "Save"}</button>
-      <button type="button" onClick={() => setName(undefined)} disabled={Boolean(busy)}>Cancel</button>
+      <input value={name} onChange={event => setName(event.target.value)} maxLength={MAX_GENERATED_FILE_TITLE} aria-label={tx("created.newName", { title: latest.title })} autoFocus onFocus={event => event.target.select()} disabled={Boolean(busy)}/>
+      <button type="submit" disabled={Boolean(busy) || !name.trim()}>{busy === "rename" ? tx("common.saving") : tx("common.save")}</button>
+      <button type="button" onClick={() => setName(undefined)} disabled={Boolean(busy)}>{tx("common.cancel")}</button>
     </form>}
     <div className="document-actions">
-      <button type="button" onClick={() => void download(latest)} disabled={Boolean(busy)}><Download size={13}/><span>{busy === latest.id ? "Preparing…" : `Download ${label}`}</span></button>
-      {latest.conversationId && <Link href={`/home?conversationId=${encodeURIComponent(latest.conversationId)}`}><MessageCircle size={13}/><span>Continue in chat</span></Link>}
-      {name === undefined && <button type="button" onClick={() => { setError(""); setName(latest.title); }} disabled={Boolean(busy)}><Pencil size={13}/><span>Rename</span></button>}
-      <button type="button" className="document-delete" onClick={remove} disabled={Boolean(busy)}><Trash2 size={13}/><span>{busy === "delete" ? "Deleting…" : "Delete"}</span></button>
+      <button type="button" onClick={() => void download(latest)} disabled={Boolean(busy)}><Download size={13}/><span>{busy === latest.id ? tx("created.preparing") : tx("created.downloadAs", { type: label })}</span></button>
+      {latest.conversationId && <Link href={`/home?conversationId=${encodeURIComponent(latest.conversationId)}`}><MessageCircle size={13}/><span>{tx("created.continueChat")}</span></Link>}
+      {name === undefined && <button type="button" onClick={() => { setError(""); setName(latest.title); }} disabled={Boolean(busy)}><Pencil size={13}/><span>{tx("created.rename")}</span></button>}
+      <button type="button" className="document-delete" onClick={remove} disabled={Boolean(busy)}><Trash2 size={13}/><span>{busy === "delete" ? tx("created.deleting") : tx("common.delete")}</span></button>
     </div>
-    {versions.length > 1 && <details className="generated-versions"><summary>{versions.length - 1} earlier {versions.length === 2 ? "version" : "versions"}</summary>
-      <ul>{versions.slice(1).map(file => <li key={file.id}><span>Version {file.version} · {dateFormat.format(new Date(file.createdAt))} · {size(file.byteSize)}</span>
-        <button type="button" onClick={() => void download(file)} disabled={Boolean(busy)} aria-label={`Download version ${file.version} of ${latest.title}`}>{busy === file.id ? "Preparing…" : "Download"}</button></li>)}</ul>
+    {versions.length > 1 && <details className="generated-versions"><summary>{tx("created.earlier", { count: versions.length - 1 })}</summary>
+      <ul>{versions.slice(1).map(file => <li key={file.id}><span>{tx("created.versionLine", { number: file.version, date: dateFormat.format(new Date(file.createdAt)), size: size(file.byteSize) })}</span>
+        <button type="button" onClick={() => void download(file)} disabled={Boolean(busy)} aria-label={tx("created.downloadVersion", { number: file.version, title: latest.title })}>{busy === file.id ? tx("created.preparing") : tx("created.download")}</button></li>)}</ul>
     </details>}
-    {error && <p className="generated-error" role="alert">{error}</p>}
-    {preview && <div className="modal-backdrop" onClick={closePreview}><section className="document-preview-modal" role="dialog" aria-modal="true" aria-label={`Preview ${latest.title}`} onClick={event => event.stopPropagation()}>
-      <header><div><div className="section-kicker">CREATED BY AIASK</div><h2>{latest.title}</h2></div><div className="document-preview-header-actions">
-        <button type="button" onClick={() => saveToDevice(preview.file)} aria-label={`Download ${label}`}><Download size={16}/></button>
-        <button type="button" onClick={closePreview} aria-label="Close preview"><X size={18}/></button>
+    {error && <p className="generated-error" role="alert">{say(error)}</p>}
+    {preview && <div className="modal-backdrop" onClick={closePreview}><section className="document-preview-modal" role="dialog" aria-modal="true" aria-label={tx("created.preview", { title: latest.title })} onClick={event => event.stopPropagation()}>
+      <header><div><div className="section-kicker">{tx("created.kicker")}</div><h2>{latest.title}</h2></div><div className="document-preview-header-actions">
+        <button type="button" onClick={() => saveToDevice(preview.file)} aria-label={tx("created.downloadAs", { type: label })}><Download size={16}/></button>
+        <button type="button" onClick={closePreview} aria-label={tx("created.closePreview")}><X size={18}/></button>
       </div></header>
-      {preview.failure ? <p>{preview.failure} You can still download the file.</p>
+      {preview.failure ? <p>{tx("created.stillDownload", { reason: say(preview.failure) })}</p>
         : preview.deck ? <SlidesView deck={preview.deck}/>
-        : preview.url ? <><iframe title={`PDF preview: ${latest.title}`} src={preview.url}/>
-          <p className="generated-pdf-help">If no pages appear here, <a href={preview.url} target="_blank" rel="noopener">open the PDF in a new tab</a> or download it.</p></>
+        : preview.url ? <><iframe title={tx("created.pdfPreview", { title: latest.title })} src={preview.url}/>
+          <p className="generated-pdf-help">{tx("created.noPages")} <a href={preview.url} target="_blank" rel="noopener">{tx("created.openTab")}</a> {tx("created.orDownload")}</p></>
         : <OfficeDocumentPreview file={preview.file} fileName={latest.fileName} mimeType={GENERATED_FILE_MIME_TYPES[latest.kind]}
           onFailure={failure => setPreview(current => current && { ...current, failure })} />}
     </section></div>}

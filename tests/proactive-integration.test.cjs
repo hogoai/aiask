@@ -3,7 +3,10 @@ const { test } = require("node:test");
 const { readFileSync } = require("node:fs");
 const ts = require("typescript");
 const React = require("react");
-const { renderToStaticMarkup } = require("react-dom/server");
+const server = require("react-dom/server");
+const { NextIntlClientProvider } = require("next-intl");
+const renderToStaticMarkup = element => server.renderToStaticMarkup(React.createElement(NextIntlClientProvider,
+  { locale: "en", messages: JSON.parse(readFileSync("messages/en.json", "utf8")), timeZone: "UTC" }, element));
 
 const oldLoaders = Object.fromEntries([".ts", ".tsx", ".css"].map(extension => [extension, require.extensions[extension]]));
 for (const extension of [".ts", ".tsx"]) require.extensions[extension] = (module, path) => module._compile(ts.transpileModule(readFileSync(path, "utf8"), {

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { getLocale } from "next-intl/server";
 import { createClient } from "../../../../lib/supabase/server";
 import { isSupabaseConfigured } from "../../../../lib/supabase/config";
 import { metered, refuseUsage } from "../../../../lib/ai/usage";
@@ -16,6 +17,12 @@ export const runtime = "nodejs";
 const MAX_REQUEST_BYTES = 64 * 1024;
 const RATE_LIMIT_COUNT = 12;
 const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
+/** The explanation is written in the language of this request. */
+const EXPLAIN = {
+  en: "Explain this file in plain English. Highlight key details and any required action.",
+  de: "Erkläre diese Datei in einfachem Deutsch. Nenne die wichtigsten Angaben und was zu tun ist.",
+  zh: "请用简单易懂的中文解释这份文件，指出关键信息和需要做的事。",
+};
 const requestsByUser = new Map<string, number[]>();
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -91,7 +98,7 @@ async function explain(request: NextRequest) {
   if (refused) return jsonError(refused.status, refused.code, refused.message);
   try {
     const completion = await analyzeDocument(supabase, userId, body.documentId,
-      "Explain this file in plain English. Highlight key details and any required action.", { officeText: body.officeText, serverZone: request.headers.get("X-AIASK-Zone") ?? undefined });
+      EXPLAIN[await getLocale()], { officeText: body.officeText, serverZone: request.headers.get("X-AIASK-Zone") ?? undefined });
     return NextResponse.json({ explanation: completion.result }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     if (error instanceof DocumentError) return jsonError(error.status, "document_analysis_failed", error.message);

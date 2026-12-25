@@ -80,7 +80,7 @@ test("invalid, missing, failed and signed-out deletions are reported", async t =
 
 test("deleting closes the open conversation and the Planner forgets it", () => {
   const workspace = readFileSync("src/app/workspace/page.tsx", "utf8");
-  assert.match(workspace, /window\.confirm\(`Delete the conversation/);
+  assert.match(workspace, /window\.confirm\(tx\("workspace\.confirmDelete"/);
   assert.match(workspace, /homeChat\.forget\(conversation\.id\)/);
   assert.match(readFileSync("src/app/PlannerAIChat.tsx", "utf8"), /response\.status === 404[\s\S]{0,140}sessionStorage\.removeItem\(storageKey\)/);
 });

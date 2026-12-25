@@ -74,6 +74,12 @@ test("messages from the server are translated when they are shown", () => {
   assert.equal(phrase("constructor", "de"), "constructor");
 });
 
+test("a file is explained in the language of the interface", () => {
+  const route = read("src/app/api/documents/explain/route.ts");
+  assert.match(route, /EXPLAIN\[await getLocale\(\)\]/);
+  for (const locale of appLocales) assert.match(route, new RegExp(`^  ${locale}: ".+",$`, "m"));
+});
+
 test("every translated sentence is still used in the code", () => {
   const walk = dir => readdirSync(dir, { withFileTypes: true }).flatMap(entry => entry.isDirectory() ? walk(path.join(dir, entry.name)) : [path.join(dir, entry.name)]);
   const code = walk(path.join(__dirname, "../src")).filter(file => /\.tsx?$/.test(file) && !file.endsWith("phrases.ts")).map(file => readFileSync(file, "utf8")).join("\n");

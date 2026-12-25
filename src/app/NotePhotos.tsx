@@ -2,6 +2,7 @@
 
 import { Camera, Paperclip, ImageIcon, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { useInterfaceText } from "../i18n/client";
 import { createClient } from "../lib/supabase/client";
 import { DOCUMENT_BUCKET } from "../lib/documents/types";
 import { checkPhoto, listPhotoIds, photoPath, removePhoto } from "../lib/workspace/note-photo";
@@ -23,6 +24,7 @@ export function useNotePhotos(owner: string | null, reload: number) {
 }
 
 function PhotoPreview({ image }: { image: Blob }) {
+  const { tx } = useInterfaceText();
   const ref = useRef<HTMLImageElement>(null);
   useEffect(() => {
     const url = URL.createObjectURL(image);
@@ -31,10 +33,11 @@ function PhotoPreview({ image }: { image: Blob }) {
     return () => URL.revokeObjectURL(url);
   }, [image]);
   // eslint-disable-next-line @next/next/no-img-element
-  return <img ref={ref} alt="Note photo" />;
+  return <img ref={ref} alt={tx("photos.label")} />;
 }
 
 export function PhotoPicker({ file, busy, onChange, onDocument }: { onDocument?: (file: File) => void; file?: File; busy: boolean; onChange: (file?: File) => void }) {
+  const { tx, say } = useInterfaceText();
   const [error, setError] = useState("");
   const [checking, setChecking] = useState(false);
   async function pick(image?: File) {
@@ -46,14 +49,13 @@ export function PhotoPicker({ file, busy, onChange, onDocument }: { onDocument?:
     finally { setChecking(false); }
   }
   return <div className="note-photo">
-    {file ? <><PhotoPreview image={file}/><button type="button" disabled={busy} onClick={() => onChange()}><Trash2 size={16}/>Remove image</button></>
-      : (["Photo", "Gallery"] as const).map(label => <label key={label}>
-        {label === "Photo" ? <Camera size={17}/> : <ImageIcon size={17}/>}{label}
-        <input type="file" aria-label={label} accept="image/jpeg,image/png,image/webp" capture={label === "Photo" ? "environment" : undefined}
+    {file ? <><PhotoPreview image={file}/><button type="button" disabled={busy} onClick={() => onChange()}><Trash2 size={16}/>{tx("photos.remove")}</button></>
+      : (["camera", "gallery"] as const).map(source => <label key={source}>
+        {source === "camera" ? <Camera size={17}/> : <ImageIcon size={17}/>}{tx(`photos.${source}`)}
+        <input type="file" aria-label={tx(`photos.${source}`)} accept="image/jpeg,image/png,image/webp" capture={source === "camera" ? "environment" : undefined}
           disabled={busy || checking} onChange={event => { void pick(event.target.files?.[0]); event.target.value = ""; }}/>
       </label>)}
-    {!file && onDocument && <label><Paperclip size={17}/>File
-      <input type="file" aria-label="File" accept=".pdf,.doc,.docx,.xls,.xlsx" disabled={busy || checking} onChange={event => {
+    {!file && onDocument && <label><Paperclip size={17}/>{tx("photos.file")}<input type="file" aria-label={tx("photos.file")} accept=".pdf,.doc,.docx,.xls,.xlsx" disabled={busy || checking} onChange={event => {
         const selected = event.target.files?.[0];
         event.target.value = "";
         if (!selected) return;
@@ -61,17 +63,18 @@ export function PhotoPicker({ file, busy, onChange, onDocument }: { onDocument?:
         onDocument(selected);
       }}/>
     </label>}
-    <small>Private · No AI analysis on save</small>
-    {error && <span role="alert">{error}</span>}
+    <small>{tx("photos.private")}</small>
+    {error && <span role="alert">{say(error)}</span>}
   </div>;
 }
 
 export function SavedPhoto({ owner, id, refresh }: { owner: string; id: string; refresh: () => void }) {
+  const { tx, say } = useInterfaceText();
   const [image, setImage] = useState<Blob>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   async function act(remove: boolean) {
-    if (busy || (remove && !window.confirm("Delete the original photo? The note text will stay."))) return;
+    if (busy || (remove && !window.confirm(tx("photos.confirmDelete")))) return;
     setBusy(true);
     setError("");
     try {
@@ -88,9 +91,9 @@ export function SavedPhoto({ owner, id, refresh }: { owner: string; id: string; 
     finally { setBusy(false); }
   }
   return <div className="note-photo saved-photo">
-    <button type="button" disabled={busy} onClick={() => image ? setImage(undefined) : void act(false)}><ImageIcon size={16}/>{image ? "Hide photo" : "View photo"}</button>
-    <button type="button" disabled={busy} onClick={() => void act(true)}>Delete photo</button>
-    {error && <span role="alert">{error}</span>}
+    <button type="button" disabled={busy} onClick={() => image ? setImage(undefined) : void act(false)}><ImageIcon size={16}/>{image ? tx("photos.hide") : tx("photos.view")}</button>
+    <button type="button" disabled={busy} onClick={() => void act(true)}>{tx("photos.delete")}</button>
+    {error && <span role="alert">{say(error)}</span>}
     {image && <PhotoPreview image={image}/>}
   </div>;
 }

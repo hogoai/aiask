@@ -33,7 +33,7 @@ function ScopedBriefing({ data }: { data: UnifiedWorkspaceData }) {
   const failed = sources.filter(item => item.status !== "ready" && item.status !== "loading");
   const loading = sources.filter(item => item.status === "loading");
   function empty(relevant: Readonly<typeof sources>) {
-    if (relevant.some(source => failed.includes(source))) return "Records may be missing.";
+    if (relevant.some(source => failed.includes(source))) return t("missing");
     return relevant.some(source => loading.includes(source)) ? t("loading") : t("emptyGroup");
   }
   const onlyOverdueFollowUps = briefing.followUps.length > 0 && briefing.followUps.every(item => item.kind === "overdue");
@@ -62,7 +62,7 @@ function ScopedBriefing({ data }: { data: UnifiedWorkspaceData }) {
     { id: "followUps", items: briefing.followUps, sources },
   ] as const;
   return <section className="workspace-panel daily-check-in" aria-labelledby="daily-briefing-title">
-    <div className="daily-check-in-heading"><div className="daily-check-in-icon"><CalendarDays size={19} aria-hidden="true" /></div><div><h2 id="daily-briefing-title">{t("title")}</h2><p><time dateTime={briefing.today}>{formatDate(briefing.today)}</time> · {cloud ? "Cloud workspace" : t("localBadge")}</p></div></div>
+    <div className="daily-check-in-heading"><div className="daily-check-in-icon"><CalendarDays size={19} aria-hidden="true" /></div><div><h2 id="daily-briefing-title">{t("title")}</h2><p><time dateTime={briefing.today}>{formatDate(briefing.today)}</time> · {t(cloud ? "cloudBadge" : "localBadge")}</p></div></div>
     {!allowed ? <div className="daily-check-in-access"><p>{t(!state && !storageError ? "loading" : "localAccess")}</p>
       {state && <button className="daily-action primary" type="button" onClick={() => void mutate(current => current.localDataAllowed ? current : { ...current, localDataAllowed: true })}>{t("allowLocal")}</button>}</div>
       : <>

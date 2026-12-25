@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useInterfaceText } from "../i18n/client";
 import { ArrowRight, Check, LoaderCircle, ShieldCheck, X } from "lucide-react";
 import {
   inspectLocalPlannerTasksSnapshot,
@@ -41,11 +42,11 @@ function reviewStamp(userId: string, snapshot: string, retry: number) {
 }
 
 function statusLabel(status: string) {
-  if (status === "ready") return "Ready";
-  if (status === "retry") return "Retry";
-  if (status === "already_imported") return "Already imported";
-  if (status === "conflict") return "Conflict";
-  return "Needs review";
+  if (status === "ready") return "ready";
+  if (status === "retry") return "retry";
+  if (status === "already_imported") return "done";
+  if (status === "conflict") return "conflict";
+  return "review";
 }
 
 function reviewReason(status: TaskImportStatus, issueCode: string | null | undefined) {
@@ -73,6 +74,7 @@ function reviewReason(status: TaskImportStatus, issueCode: string | null | undef
 }
 
 export default function TaskMigration({ userId, onImported }: { userId: string; onImported: () => Promise<void> }) {
+  const { tx, say } = useInterfaceText();
   const rawSnapshot = useSyncExternalStore(subscribeToPlanner, getPlannerSnapshot, getServerSnapshot);
   const snapshot = useMemo(() => rawSnapshot === STORAGE_MISSING
     ? EMPTY_LOCAL
@@ -134,7 +136,7 @@ export default function TaskMigration({ userId, onImported }: { userId: string; 
   if (!userId || snapshot.totalCount === 0) return null;
 
   const storageUnavailable = rawSnapshot === STORAGE_UNAVAILABLE;
-  const recipient = currentPreview?.accountEmail || currentPreview?.userId || "your signed-in account";
+  const recipient = currentPreview?.accountEmail || currentPreview?.userId || tx("migration.signedInAccount");
   const importCandidates = eligibleLocal.filter(record => {
     const status = record.sourceRecordId ? currentPreview?.statuses[record.sourceRecordId]?.status : undefined;
     return !status || status === "ready" || status === "retry" || status === "conflict";
@@ -176,63 +178,62 @@ export default function TaskMigration({ userId, onImported }: { userId: string; 
   }
 
   return <>
-    <aside className="notes-migration-banner" aria-label="Local To-do import">
+    <aside className="notes-migration-banner" aria-label={tx("migration.tasksLabel")}>
       <div className="notes-migration-icon"><ShieldCheck size={17}/></div>
       <div className="notes-migration-copy">
-        <b>{storageUnavailable ? "Browser To-do storage is unavailable" : snapshot.plannerUnreadable ? "Local To-do data needs attention" : `${snapshot.totalCount} local To-do${snapshot.totalCount === 1 ? "" : "s"} found in this browser`}</b>
-        <span>Browser tasks and Calendar events stay here unless you review and confirm a task import.</span>
+        <b>{storageUnavailable ? tx("migration.tasksNoStorage") : snapshot.plannerUnreadable ? tx("migration.tasksAttention") : tx("migration.tasksFound", { count: snapshot.totalCount })}</b>
+        <span>{tx("migration.tasksSeparate")}</span>
       </div>
-      <button type="button" className="notes-migration-open" onClick={() => { setOpen(true); setError(""); }}>
-        Review local tasks <ArrowRight size={14}/>
+      <button type="button" className="notes-migration-open" onClick={() => { setOpen(true); setError(""); }}>{tx("migration.tasksOpen")} <ArrowRight size={14}/>
       </button>
     </aside>
-    {previewError && !open && <p className="notes-migration-error" role="alert">{previewError} <button type="button" onClick={() => setRetryPreview(value => value + 1)}>Retry preview</button></p>}
+    {previewError && !open && <p className="notes-migration-error" role="alert">{say(previewError)} <button type="button" onClick={() => setRetryPreview(value => value + 1)}>{tx("migration.retryPreview")}</button></p>}
     {open && <div className="modal-backdrop notes-migration-backdrop" onClick={() => !busy && setOpen(false)}>
       <section className="notes-migration-modal" role="dialog" aria-modal="true" aria-labelledby="task-migration-title" onClick={event => event.stopPropagation()}>
-        <button type="button" className="notes-migration-close" aria-label="Close" disabled={busy} onClick={() => setOpen(false)}><X size={17}/></button>
-        <div className="section-kicker">LOCAL DATA REVIEW</div>
-        <h2 id="task-migration-title">Review browser To-dos.</h2>
-        <p className="notes-migration-lead">These tasks are saved only in this browser. Review the counts and destination before importing. Nothing is sent until you confirm.</p>
+        <button type="button" className="notes-migration-close" aria-label={tx("common.close")} disabled={busy} onClick={() => setOpen(false)}><X size={17}/></button>
+        <div className="section-kicker">{tx("migration.kicker")}</div>
+        <h2 id="task-migration-title">{tx("migration.tasksTitle")}</h2>
+        <p className="notes-migration-lead">{tx("migration.tasksLead")}</p>
         <dl className="notes-migration-counts">
-          <div><dt>Local tasks</dt><dd>{snapshot.totalCount}</dd></div>
-          <div><dt>Ready to import</dt><dd>{loading ? "—" : counts.ready}</dd></div>
-          <div><dt>Failed imports to retry</dt><dd>{loading ? "—" : counts.retry}</dd></div>
-          <div><dt>Already imported</dt><dd>{loading ? "—" : counts.alreadyImported}</dd></div>
-          <div><dt>Invalid or conflicting</dt><dd>{snapshot.invalidCount + (loading ? 0 : counts.conflicts + counts.needsReview)}</dd></div>
+          <div><dt>{tx("migration.tasksLocal")}</dt><dd>{snapshot.totalCount}</dd></div>
+          <div><dt>{tx("migration.ready")}</dt><dd>{loading ? "—" : counts.ready}</dd></div>
+          <div><dt>{tx("migration.failed")}</dt><dd>{loading ? "—" : counts.retry}</dd></div>
+          <div><dt>{tx("migration.already")}</dt><dd>{loading ? "—" : counts.alreadyImported}</dd></div>
+          <div><dt>{tx("migration.conflicting")}</dt><dd>{snapshot.invalidCount + (loading ? 0 : counts.conflicts + counts.needsReview)}</dd></div>
         </dl>
-        <p className="notes-migration-recipient">Destination account: <b>{recipient}</b></p>
-        {snapshot.conflictCount > 0 && <p className="notes-migration-privacy">{snapshot.conflictCount} task(s) marked for another account, with duplicate IDs, or with invalid ownership will not be sent.</p>}
-        {unownedCount > 0 && <p className="notes-migration-privacy">{unownedCount} task(s) have no stored account owner. Confirming this import explicitly copies them to {recipient}.</p>}
-        {hasLocalCalendarLinks && <p className="notes-migration-privacy">Linked Calendar events stay in this browser. Importing a task with a due date may also show its cloud deadline; existing Calendar records will not be changed.</p>}
-        {storageUnavailable && <p className="notes-migration-error" role="alert">Browser storage is unavailable, so no task import can be reviewed.</p>}
-        {snapshot.plannerUnreadable && <p className="notes-migration-error" role="alert">The local planner data could not be read safely. It has not been changed or sent.</p>}
+        <p className="notes-migration-recipient">{tx("migration.destination")} <b>{recipient}</b></p>
+        {snapshot.conflictCount > 0 && <p className="notes-migration-privacy">{tx("migration.tasksOther", { count: snapshot.conflictCount })}</p>}
+        {unownedCount > 0 && <p className="notes-migration-privacy">{tx("migration.tasksUnowned", { count: unownedCount, account: recipient })}</p>}
+        {hasLocalCalendarLinks && <p className="notes-migration-privacy">{tx("migration.tasksEvents")}</p>}
+        {storageUnavailable && <p className="notes-migration-error" role="alert">{tx("migration.tasksNoReview")}</p>}
+        {snapshot.plannerUnreadable && <p className="notes-migration-error" role="alert">{tx("migration.unsafe")}</p>}
         {!storageUnavailable && !snapshot.plannerUnreadable && eligibleLocal.length > 0 && <div className="notes-migration-record-preview">
-          <b>Local task review</b>
+          <b>{tx("migration.tasksReview")}</b>
           <ul>{eligibleLocal.slice(0, 5).map(record => {
             const previewStatus = currentPreview?.statuses[record.sourceRecordId ?? ""];
             const status = previewStatus?.status ?? "ready";
-            const state = loading ? "Checking…" : statusLabel(status);
+            const state = loading ? tx("migration.checking") : tx(`migration.status.${statusLabel(status)}`);
             const reason = loading ? null : reviewReason(status, previewStatus?.issueCode);
-            return <li key={`${record.index}:${record.sourceRecordId}`}><span><strong>{state}</strong><small>{record.title || `Task ${record.index + 1}`}</small>{reason && <small className="notes-migration-review-reason">{reason}</small>}</span></li>;
+            return <li key={`${record.index}:${record.sourceRecordId}`}><span><strong>{state}</strong><small>{record.title || tx("migration.taskNumber", { number: record.index + 1 })}</small>{reason && <small className="notes-migration-review-reason">{say(reason)}</small>}</span></li>;
           })}</ul>
-          {eligibleLocal.length > 5 && <small>And {eligibleLocal.length - 5} more local task(s).</small>}
+          {eligibleLocal.length > 5 && <small>{tx("migration.tasksMore", { count: eligibleLocal.length - 5 })}</small>}
         </div>}
-        {snapshot.invalidCount > 0 && <p className="notes-migration-privacy">Invalid, unsupported, or account-owned records are kept in this browser for manual review. Their content is not sent.</p>}
-        <p className="notes-migration-privacy">Import makes a copy. It does not delete or rewrite local To-dos or Calendar events. Tasks that differ from a previous cloud import are marked for review and never overwrite cloud changes.</p>
-        {error && <p className="notes-migration-error" role="alert">{error}</p>}
-        {previewError && <p className="notes-migration-error" role="alert">{previewError}</p>}
-        {busy && <p className="notes-migration-result" role="status"><LoaderCircle className="notes-migration-spinner" size={15}/>Imported and verified {progress} of {importCandidates.length} task(s)…</p>}
-        {result && <p className="notes-migration-result" role="status"><Check size={15}/>{result.importedCount} imported and verified; {result.alreadyImportedCount} already present; {result.needsReviewCount + result.failedCount} need review or retry.</p>}
-        {loading && <p role="status">Checking this account’s import history…</p>}
-        {!loading && !previewError && currentPreview && importCandidates.length > 0 && <p className="notes-migration-recipient">{counts.conflicts > 0 ? `${counts.conflicts} conflict(s) will be recorded for review; existing cloud tasks will not be changed.` : "Only valid tasks are sent after you confirm."}</p>}
+        {snapshot.invalidCount > 0 && <p className="notes-migration-privacy">{tx("migration.tasksKept")}</p>}
+        <p className="notes-migration-privacy">{tx("migration.tasksCopy")}</p>
+        {error && <p className="notes-migration-error" role="alert">{say(error)}</p>}
+        {previewError && <p className="notes-migration-error" role="alert">{say(previewError)}</p>}
+        {busy && <p className="notes-migration-result" role="status"><LoaderCircle className="notes-migration-spinner" size={15}/>{tx("migration.tasksProgress", { done: progress, total: importCandidates.length })}</p>}
+        {result && <p className="notes-migration-result" role="status"><Check size={15}/>{tx("migration.result", { imported: result.importedCount, present: result.alreadyImportedCount, review: result.needsReviewCount + result.failedCount })}</p>}
+        {loading && <p role="status">{tx("migration.history")}</p>}
+        {!loading && !previewError && currentPreview && importCandidates.length > 0 && <p className="notes-migration-recipient">{counts.conflicts > 0 ? tx("migration.tasksConflicts", { count: counts.conflicts }) : tx("migration.tasksOnlyValid")}</p>}
         <div className="notes-migration-actions">
-          <button type="button" className="button button-outline-light" disabled={busy} onClick={() => setOpen(false)}>Later</button>
-          {(previewError || snapshot.plannerUnreadable || storageUnavailable) && <button type="button" className="button button-outline-light" disabled={busy} onClick={() => setRetryPreview(value => value + 1)}>Retry</button>}
+          <button type="button" className="button button-outline-light" disabled={busy} onClick={() => setOpen(false)}>{tx("migration.later")}</button>
+          {(previewError || snapshot.plannerUnreadable || storageUnavailable) && <button type="button" className="button button-outline-light" disabled={busy} onClick={() => setRetryPreview(value => value + 1)}>{tx("common.retry")}</button>}
           {!previewError && !snapshot.plannerUnreadable && !storageUnavailable && currentPreview && importCandidates.length > 0 && <button type="button" className="button button-dark" disabled={busy || loading || !currentPreview} onClick={() => void importTasks()}>
-            {busy ? <><LoaderCircle className="notes-migration-spinner" size={14}/> Importing…</> : counts.conflicts > 0 && counts.ready + counts.retry === 0 ? <>Review {counts.conflicts} conflict{counts.conflicts === 1 ? "" : "s"} <ArrowRight size={14}/></> : counts.ready === 0 && counts.retry > 0 ? <>Retry {counts.retry} task{counts.retry === 1 ? "" : "s"}{counts.conflicts ? ` · review ${counts.conflicts}` : ""} <ArrowRight size={14}/></> : <>{counts.ready ? `Import ${counts.ready} task${counts.ready === 1 ? "" : "s"}` : "Import tasks"}{counts.retry ? ` · retry ${counts.retry}` : ""}{counts.conflicts ? ` · review ${counts.conflicts}` : ""} <ArrowRight size={14}/></>}
+            {busy ? <><LoaderCircle className="notes-migration-spinner" size={14}/> {tx("migration.importing")}</> : counts.conflicts > 0 && counts.ready + counts.retry === 0 ? <>{tx("migration.tasksReviewConflicts", { count: counts.conflicts })} <ArrowRight size={14}/></> : counts.ready === 0 && counts.retry > 0 ? <>{tx("migration.tasksRetry", { count: counts.retry, more: counts.conflicts ? tx("migration.andReview", { count: counts.conflicts }) : "" })} <ArrowRight size={14}/></> : <>{counts.ready ? tx("migration.tasksImport", { count: counts.ready }) : tx("migration.tasksImportAll")}{counts.retry ? tx("migration.andRetry", { count: counts.retry }) : ""}{counts.conflicts ? " " + tx("migration.andReview", { count: counts.conflicts }) : ""} <ArrowRight size={14}/></>}
           </button>}
         </div>
-        <small>Local records are retained even after successful import. There is no ongoing sync.</small>
+        <small>{tx("migration.retained")}</small>
       </section>
     </div>}
   </>;

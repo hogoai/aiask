@@ -1,6 +1,8 @@
 "use client";
 
 import { useTranslations } from "next-intl";
+import { useInterfaceText } from "../i18n/client";
+import { writtenDate } from "../i18n/config";
 import { SIMPLE_MODE } from "../lib/ai/simple-mode";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
@@ -63,6 +65,7 @@ function noteRoleKey(userId: string) {
 
 export default function NotesAIChat({ note, hasPhoto, currentViewNotes, currentViewKey, currentViewReady, selectionIntent, userId, accountStatus, panelOpen, onTogglePanel, onConfirmAction }: Props) {
   const ui = useTranslations("simple");
+  const { tx, say, locale } = useInterfaceText();
   const [scope, setScope] = useState<ContextScope>(note ? "selected-note" : "current-view");
   const [sharePhoto, setSharePhoto] = useState(false);
   const [partnerRole, setPartnerRole] = useState<PartnerRole>(() => {
@@ -415,16 +418,16 @@ export default function NotesAIChat({ note, hasPhoto, currentViewNotes, currentV
     <header className="notes-ai-chat-header">
       <span className="notes-ai-chat-icon"><MessageCircle size={18}/></span>
       <div className="notes-ai-chat-heading"><span className="section-kicker">{ui("partner")}</span><h2 id="notes-ai-chat-title">{ui("talkNotes")}</h2></div>
-      <button type="button" className="notes-ai-chat-toggle" aria-expanded={panelOpen} aria-controls="notes-ai-chat-body" onClick={onTogglePanel}>{panelOpen ? "Close" : ui("openChat")}<ArrowDown size={14}/></button>
+      <button type="button" className="notes-ai-chat-toggle" aria-expanded={panelOpen} aria-controls="notes-ai-chat-body" onClick={onTogglePanel}>{panelOpen ? tx("common.close") : ui("openChat")}<ArrowDown size={14}/></button>
     </header>
     <div className="notes-ai-chat-body" id="notes-ai-chat-body" data-open={panelOpen}>
-      <p className="notes-ai-chat-explainer">Choose which authorized notes the AI Partner may use for this conversation.</p>
+      <p className="notes-ai-chat-explainer">{tx("notesChat.lead")}</p>
       <div className="notes-ai-chat-controls">
-        <label htmlFor="notes-ai-scope">Context scope</label>
+        <label htmlFor="notes-ai-scope">{tx("notesChat.scope")}</label>
         <select id="notes-ai-scope" value={scope} onChange={event => { setSharePhoto(false); setScope(event.target.value as ContextScope); setError(""); setNotice(""); }} disabled={sending || historyLoading}>
-          <option value="selected-note" disabled={!note}>Selected Note{note ? "" : " (select a note first)"}</option>
-          <option value="current-view">Current View ({currentViewNotes.length})</option>
-          <option value="workspace-notes" disabled={!authReady}>Authorized Workspace Notes{workspaceScope ? ` (${workspaceScope.totalCount})` : !authReady ? " (sign in required)" : ""}</option>
+          <option value="selected-note" disabled={!note}>{tx("notesChat.one", { hint: note ? "" : tx("notesChat.selectFirst") })}</option>
+          <option value="current-view">{tx("notesChat.view", { count: currentViewNotes.length })}</option>
+          <option value="workspace-notes" disabled={!authReady}>{tx("notesChat.allNotes", { hint: workspaceScope ? ` (${workspaceScope.totalCount})` : !authReady ? tx("notesChat.needsSignIn") : "" })}</option>
         </select>
       </div>
       {!SIMPLE_MODE && <div className="notes-ai-chat-controls">
@@ -433,59 +436,57 @@ export default function NotesAIChat({ note, hasPhoto, currentViewNotes, currentV
           {roleOptions.map(option => <option key={option.id} value={option.id}>{option.name}</option>)}
         </select>
       </div>}
-      <div className="notes-ai-chat-context"><Sparkles size={14}/><span><b>{scope === "selected-note" ? `Selected Note · ${noteType}` : scope === "current-view" ? `Current View · ${currentViewNotes.length} ${currentViewNotes.length === 1 ? "record" : "records"}` : `Authorized Workspace Notes · ${workspaceScope?.name ?? "Personal Workspace"} · ${workspaceScope?.totalCount ?? "—"}`}</b><small>{scope === "selected-note" ? note?.text.split(/\r?\n/).find(line => line.trim())?.trim().slice(0, 90) || "Select a note from the list." : scope === "current-view" ? "Only notes currently visible after the view filters are included." : "Verified personal Workspace records only; browser-local Notes are excluded."}</small></span></div>
-      {scope === "workspace-notes" && workspaceScopeStatus === "loading" && <p className="notes-ai-chat-notice" role="status"><LoaderCircle className="notes-ai-chat-spinner" size={13}/> Verifying access and loading Workspace Notes…</p>}
-      {scope === "workspace-notes" && workspaceScopeError && <p className="notes-ai-chat-error" role="alert">{workspaceScopeError}{workspaceScopeStatus === "error" && <button type="button" onClick={() => setWorkspaceRetry(value => value + 1)}>Retry</button>}</p>}
+      <div className="notes-ai-chat-context"><Sparkles size={14}/><span><b>{scope === "selected-note" ? tx("notesChat.oneOf", { type: say(noteType) }) : scope === "current-view" ? tx("notesChat.viewOf", { count: currentViewNotes.length }) : tx("notesChat.allOf", { count: workspaceScope?.totalCount ?? "—" })}</b><small>{scope === "selected-note" ? note?.text.split(/\r?\n/).find(line => line.trim())?.trim().slice(0, 90) || tx("notesChat.selectNote") : scope === "current-view" ? tx("notesChat.viewHint") : tx("notesChat.allHint")}</small></span></div>
+      {scope === "workspace-notes" && workspaceScopeStatus === "loading" && <p className="notes-ai-chat-notice" role="status"><LoaderCircle className="notes-ai-chat-spinner" size={13}/> {tx("notesChat.loadingAll")}</p>}
+      {scope === "workspace-notes" && workspaceScopeError && <p className="notes-ai-chat-error" role="alert">{say(workspaceScopeError)}{workspaceScopeStatus === "error" && <button type="button" onClick={() => setWorkspaceRetry(value => value + 1)}>{tx("common.retry")}</button>}</p>}
 
-      <div className="notes-ai-chat-thread" ref={threadRef} aria-live="polite" aria-label="AI Partner conversation">
-        {historyLoading && <div className="notes-ai-chat-empty"><LoaderCircle className="notes-ai-chat-spinner" size={18}/>Loading saved conversation…</div>}
-        {!historyLoading && hasContext && messages.length === 0 && <div className="notes-ai-chat-empty"><span className="notes-ai-chat-empty-icon"><MessageCircle size={18}/></span><b>{scope === "selected-note" ? "What would you like to explore?" : "What would you like to understand?"}</b><p>{scope === "selected-note" ? "Ask for a summary, a connection, or help developing this note." : scope === "current-view" ? "Ask for a summary, patterns, or follow-ups across the notes currently shown." : `Ask about the ${workspaceScope?.totalCount ?? 0} notes in your authorized Workspace.`}</p></div>}
-        {!historyLoading && scope === "current-view" && !currentViewReady && <div className="notes-ai-chat-empty"><LoaderCircle className="notes-ai-chat-spinner" size={18}/>Loading the current Notes view…</div>}
-        {!historyLoading && currentViewReady && !hasContext && scope === "current-view" && <div className="notes-ai-chat-empty"><span className="notes-ai-chat-empty-icon"><MessageCircle size={18}/></span><b>This view has no notes.</b><p>Change the date or filters, or select a note to ask the AI Partner.</p></div>}
-        {!historyLoading && !hasContext && scope === "workspace-notes" && workspaceScopeStatus === "ready" && workspaceScope?.complete && workspaceScope.totalCount === 0 && <div className="notes-ai-chat-empty"><span className="notes-ai-chat-empty-icon"><MessageCircle size={18}/></span><b>No Workspace Notes found.</b><p>Your verified personal Workspace has no notes to include.</p></div>}
+      <div className="notes-ai-chat-thread" ref={threadRef} aria-live="polite" aria-label={tx("notesChat.region")}>
+        {historyLoading && <div className="notes-ai-chat-empty"><LoaderCircle className="notes-ai-chat-spinner" size={18}/>{tx("notesChat.loading")}</div>}
+        {!historyLoading && hasContext && messages.length === 0 && <div className="notes-ai-chat-empty"><span className="notes-ai-chat-empty-icon"><MessageCircle size={18}/></span><b>{scope === "selected-note" ? tx("notesChat.explore") : tx("notesChat.understand")}</b><p>{scope === "selected-note" ? tx("notesChat.oneHint") : scope === "current-view" ? tx("notesChat.viewAsk") : tx("notesChat.allAsk", { count: workspaceScope?.totalCount ?? 0 })}</p></div>}
+        {!historyLoading && scope === "current-view" && !currentViewReady && <div className="notes-ai-chat-empty"><LoaderCircle className="notes-ai-chat-spinner" size={18}/>{tx("notesChat.loadingView")}</div>}
+        {!historyLoading && currentViewReady && !hasContext && scope === "current-view" && <div className="notes-ai-chat-empty"><span className="notes-ai-chat-empty-icon"><MessageCircle size={18}/></span><b>{tx("notesChat.emptyView")}</b><p>{tx("notesChat.emptyViewHint")}</p></div>}
+        {!historyLoading && !hasContext && scope === "workspace-notes" && workspaceScopeStatus === "ready" && workspaceScope?.complete && workspaceScope.totalCount === 0 && <div className="notes-ai-chat-empty"><span className="notes-ai-chat-empty-icon"><MessageCircle size={18}/></span><b>{tx("notesChat.emptyAll")}</b><p>{tx("notesChat.emptyAllHint")}</p></div>}
         {!historyLoading && messages.map(message => <article className={`notes-ai-message ${message.role}`} key={message.id}>
-          <div className="notes-ai-message-label">{message.role === "user" ? "YOU" : ui("partner")}{message.status === "pending" && <span> · SENDING</span>}</div>
+          <div className="notes-ai-message-label">{message.role === "user" ? tx("notesChat.you") : ui("partner")}{message.status === "pending" && <span>{tx("notesChat.sending")}</span>}</div>
           {message.role === "assistant" ? <MarkdownContent content={message.content}/> : <p>{message.content}</p>}
-          {message.role === "assistant" && message.notesActions?.length ? <div className="notes-ai-actions" aria-label="Suggested actions">{message.notesActions.map((action, index) => {
+          {message.role === "assistant" && message.notesActions?.length ? <div className="notes-ai-actions" aria-label={tx("notesChat.actions")}>{message.notesActions.map((action, index) => {
             const key = `${message.id}:${index}`;
             const result = actionResults[key];
-            const actionLabel = action.action === "create_todo" ? "Create To-do" : action.action === "set_follow_up" ? "Set Follow-up" : action.action === "explore_idea" ? "Explore Idea" : "Save Summary";
+            const actionLabel = action.action === "create_todo" ? tx("notesChat.createTodo") : action.action === "set_follow_up" ? tx("notesChat.setFollowUp") : action.action === "explore_idea" ? tx("notesChat.exploreIdea") : tx("notesChat.saveSummary");
             const unsupported = scope === "workspace-notes" && action.action === "set_follow_up";
-            const buttonLabel = action.action === "explore_idea" ? "Use suggested question" : action.action === "create_todo" ? "Confirm & create To-do" : action.action === "set_follow_up" ? "Confirm & set Follow-up" : "Confirm & save Summary";
+            const buttonLabel = action.action === "explore_idea" ? tx("notesChat.useQuestion") : action.action === "create_todo" ? tx("notesChat.confirmTodo") : action.action === "set_follow_up" ? tx("notesChat.confirmFollowUp") : tx("notesChat.confirmSummary");
             return <section className="notes-ai-action" key={key}>
-              <div className="notes-ai-action-title"><b>{actionLabel}</b>{action.dueDate && <span>Due {action.dueDate}</span>}</div>
+              <div className="notes-ai-action-title"><b>{actionLabel}</b>{action.dueDate && <span>{tx("notesChat.due", { date: writtenDate(action.dueDate, locale) })}</span>}</div>
               <strong>{action.title}</strong>
               <p>{action.description}</p>
               <small>{action.rationale}</small>
               {action.action === "set_follow_up" && action.noteId && scope !== "workspace-notes" && <>
-                <small>Note: {activeNotes.find(record => record.id === action.noteId)?.text.split(/\r?\n/).find(line => line.trim())?.trim().slice(0, 100) ?? "Selected note"}</small>
-                {activeNotes.find(record => record.id === action.noteId)?.nextStep && <small>Currently saved follow-up: {activeNotes.find(record => record.id === action.noteId)?.nextStep}</small>}
+                <small>{tx("notesChat.noteLabel", { title: activeNotes.find(record => record.id === action.noteId)?.text.split(/\r?\n/).find(line => line.trim())?.trim().slice(0, 100) ?? tx("notesChat.selectedNote") })}</small>
+                {activeNotes.find(record => record.id === action.noteId)?.nextStep && <small>{tx("notesChat.savedFollowUp", { text: activeNotes.find(record => record.id === action.noteId)?.nextStep ?? "" })}</small>}
               </>}
               {action.content && <blockquote>{action.content}</blockquote>}
-              {unsupported ? <small className="notes-ai-action-limitation">Workspace Notes cannot be edited here; treat this as a suggestion.</small>
-                : result ? <small className={result.ok ? "notes-ai-action-result" : "notes-ai-action-error"} role="status">{result.message}</small>
+              {unsupported ? <small className="notes-ai-action-limitation">{tx("notesChat.readOnly")}</small>
+                : result ? <small className={result.ok ? "notes-ai-action-result" : "notes-ai-action-error"} role="status">{say(result.message)}</small>
                   : <button type="button" disabled={sending || historyLoading} onClick={() => void applySuggestedAction(message.id, index, action)}>{buttonLabel}</button>}
             </section>;
           })}</div> : null}
-          {message.role === "user" && (message.status === "failed" || message.status === "save_failed") && <button type="button" className="notes-ai-retry" disabled={sending} onClick={() => void sendMessage(message.content, { localId: message.id, ...(message.retryMessageId ? { messageId: message.retryMessageId } : {}) })}>Retry message</button>}
-          {message.status === "save_failed" && message.role === "assistant" && <small className="notes-ai-unsaved">This reply may not be available when you return.</small>}
+          {message.role === "user" && (message.status === "failed" || message.status === "save_failed") && <button type="button" className="notes-ai-retry" disabled={sending} onClick={() => void sendMessage(message.content, { localId: message.id, ...(message.retryMessageId ? { messageId: message.retryMessageId } : {}) })}>{tx("notesChat.retryMessage")}</button>}
+          {message.status === "save_failed" && message.role === "assistant" && <small className="notes-ai-unsaved">{tx("notesChat.notSaved")}</small>}
         </article>)}
-        {sending && <div className="notes-ai-thinking" role="status"><LoaderCircle className="notes-ai-chat-spinner" size={15}/>AI Partner is thinking…</div>}
+        {sending && <div className="notes-ai-thinking" role="status"><LoaderCircle className="notes-ai-chat-spinner" size={15}/>{tx("notesChat.thinking")}</div>}
       </div>
 
-      {accountMessage && <p className="notes-ai-chat-account" role="status">{accountMessage}{accountStatus === "ready" && !userId && isSupabaseConfigured() && <> <Link href="/login?next=%2F%3Fview%3Dinbox">Sign in</Link></>}</p>}
-      {error && <p className="notes-ai-chat-error" role="alert">{error}</p>}
-      {notice && <p className="notes-ai-chat-notice" role="status">{notice}</p>}
+      {accountMessage && <p className="notes-ai-chat-account" role="status">{say(accountMessage)}{accountStatus === "ready" && !userId && isSupabaseConfigured() && <> <Link href="/login?next=%2F%3Fview%3Dinbox">{tx("common.signIn")}</Link></>}</p>}
+      {error && <p className="notes-ai-chat-error" role="alert">{say(error)}</p>}
+      {notice && <p className="notes-ai-chat-notice" role="status">{say(notice)}</p>}
       {scope === "selected-note" && hasPhoto && <label className="note-photo-consent">
-        <input type="checkbox" checked={sharePhoto} disabled={sending} onChange={event => setSharePhoto(event.target.checked)}/>
-        Share this note’s original photo with DeepSeek on each send or retry. Only share content you are authorized to disclose.
-      </label>}
+        <input type="checkbox" checked={sharePhoto} disabled={sending} onChange={event => setSharePhoto(event.target.checked)}/>{tx("notesChat.sharePhoto")}</label>}
       <form className="notes-ai-chat-form" onSubmit={submit}>
-        <label className="sr-only" htmlFor="notes-ai-chat-input">Message the AI Partner about your notes</label>
-        <textarea id="notes-ai-chat-input" value={draft} onChange={event => { setDraft(event.target.value); setError(""); setNotice(""); }} onKeyDown={event => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} maxLength={1000} rows={3} placeholder={scope === "selected-note" ? "Ask about this note…" : scope === "current-view" ? "Ask about the notes in this view…" : "Ask about your Workspace Notes…"} disabled={!hasContext || !authReady || sending || historyLoading}/>
-        <div className="notes-ai-chat-form-footer"><span>{draft.length}/1000 · Enter to send</span><button type="submit" disabled={!hasContext || !draft.trim() || !authReady || sending || historyLoading} aria-label="Send message">{sending ? <LoaderCircle className="notes-ai-chat-spinner" size={17}/> : <Send size={17}/>}<span>{sending ? "Sending" : "Ask"}</span></button></div>
+        <label className="sr-only" htmlFor="notes-ai-chat-input">{tx("notesChat.message")}</label>
+        <textarea id="notes-ai-chat-input" value={draft} onChange={event => { setDraft(event.target.value); setError(""); setNotice(""); }} onKeyDown={event => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} maxLength={1000} rows={3} placeholder={scope === "selected-note" ? tx("notesChat.askOne") : scope === "current-view" ? tx("notesChat.askView") : tx("notesChat.askAll")} disabled={!hasContext || !authReady || sending || historyLoading}/>
+        <div className="notes-ai-chat-form-footer"><span>{tx("notesChat.enter", { count: draft.length })}</span><button type="submit" disabled={!hasContext || !draft.trim() || !authReady || sending || historyLoading} aria-label={tx("common.sendMessage")}>{sending ? <LoaderCircle className="notes-ai-chat-spinner" size={17}/> : <Send size={17}/>}<span>{sending ? tx("common.sending") : tx("common.ask")}</span></button></div>
       </form>
-      {conversationId && <p className="notes-ai-chat-saved" role="status">Saved in AI Conversations</p>}
+      {conversationId && <p className="notes-ai-chat-saved" role="status">{tx("notesChat.saved")}</p>}
     </div>
   </aside>;
 }

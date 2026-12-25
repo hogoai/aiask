@@ -469,13 +469,13 @@ test("statements the user never made are taken out and named in the answer", asy
   assert.match(text, /Der Motor ist defekt\. Bitte antworten Sie\./);
   assert.doesNotMatch(text, /zweimal|mindern/);
   assert.match(result.answer, /所以没有写进文档。.*：\n- 已检查两次\n- 保留减价权利/);
-  assert.match(result.answer, /请确认是否属实：\n- 附有照片/);
+  assert.doesNotMatch(result.answer, /附有照片/, "a sentence that is not in the document is no reason for a warning");
   assert.match(calls[0].system, /Never add legal claims/);
 });
 
 test("removing statements never takes a document apart or touches repeated text", () => {
   const content = { ...letter, blocks: [{ type: "paragraph", text: "**Wichtig:** Eins. Zwei. Zwei. Drei und noch etwas mehr Text." }, { type: "list", ordered: false, items: ["Foto", "Beleg der Zahlung"] }] };
-  const result = removeUnsupported(content, [{ quote: "Zwei.", replacement: "", about: "twice" }, { quote: "**Wichtig:", replacement: "", about: "mark" }, { quote: "Foto", replacement: "", about: "photo" },
+  const result = removeUnsupported(content, [{ quote: "Zwei.", replacement: "", about: "twice" }, { quote: "**Wichtig:", replacement: "", about: "mark" }, { quote: "Preis: 20 % Rabatt", replacement: "", about: "nowhere" }, { quote: "Foto", replacement: "", about: "photo" },
     { quote: "Eins. Zwei. Zwei. Drei und noch etwas mehr Text.", replacement: "", about: "everything" }]);
   assert.deepEqual(result.removed, ["photo"]);
   assert.deepEqual(result.unconfirmed, ["twice", "mark", "everything"]);

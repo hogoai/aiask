@@ -1,6 +1,8 @@
 "use client";
 
 import { useTranslations } from "next-intl";
+import { useInterfaceText, type InterfaceText } from "../i18n/client";
+import { writtenDate } from "../i18n/config";
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Check, LoaderCircle, MessageCircle, Send, X } from "lucide-react";
 
@@ -102,33 +104,33 @@ function records(context: AIASKContext, field: "relevantTasks" | "relevantCalend
   });
 }
 
-function describeChange(change: PlannerChange, context: AIASKContext) {
+function describeChange(change: PlannerChange, context: AIASKContext, { tx, say, locale }: Pick<InterfaceText, "tx" | "say" | "locale">) {
   const tasks = records(context, "relevantTasks");
   const events = records(context, "relevantCalendarItems");
   const target = change.action.includes("task")
     ? tasks.find(item => item.id === change.targetId)
     : events.find(item => item.id === change.targetId);
-  const currentTitle = typeof target?.title === "string" ? target.title : "the selected record";
-  const date = (value: string | null) => value || "no due date";
+  const currentTitle = typeof target?.title === "string" ? target.title : tx("plannerChat.selected");
+  const date = (value: string | null) => value ? writtenDate(value, locale) : tx("plannerChat.noDue");
 
   if (change.action === "create_task") {
-    return `Add task “${change.title}”${change.dueDate ? `, due ${change.dueDate}` : " without a due date"}${change.ideaId ? " and link its related idea" : ""}.`;
+    return tx("plannerChat.addTask", { title: change.title ?? "", due: [change.dueDate ? tx("plannerChat.dueOn", { date: date(change.dueDate) }) : tx("plannerChat.noDue"), ...(change.ideaId ? [tx("plannerChat.linkIdea")] : [])].join("; ") });
   }
   if (change.action === "create_calendar_event") {
-    return `Add “${change.title}” to Calendar on ${change.scheduledDate}${change.scheduledTime ? ` at ${change.scheduledTime}` : " (all day)"}, with a linked task.`;
+    return tx("plannerChat.addEvent", { title: change.title ?? "", when: `${date(change.scheduledDate)}, ${change.scheduledTime || tx("plannerChat.allDay")}` });
   }
-  if (change.action === "delete_task") return `Delete task “${currentTitle}” and its linked calendar deadline, if any.`;
-  if (change.action === "delete_calendar_event") return `Delete “${currentTitle}” and its linked task, if any.`;
+  if (change.action === "delete_task") return tx("plannerChat.deleteTask", { title: currentTitle });
+  if (change.action === "delete_calendar_event") return tx("plannerChat.deleteEvent", { title: currentTitle });
 
   const updates: string[] = [];
-  if (change.fields.includes("title")) updates.push(`title to “${change.title}”`);
-  if (change.fields.includes("dueDate")) updates.push(`due date to ${date(change.dueDate)}`);
-  if (change.fields.includes("scheduledDate")) updates.push(`date to ${date(change.scheduledDate)}`);
-  if (change.fields.includes("scheduledTime")) updates.push(`time to ${change.scheduledTime || "all day"}`);
-  if (change.fields.includes("status")) updates.push(`status to ${change.status}`);
-  if (change.fields.includes("priority")) updates.push(`priority to ${change.priority}`);
-  if (change.fields.includes("ideaId")) updates.push(change.ideaId ? "link the related idea" : "remove the related idea link");
-  return `Update “${currentTitle}”: ${updates.join(", ")}. Linked task/calendar details will stay in sync.`;
+  if (change.fields.includes("title")) updates.push(tx("plannerChat.toTitle", { value: change.title ?? "" }));
+  if (change.fields.includes("dueDate")) updates.push(tx("plannerChat.toDue", { value: date(change.dueDate) }));
+  if (change.fields.includes("scheduledDate")) updates.push(tx("plannerChat.toDate", { value: date(change.scheduledDate) }));
+  if (change.fields.includes("scheduledTime")) updates.push(tx("plannerChat.toTime", { value: change.scheduledTime || tx("plannerChat.allDay") }));
+  if (change.fields.includes("status")) updates.push(tx("plannerChat.toStatus", { value: say(change.status ?? "") }));
+  if (change.fields.includes("priority")) updates.push(tx("plannerChat.toPriority", { value: change.priority ? tx(`priority.${change.priority}`) : "" }));
+  if (change.fields.includes("ideaId")) updates.push(change.ideaId ? tx("plannerChat.linkIdea") : tx("plannerChat.unlinkIdea"));
+  return tx("plannerChat.update", { title: currentTitle, changes: updates.join(", ") });
 }
 
 function historicalChange(message: ChatMessage) {
@@ -141,6 +143,7 @@ export default function PlannerAIChat({ scope, context, userId, onConfirm, calen
   const status = scope === "calendar" ? calendarStatus : taskStatus;
   const blocked = status !== "ready";
   const ui = useTranslations("simple");
+  const { tx, say, locale } = useInterfaceText();
   const [open, setOpen] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [draft, setDraft] = useState("");
@@ -164,7 +167,7 @@ export default function PlannerAIChat({ scope, context, userId, onConfirm, calen
   const historyRequestKey = JSON.stringify([userId, conversationId, historyCycle]);
   const shouldLoadHistory = Boolean(open && storageReady && conversationId && userId && messages.length === 0);
   const loadingHistory = shouldLoadHistory && historySettledKey !== historyRequestKey;
-  const preview = useMemo(() => pendingChange ? describeChange(pendingChange, context) : "", [pendingChange, context]);
+  const preview = useMemo(() => pendingChange ? describeChange(pendingChange, context, { tx, say, locale }) : "", [pendingChange, context, tx, say, locale]);
 
   useEffect(() => {
     if (!shouldLoadHistory || historySettledKey === historyRequestKey) return;
@@ -383,49 +386,49 @@ export default function PlannerAIChat({ scope, context, userId, onConfirm, calen
     }
   }
 
-  return <section className="planner-ai" aria-label="AI Partner">
+  return <section className="planner-ai" aria-label={tx("common.partner")}>
     <button className="planner-ai-trigger" type="button" aria-expanded={open} onClick={() => { const nextOpen = !open; setOpen(nextOpen); if (nextOpen) setHistoryCycle(cycle => cycle + 1); setError(""); }}>
       <MessageCircle size={16}/>{open ? ui("close") : ui("ask")}
     </button>
     {open && <div className="planner-ai-panel">
       <header className="planner-ai-heading">
-        <div><span className="section-kicker">{ui("partner")}</span><h2>Plan with your current {scope === "calendar" ? "calendar" : "tasks"}</h2><p>Questions use only relevant records from this page. Suggested changes need your confirmation.</p></div>
-        <button type="button" className="planner-ai-close" aria-label="Close AI Partner" onClick={() => setOpen(false)}><X size={17}/></button>
+        <div><span className="section-kicker">{ui("partner")}</span><h2>{tx("plannerChat.title", { scope: scope })}</h2><p>{tx("plannerChat.lead")}</p></div>
+        <button type="button" className="planner-ai-close" aria-label={tx("plannerChat.closePartner")} onClick={() => setOpen(false)}><X size={17}/></button>
       </header>
       <div className="planner-ai-messages" aria-live="polite">
-        {loadingHistory && <p className="planner-ai-state" role="status"><LoaderCircle size={15} className="planner-ai-spin"/> Loading conversation history…</p>}
-        {blocked && <p className="planner-ai-state" role="status">{status === "loading" ? "Loading planner records…" : "Planner records are unavailable. Reload the page before asking about your schedule."}</p>}
-        {!userId && !demoEvents && <p className="planner-ai-state" role="status">Verify your sign-in before starting an AI Partner conversation.</p>}
-        {!loadingHistory && messages.length === 0 && <p className="planner-ai-empty">Ask about free time, overdue tasks, priorities, schedule conflicts, or a next step.</p>}
+        {loadingHistory && <p className="planner-ai-state" role="status"><LoaderCircle size={15} className="planner-ai-spin"/> {tx("plannerChat.loadingHistory")}</p>}
+        {blocked && <p className="planner-ai-state" role="status">{status === "loading" ? tx("plannerChat.loadingRecords") : tx("plannerChat.unavailable")}</p>}
+        {!userId && !demoEvents && <p className="planner-ai-state" role="status">{tx("plannerChat.signInFirst")}</p>}
+        {!loadingHistory && messages.length === 0 && <p className="planner-ai-empty">{tx("plannerChat.hint")}</p>}
         {messages.map(message => <article className={`planner-ai-message ${message.role}`} key={message.id}>
           <div className="planner-ai-message-label">
-            {message.role === "user" ? "You" : ui("partner")}
-            {message.role === "user" && message.status === "failed" && " · response failed"}
-            {message.role === "user" && message.status === "save_failed" && " · answer not saved"}
-            {message.role === "assistant" && message.status === "save_failed" && " · history not saved"}
+            {message.role === "user" ? tx("common.you") : ui("partner")}
+            {message.role === "user" && message.status === "failed" && tx("plannerChat.failed")}
+            {message.role === "user" && message.status === "save_failed" && tx("plannerChat.answerNotSaved")}
+            {message.role === "assistant" && message.status === "save_failed" && tx("plannerChat.historyNotSaved")}
           </div>
           {message.role === "assistant" ? <MarkdownContent content={message.content}/> : <p>{message.content}</p>}
-          {historicalChange(message) && <small className="planner-ai-history-preview">Past suggestion: {describeChange(historicalChange(message)!, context)}</small>}
+          {historicalChange(message) && <small className="planner-ai-history-preview">{tx("plannerChat.past", { change: describeChange(historicalChange(message)!, context, { tx, say, locale }) })}</small>}
           {message.retry?.kind === "request" && <button type="button" className="planner-ai-retry" onClick={() => void retryFailedRequest(message)} disabled={Boolean(pendingChange) || blocked || loading || savingMessageId !== null}>
-            {loading && message.status === "pending" ? "Retrying answer…" : "Retry answer"}
+            {loading && message.status === "pending" ? tx("plannerChat.retrying") : tx("plannerChat.retryAnswer")}
           </button>}
           {message.retry?.kind === "save_reply" && <button type="button" className="planner-ai-retry" onClick={() => void retrySavingReply(message)} disabled={blocked || loading || savingMessageId !== null}>
-            {savingMessageId === message.id ? "Saving reply…" : "Retry saving reply"}
+            {savingMessageId === message.id ? tx("plannerChat.savingReply") : tx("plannerChat.retrySave")}
           </button>}
         </article>)}
-        {loading && <p className="planner-ai-state" role="status"><LoaderCircle size={15} className="planner-ai-spin"/> AI Partner is thinking…</p>}
+        {loading && <p className="planner-ai-state" role="status"><LoaderCircle size={15} className="planner-ai-spin"/> {tx("plannerChat.thinking")}</p>}
       </div>
-      {pendingChange && <div className="planner-ai-preview" role="group" aria-label="Proposed change preview">
-        <b>Review before saving</b><p>{preview}</p>
-        <div><button type="button" className="button button-dark" onClick={() => void confirmChange()} disabled={savingChange}>{savingChange ? <><LoaderCircle size={14} className="planner-ai-spin"/> Saving…</> : <><Check size={14}/> Confirm and save</>}</button><button type="button" className="planner-ai-cancel" onClick={() => { setPendingChange(null); setError(""); setNotice("Suggestion cancelled. No planner data was changed."); }}>Cancel</button></div>
+      {pendingChange && <div className="planner-ai-preview" role="group" aria-label={tx("plannerChat.preview")}>
+        <b>{tx("plannerChat.review")}</b><p>{preview}</p>
+        <div><button type="button" className="button button-dark" onClick={() => void confirmChange()} disabled={savingChange}>{savingChange ? <><LoaderCircle size={14} className="planner-ai-spin"/> {tx("common.saving")}</> : <><Check size={14}/> {tx("plannerChat.confirm")}</>}</button><button type="button" className="planner-ai-cancel" onClick={() => { setPendingChange(null); setError(""); setNotice("Suggestion cancelled. No planner data was changed."); }}>{tx("common.cancel")}</button></div>
       </div>}
-      {notice && <p className="planner-ai-notice" role="status">{notice}</p>}
-      {!storageReady && <p className="planner-ai-error" role="alert">This browser could not access session storage. Conversation history may not be resumed after navigation.</p>}
-      {error && <p className="planner-ai-error" role="alert">{error}</p>}
+      {notice && <p className="planner-ai-notice" role="status">{say(notice)}</p>}
+      {!storageReady && <p className="planner-ai-error" role="alert">{tx("plannerChat.noStorage")}</p>}
+      {error && <p className="planner-ai-error" role="alert">{say(error)}</p>}
       <form className="planner-ai-form" onSubmit={sendMessage}>
-        <label className="sr-only" htmlFor={`planner-ai-input-${scope}`}>Ask AI Partner</label>
-        <textarea id={`planner-ai-input-${scope}`} value={draft} onChange={event => setDraft(event.target.value)} placeholder="Ask about your schedule or tasks…" rows={2} disabled={loading || Boolean(pendingChange) || loadingHistory}/>
-        <button type="submit" className="button button-dark" disabled={!draft.trim() || loading || Boolean(pendingChange) || loadingHistory || blocked || (!demoEvents && (!storageReady || !userId))} aria-label="Send message"><Send size={15}/><span>Ask</span></button>
+        <label className="sr-only" htmlFor={`planner-ai-input-${scope}`}>{tx("plannerChat.ask")}</label>
+        <textarea id={`planner-ai-input-${scope}`} value={draft} onChange={event => setDraft(event.target.value)} placeholder={tx("plannerChat.placeholder")} rows={2} disabled={loading || Boolean(pendingChange) || loadingHistory}/>
+        <button type="submit" className="button button-dark" disabled={!draft.trim() || loading || Boolean(pendingChange) || loadingHistory || blocked || (!demoEvents && (!storageReady || !userId))} aria-label={tx("common.sendMessage")}><Send size={15}/><span>{tx("common.ask")}</span></button>
       </form>
     </div>}
   </section>;

@@ -2,6 +2,7 @@
 
 import { createContext, useContext, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { useInterfaceText } from "../../i18n/client";
 import type { AIConversation, ConversationMessage } from "../../lib/ai/conversations";
 import { PARTNER_ROLE_IDS } from "../../lib/ai/contracts";
 import { isObject } from "../../lib/workspace/browser-records";
@@ -53,22 +54,25 @@ const storageError = "Cloud workflow storage is unavailable. No browser workflow
 const CalendarErrors = createContext<((update: (count: number) => number) => void) | null>(null);
 
 export function CalendarWorkflowStatus({ children }: { children: ReactNode }) {
+  const { say } = useInterfaceText();
   const [failures, setFailures] = useState(0);
   return <CalendarErrors.Provider value={setFailures}>
-    {failures > 0 && <p className="calendar-workflow-status" role="status">{storageError}</p>}
+    {failures > 0 && <p className="calendar-workflow-status" role="status">{say(storageError)}</p>}
     {children}
   </CalendarErrors.Provider>;
 }
 
 export function WorkflowConnect({ type, id, workspaceData }: SourceLink & { workspaceData?: UnifiedWorkspaceData }) {
+  const { tx } = useInterfaceText();
   const account = useWorkspaceAccount();
   if (account.status !== "ready" || !account.userId) {
-    return <span className="workflow-connect"><Link href="/login?next=%2Fworkspace">Sign in to link follow-up</Link></span>;
+    return <span className="workflow-connect"><Link href="/login?next=%2Fworkspace">{tx("insights.signInToLink")}</Link></span>;
   }
   return <OwnedWorkflowConnect key={`${account.userId}:${type}:${id}`} ownerId={account.userId} type={type} id={id} workspaceData={workspaceData} />;
 }
 
 function OwnedWorkflowConnect({ ownerId, type, id, workspaceData }: SourceLink & { ownerId: string; workspaceData?: UnifiedWorkspaceData }) {
+  const { tx, say } = useInterfaceText();
   const controller = useMemo(() => createProactiveController({
     getItem: key => window.localStorage.getItem(key),
     setItem: (key, value) => window.localStorage.setItem(key, value),
@@ -115,11 +119,11 @@ function OwnedWorkflowConnect({ ownerId, type, id, workspaceData }: SourceLink &
       const loaded = await controller.load();
       if (!alive.current || loaded.status !== "ready") throw new Error(storageError);
       const before = controller.snapshot();
-      if (before.status !== "ready") throw new Error(`Follow-up storage is unavailable (${before.status}).`);
+      if (before.status !== "ready") throw new Error(storageError);
       if (type === "calendar") {
         if (!ownershipConfirmed) throw new Error("Confirm that this Calendar event belongs to you before linking it.");
         const result = await controller.connectCalendar(before.token, id, ownershipConfirmed);
-        if (result.status !== "ready") throw new Error(`Could not connect this Calendar event (${result.status}).`);
+        if (result.status !== "ready") throw new Error("Could not connect this follow-up.");
       } else {
         const response = await fetch(`/api/ai/conversations/${encodeURIComponent(id)}`);
         const payload: unknown = await response.json();
@@ -128,7 +132,7 @@ function OwnedWorkflowConnect({ ownerId, type, id, workspaceData }: SourceLink &
         const { data: verified, error: verifyError } = await createClient().auth.getUser();
         if (!alive.current || verifyError || verified.user?.id !== ownerId) throw new Error("Account changed. Reopen this page.");
         const result = await controller.connectConversation(before.token, conversation);
-        if (result.status !== "ready") throw new Error(`Could not connect this conversation (${result.status}).`);
+        if (result.status !== "ready") throw new Error("This AI Partner conversation could not be connected.");
       }
       if (!alive.current) return;
       setMessage("Connected. Continue in My Workspace.");
@@ -141,8 +145,8 @@ function OwnedWorkflowConnect({ ownerId, type, id, workspaceData }: SourceLink &
   }
 
   return <span className="workflow-connect">
-    {type === "calendar" && <label><input type="checkbox" checked={ownershipConfirmed} disabled={busy} onChange={event => setOwnershipConfirmed(event.target.checked)} /> This Calendar event belongs to me.</label>}
-    <button type="button" disabled={busy || (type === "calendar" && !ownershipConfirmed)} onClick={() => void connect()}>{busy ? "Connecting…" : `Link ${type === "conversation" ? "AI Partner" : type} follow-up`}</button>
-    {message && !sharedError && <small role="status">{message}{message.startsWith("Connected") && <> <Link href="/workspace">Open Workspace</Link></>}</small>}
+    {type === "calendar" && <label><input type="checkbox" checked={ownershipConfirmed} disabled={busy} onChange={event => setOwnershipConfirmed(event.target.checked)} /> {tx("insights.eventMine")}</label>}
+    <button type="button" disabled={busy || (type === "calendar" && !ownershipConfirmed)} onClick={() => void connect()}>{busy ? tx("insights.connecting") : tx("insights.link", { type })}</button>
+    {message && !sharedError && <small role="status">{say(message)}{message.startsWith("Connected") && <> <Link href="/workspace">{tx("insights.openWorkspace")}</Link></>}</small>}
   </span>;
 }

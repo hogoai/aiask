@@ -15,7 +15,7 @@
 
 - 界面只有一个 AI，就是首页聊天（`/home`）。不要再新建独立的 AI 页面。
 - 名称统一用 **Files** 和 **Notes**，不用 “Letters & Documents” 和 “Notes & Ideas”（有测试检查）。
-- 界面有英语、德语、中文三种语言。新文字同时放进 `messages/` 下的 `en.json`、`de.json` 和 `zh.json`，缺一条测试就会失败；服务器返回的英文提示在 `src/i18n/phrases.ts` 里翻译。德语用 “Sie”，菜单写 Start、Workspace、Kalender、To-do、Notizen、Dateien；中文用简体和“你”。Notes、Files、Calendar、To-do、Workspace 页面和管理后台目前大部分还是英语。AI 的回答跟随用户的语言。
+- 界面有英语、德语、中文三种语言。新文字同时放进 `messages/` 下的 `en.json`、`de.json` 和 `zh.json`，缺一条测试就会失败；服务器返回的英文提示在 `src/i18n/phrases.ts` 里翻译。德语用 “Sie”，菜单写 Start、Workspace、Kalender、To-do、Notizen、Dateien；中文用简体和“你”。页面里的固定文字用 `useInterfaceText()`（`src/i18n/client.ts`）取得。管理后台只有英语。AI 的回答跟随用户的语言。
 - 数字、合计和占比由程序计算，AI 只负责理解和说明。读不准或对不上的内容要明确提醒用户。
 - AI 不替用户发送邮件，也不在用户确认前保存任务或日程。
 
