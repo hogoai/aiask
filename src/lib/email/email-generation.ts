@@ -3,6 +3,7 @@ import type { ModelUsage } from "../ai/contracts";
 import { AIProviderError, DeepSeekChatError, requestDeepSeekChatJson } from "../ai/openai";
 import { wordPlainText, type WordContent } from "../documents/word-contracts";
 import { removeUnsupported, type UnsupportedStatement } from "../documents/word-generation";
+import { LETTER_CHECK, LETTER_WRITE, repeatsLetter, unprovenClaims } from "../letters/letter-facts";
 import { MAX_EMAIL_BODY, MAX_EMAIL_SUBJECT, emailPlainText, emailRecipients, isEmailContent, type EmailContent } from "./email-contracts";
 
 export type EmailSource = {
@@ -12,6 +13,8 @@ export type EmailSource = {
   /** Names of the files on the draft. */
   attachments?: string[];
   currentDate?: string;
+  /** Set for the answer to a letter: the only texts its facts may come from. */
+  grounds?: string;
 };
 export type UnmetPart = { text: string; note?: string };
 export type EmailResult = {
@@ -121,7 +124,7 @@ export async function writeEmail(request: string, source: EmailSource, options: 
     ...(source.conversation?.length ? { conversation: source.conversation } : {}), ...(source.evidence ? { sourceText: source.evidence } : {}),
     ...(source.attachments?.length ? { attachments: source.attachments } : {}) };
   const known = [request, source.evidence ?? "", ...(source.conversation ?? []).map(item => item.content), source.previous ? emailPlainText(source.previous) : ""].join("\n");
-  const system = [WRITE, ...(source.previous ? [REVISE] : []), ...(options.explicit ? [] : [OTHER])].join(" ");
+  const system = [WRITE, ...(source.previous ? [REVISE] : []), ...(source.grounds ? [LETTER_WRITE] : []), ...(options.explicit ? [] : [OTHER])].join(" ");
   const write = (previous: EmailContent | undefined, extra: Record<string, unknown> = {}, correction = "") => requestDeepSeekChatJson({
     subject: "email draft", task: "document", disableThinking: true, signal: limit(45_000), system: system + correction,
     input: JSON.stringify({ ...material, ...(previous ? { previousEmail: previous } : {}), ...extra }),
@@ -152,8 +155,8 @@ export async function writeEmail(request: string, source: EmailSource, options: 
     if (remaining() < 4_000) return null;
     try {
       const checked = await requestDeepSeekChatJson({
-        subject: "email draft", task: "planner", disableThinking: true, signal: limit(15_000), system: CHECK,
-        input: JSON.stringify({ ...material, email: candidate, ...(base ? { previousEmail: base } : {}) }),
+        subject: "email draft", task: "planner", disableThinking: true, signal: limit(15_000), system: source.grounds ? CHECK + " " + LETTER_CHECK : CHECK,
+        input: JSON.stringify({ ...material, ...(source.grounds ? { grounds: source.grounds } : {}), email: candidate, ...(base ? { previousEmail: base } : {}) }),
         validate(value): { unmet: UnmetPart[]; unsupported: UnsupportedStatement[] } {
           if (!record(value) || !Array.isArray(value.requirements)) throw new AIProviderError("The email check was invalid.");
           const unmet = value.requirements.flatMap((item): UnmetPart[] => {
@@ -167,7 +170,11 @@ export async function writeEmail(request: string, source: EmailSource, options: 
             return record(item) && quote.length >= 4 && !said.includes(quote)
               ? [{ quote, about: line(item.about).slice(0, 200) || quote.slice(0, 200), replacement: string(item.replacement).trim() }] : [];
           }).slice(0, 8);
-          return { unmet, unsupported };
+          if (!source.grounds) return { unmet, unsupported };
+          const { grounds } = source;
+          const claims = unprovenClaims(value, grounds);
+          if (!claims) throw new AIProviderError("The facts were not checked.");
+          return { unmet, unsupported: [...claims, ...unsupported.filter(item => !repeatsLetter(item, grounds) && !claims.some(claim => claim.quote === item.quote))] };
         },
       });
       usage = add(usage, checked.usage);

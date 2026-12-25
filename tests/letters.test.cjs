@@ -77,6 +77,7 @@ Module._load = function (request, ...args) {
 };
 const { POST } = require("../src/app/api/ai/run/route.ts");
 const { addPeriod, asksAboutLetter, calendarFile, datesIn, deadlineDate, draftsAlone, isLetterSnapshot, settleDeadline, suggestReminder } = require("../src/lib/letters/letter-contracts.ts");
+const { unprovenClaims } = require("../src/lib/letters/letter-facts.ts");
 Module._load = load;
 if (loader) require.extensions[".ts"] = loader;
 else delete require.extensions[".ts"];
@@ -111,7 +112,7 @@ const reading = {
   senderAddress: "Musterweg 12, 99999 Musterstadt", recipientAddress: "Testallee 5, 99999 Musterstadt",
 };
 const draft = { action: "create", email: { to: "post@muster.example", cc: "", subject: "Aktenzeichen MV-2210", language: "de", body: "Sehr geehrte Damen und Herren,\n\nbitte erläutern Sie die Berechnung.\n\nMit freundlichen Grüßen\nBeispiel Bistro" } };
-const checked = { requirements: [{ text: "德语", met: true, note: "" }], unsupported: [] };
+const checked = { requirements: [{ text: "德语", met: true, note: "" }], unsupported: [], claims: [] };
 
 beforeEach(() => {
   process.env.DEEPSEEK_API_KEY = "fixture";
@@ -162,7 +163,7 @@ test("Questions about a letter are recognized, bills keep their own reading", ()
 });
 
 test("A letter becomes a card, and its answer comes with a translation", async t => {
-  const calls = model(t, reading, draft, checked, { translation: "尊敬的女士们、先生们：\n请说明计算依据。" });
+  const calls = model(t, reading, draft, checked, { translation: ["尊敬的女士们、先生们：", "请说明计算依据。"] });
   const first = await (await send("这封信说了什么？", undefined, { context: file })).json();
   assert.equal(first.saved, true);
   assert.ok(isLetterSnapshot(first.letter));
@@ -179,7 +180,7 @@ test("A letter becomes a card, and its answer comes with a translation", async t
   assert.match(calls[1].input, /Beispiel Bistro/);
   assert.match(calls[1].input, /Testallee 5/);
   assert.match(calls[1].input, /Musterweg 12/);
-  assert.match(second.answer, /中文对照[\s\S]*> 请说明计算依据/);
+  assert.match(second.answer, /中文对照[\s\S]*> 尊敬的女士们、先生们：\n\n> 请说明计算依据/);
   assert.doesNotMatch(second.emailDraft.content.body, /请说明/);
 });
 
@@ -188,6 +189,60 @@ test("Nothing that commits the user is drafted without a choice", async t => {
   const drafts = [];
   for (let index = 0; index < 4; index++) drafts.push(draftsAlone((await (await send("这封信说了什么？", undefined, { context: file })).json()).letter));
   assert.deepEqual(drafts, [true, false, false, false]);
+});
+
+test("An answer holds no fact that nobody supplied", async t => {
+  const option = "提出异议，说明橱窗价格标示的情况";
+  const fine = { ...reading, sender: "Ordnungsamt Musterstadt", email: "", amount: "120,00 EUR", legal: true, summary: "因橱窗没有标价被罚款 120,00 EUR。", reply: { needed: true, reason: "", options: [option], decides: true } };
+  const invented = "Die Preise waren im Schaufenster ausgezeichnet.";
+  const amount = "Der Bescheid setzt eine Zahlung von 120,00 EUR fest.";
+  const document = text => ({ action: "create", document: { title: "Einspruch", showTitle: false, language: "de", blocks: [
+    { type: "paragraph", text: "Sehr geehrte Damen und Herren," }, { type: "paragraph", text: "hiermit lege ich gegen den Bescheid Einspruch ein. " + amount }, { type: "paragraph", text }, { type: "paragraph", text: "Bitte prüfen Sie den Bescheid und bestätigen Sie mir den Eingang dieses Schreibens." }] } });
+  const claim = { quote: invented, source: option, about: "价格已标明", replacement: "[Bitte ergänzen: Wie waren die Preise ausgezeichnet?]" };
+  const note = { quote: amount, about: "罚款金额", replacement: "Der Bescheid setzt 120,00 EUR fest." };
+  const headers = id => ({ headers: { "X-AIASK-Letter-Reply": "word", "X-AIASK-Letter": id } });
+  const ask = "请用德语写一封回信，做成 Word 文档：" + option;
+  const calls = model(t, fine,
+    document(invented), { ...checked, claims: [claim], unsupported: [note] }, { translation: ["好"] },
+    document(invented), { ...checked, claims: [{ ...claim, quote: "Die Preise waren sichtbar.", source: "" }] }, { translation: ["好"] },
+    document(invented), { requirements: checked.requirements, unsupported: [] }, { translation: ["好"] },
+    { action: "create", email: { ...draft.email, body: "Guten Tag,\n\n" + invented + "\n\nBitte prüfen Sie den Bescheid und bestätigen Sie mir den Eingang dieses Schreibens.\n\nBeispiel Bistro" } }, { ...checked, claims: [{ ...claim, replacement: "Die Preise waren gut lesbar." }] }, { translation: ["好"] },
+    document(invented), { ...checked, claims: [{ ...claim, source: "当时价格牌就放在橱窗里" }] }, { translation: ["好"] });
+  const { conversationId, letter } = await (await send("这封信说了什么？", undefined, { context: file })).json();
+  const text = reply => JSON.stringify(reply.wordDocument.content);
+
+  // The choice on the card is not a source. The printed amount is no reason for a note.
+  const first = await (await send(ask, conversationId, headers(letter.id))).json();
+  assert.doesNotMatch(text(first), /ausgezeichnet\./);
+  assert.match(text(first), /\[Bitte ergänzen: Wie waren die Preise ausgezeichnet\?\]/);
+  assert.match(text(first), /Zahlung von 120,00 EUR/);
+  assert.match(first.answer, /价格已标明/);
+  assert.doesNotMatch(first.answer, /罚款金额/);
+  assert.doesNotMatch(JSON.parse(JSON.parse(calls[2].input)).grounds, /橱窗价格标示的情况/);
+
+  // A claim that cannot be found again is reported, and a missing check is not passed off as one.
+  assert.match((await (await send(ask, conversationId, headers(letter.id))).json()).answer, /价格已标明/);
+  assert.doesNotMatch((await (await send(ask, conversationId, headers(letter.id))).json()).answer, /已完成/);
+
+  // A new wording without a gap could still hold the claim.
+  const mail = await (await send(ask, conversationId, { headers: { "X-AIASK-Letter-Reply": "email", "X-AIASK-Letter": letter.id } })).json();
+  assert.doesNotMatch(mail.emailDraft.content.body, /Preise/);
+
+  // What the user wrote may be said.
+  const told = await (await send(ask + "。当时价格牌就放在橱窗里", conversationId, headers(letter.id))).json();
+  assert.match(text(told), /Die Preise waren im Schaufenster ausgezeichnet\./);
+});
+
+test("A source with other figures proves nothing", () => {
+  const open = (source, grounds) => unprovenClaims({ claims: [{ quote: "Ich habe bezahlt.", source, replacement: "", about: "Zahlung" }] }, grounds).length;
+  assert.equal(open("Ich habe am 11.2.2027 bezahlt.", "Ich habe am 1.12.2027 bezahlt."), 1);
+  assert.equal(open("bezahlt habe ich 1250 EUR", "Bezahlt habe ich 12,50 EUR."), 1);
+  assert.equal(open("bezahlt habe ich 120", "Bezahlt habe ich 1200 EUR."), 1);
+  assert.equal(open("bezahlt habe ich 120", "Bezahlt habe ich 120,50 EUR."), 1);
+  assert.equal(open("ich habe am  1.12.2027 bezahlt", "Hallo, „Ich habe am 1.12.2027 bezahlt!“"), 0);
+  assert.equal(open("我在2026年12月21日收到", "你好。我在 2026年12月21日 收到这封信。"), 0);
+  assert.equal(open("", "Ich habe bezahlt."), 1);
+  assert.equal(unprovenClaims({}, "x"), null);
 });
 
 test("The answer belongs to the letter whose card was used", async t => {

@@ -15,9 +15,10 @@ import { classifyAnalysisIntent, mentionsChart } from "../analysis/analysis-cont
 import { chartsForFile } from "../analysis/analysis-request";
 import { emailPlainText, isEmailSnapshot } from "../email/email-contracts";
 import { isLetterSnapshot, letterText } from "../letters/letter-contracts";
+import { letterGrounds } from "../letters/letter-facts";
 import { draftTranslation } from "../letters/letter-request";
 import { deckPlainText, isSlideSnapshot } from "./slides-contracts";
-import { isWordSnapshot, requestsCurrentFile, requestsExport, requestsPoster, wordFormat, wordPlainText, wordPlaceholders, type DocumentFormat, type WordContent, type WordIntent, type WordRequirement, type WordSnapshot } from "./word-contracts";
+import { isWordSnapshot, requestsCurrentFile, requestsExport, requestsPoster, wordFormat, wordBlockTexts, wordPlainText, wordPlaceholders, type DocumentFormat, type WordContent, type WordIntent, type WordRequirement, type WordSnapshot } from "./word-contracts";
 
 type Supabase = Awaited<ReturnType<typeof createClient>>;
 type Language = "en" | "zh" | "de";
@@ -235,6 +236,7 @@ export async function answerWordRequest(input: {
   const material = previous ? `${wordPlainText(previous.content)}\n\n${evidence}` : [evidence, ...conversation.filter(message => message.role === "user").map(message => message.content)].join("\n\n");
   const solved = !input.letterId && !analysis && (intent || asksToCorrect(question)) && looksLikeExercise(question, previous ? "" : material) ? await solveExercise({ request: question, material, deadline, signal: input.signal }) : null;
   const result = await writeWordDocument(question, { previous: previous?.content, conversation, evidence, solution: solved?.solution, currentDate: input.currentDate,
+    ...(input.letterId && letter ? { grounds: letterGrounds(letter, letters, [...messages.filter(message => message.role === "user").map(message => message.content), question]) } : {}),
     ...(analysis ? { charts: analysis.charts, chartsRequired: analysis.fresh || (!previous && chartsShown) } : {}) },
     { explicit: intent === "write", deadline, signal: input.signal, format });
   if (!result) return null;
@@ -253,7 +255,7 @@ export async function answerWordRequest(input: {
   const answer = wordAnswer(snapshot, language, result) + (about.length ? `\n\n${{ zh: "数据说明：", de: "Zu den Daten:", en: "About the data:" }[language]}\n${about.map(note => `- ${note.replace(/[*`~]/g, "")}`).join("\n")}` : "");
   // Nobody should send a letter they cannot read.
   const translation = letter
-    ? await draftTranslation(wordPlainText(snapshot.content), snapshot.content.language, language, { deadline: input.startedAt + 78_000, signal: input.signal }) : null;
+    ? await draftTranslation(snapshot.content.blocks.map(block => wordBlockTexts(block).join("\n")).filter(Boolean).join("\n\n"), snapshot.content.language, language, { deadline: input.startedAt + 78_000, signal: input.signal }) : null;
   const usage = analysis ? addUsage(result.usage, analysis.usage) : result.usage;
   return { answer: [answer, translation?.text].filter(Boolean).join("\n\n"), model: result.model, usage: translation?.usage ? addUsage(usage, translation.usage) : usage, snapshot, bytes, sourceDocuments: sources };
 }
