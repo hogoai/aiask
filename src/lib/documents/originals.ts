@@ -3,6 +3,7 @@ import type { createClient } from "../supabase/server";
 import type { AIASKContext, PartnerFollowUpMessage } from "../ai/contracts";
 import { spreadsheetLanguage } from "./conversation-context";
 import { DocumentError, fitImages, type SourcePart } from "./visual-source";
+import { requestsPoster } from "./word-contracts";
 import { analyzeParts, readPrivateSource } from "./vision";
 
 type Supabase = Awaited<ReturnType<typeof createClient>>;
@@ -58,11 +59,14 @@ export async function readTwice<T>(read: () => Promise<T>): Promise<T> {
 }
 
 const copyRequest = (question: string) => [
-  "Copy out the visible text of this original that is needed for the request below, word for word and in its original language, including names, addresses, reference numbers, figures, dates and amounts. Mark unreadable text as unreadable.",
+  "Copy out the visible text of this original that is needed for the request below, literally and in its original language, including names, addresses, reference numbers, figures, dates and amounts. Mark unreadable text as unreadable.",
   "Copy formulas symbol for symbol. Look at every coefficient, sign and exponent on its own, and never make similar parts of a formula equal. If a formula does not agree with the results or labels in the same original, look again, and name the disagreement if it remains.",
-  "If the original shows a plot, diagram, drawing or photo, also describe what it shows: axes, curves, marked points, labels, values and how they belong together.",
+  requestsPoster(question) ? "Do not describe photos, drawings, shapes, colours or the layout. Only the printed text is needed."
+    : "If the original shows a plot, diagram, drawing or photo, also describe what it shows: axes, curves, marked points, labels, values and how they belong together.",
   "Report only what is there. Do not list what is absent, and do not comment on the background, the layout or the quality of the picture.",
-  "Do not carry out the request itself. Request: " + question.slice(0, 1200),
+  "Do not carry out the request itself, and never write about files, formats, previews or what can or cannot be created. Another step does that.",
+  // The name of a file format would bring in help about making such files, and remarks about it ended up in documents.
+  "Request: " + question.slice(0, 1200).replace(/\b(?:word|docx?|pdf|powerpoint|pptx?)\b/giu, "document"),
 ].join(" ");
 async function partsText(parts: SourcePart[], question: string) {
   return parts.every(part => part.text && !part.jpeg) ? parts.map(part => part.text).join("\n\n")
