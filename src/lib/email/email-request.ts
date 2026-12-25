@@ -77,8 +77,8 @@ export function emailAnswer(snapshot: EmailSnapshot, language: Language, { unmet
 export async function answerEmailRequest(input: {
   supabase: Supabase; userId: string; question: string; intent: EmailIntent | null; conversationId: string; continued: boolean;
   requestMessageId: string; access: boolean; originals?: readonly string[]; now: Date; currentDate: string; startedAt: number; signal?: AbortSignal;
-  /** The answer to the letter of this conversation, not a new version of an earlier draft. */
-  letterReply?: boolean;
+  /** The letter that is answered. Without it, an earlier draft may be continued. */
+  letterId?: string;
 }): Promise<EmailReply | null> {
   const { supabase, userId, question, intent, access } = input;
   const language = spreadsheetLanguage(question);
@@ -88,15 +88,19 @@ export async function answerEmailRequest(input: {
   if (input.continued) {
     const { data, error } = await supabase.from("ai_conversation_messages").select("id,role,content,metadata,created_at")
       .eq("user_id", userId).eq("conversation_id", input.conversationId).eq("status", "completed")
-      .order("created_at", { ascending: false }).limit(16);
+      .order("created_at", { ascending: false }).limit(input.letterId ? 80 : 16);
     if (error) throw error;
     messages = (data ?? []) as typeof messages;
   }
   const newest = messages.find(message => message.metadata?.dataAnalysis || message.metadata?.emailDraft || message.metadata?.wordDocument || message.metadata?.slideDeck || message.metadata?.spreadsheetPreview);
   if (!intent && !newest?.metadata?.emailDraft) return null;
   const candidate = messages.map(message => message.metadata?.emailDraft).find(isEmailSnapshot);
-  const previous = candidate?.draft.ownerId === userId && !input.letterReply ? candidate : undefined;
-  const letter = access ? messages.map(message => message.metadata?.letter).find(isLetterSnapshot) : undefined;
+  const previous = candidate?.draft.ownerId === userId && !input.letterId ? candidate : undefined;
+  const letters = access ? messages.map(message => message.metadata?.letter).filter(isLetterSnapshot) : [];
+  // An answer belongs to the letter whose card was used, even if a newer letter follows in the conversation.
+  const letter = input.letterId ? letters.find(item => item.id === input.letterId) : letters.find(item => previous?.sourceDocumentIds.includes(item.documentId));
+  if (input.letterId && !access) throw new WordRequestError(403, "access_required", "Enable AI Data Access in Settings to change an email made from a private file.");
+  if (input.letterId && !letter) throw new WordRequestError(404, "letter_unavailable", "This private file is unavailable. Select it again.");
   if (!intent && !previous) return null;
   if (previous?.sourceDocumentIds.length && !access)
     throw new WordRequestError(403, "access_required", "Enable AI Data Access in Settings to change an email made from a private file.");
@@ -107,21 +111,22 @@ export async function answerEmailRequest(input: {
     const read = await originalsText(supabase, userId, input.originals, question);
     evidence = read.evidence;
     sources.push(...read.sources);
-  } else if (input.continued && access) {
+  } else if (input.continued && access && !input.letterId) {
     const restored = await loadPersistentDocumentContext(supabase, userId, input.conversationId, question, { includeRecent: true });
     if (restored.documents.length) {
       evidence = trustedDocumentContextText(restored.documents);
       sources.push(...restored.documents.map(({ id, title }) => ({ id, title })));
     }
   }
-  if (letter && (input.letterReply || previous?.sourceDocumentIds.includes(letter.documentId))) {
+  if (letter) {
     evidence = [letterText(letter), evidence].filter(Boolean).join("\n\n");
     if (!sources.some(source => source.id === letter.documentId)) sources.push({ id: letter.documentId, title: letter.documentTitle });
   }
 
   // Answers based on private records are reused only while AI Data Access is on.
   const conversation = messages.filter(message => typeof message.content === "string" && message.content.trim() && !message.metadata?.emailDraft &&
-    (access || message.role === "user" || message.metadata?.generalChat === true)).slice(0, 8)
+    // What was said about another letter does not belong in this answer.
+    (!input.letterId || message.role === "user") && (access || message.role === "user" || message.metadata?.generalChat === true)).slice(0, 8)
     .map((message, index) => {
       // A letter written here can be turned into an email.
       const word = message.metadata?.wordDocument;
@@ -147,7 +152,7 @@ export async function answerEmailRequest(input: {
       ...(fileIds.length ? { fileIds } : {}), ...(newFileIds.length ? { newFileIds } : {}) },
   };
   // Nobody should send a letter they cannot read.
-  const translation = letter && snapshot.sourceDocumentIds.includes(letter.documentId)
+  const translation = letter
     ? await draftTranslation(`${snapshot.content.subject}\n\n${snapshot.content.body}`, snapshot.content.language, language, { deadline: input.startedAt + 78_000, signal: input.signal }) : null;
   return { answer: [emailAnswer(snapshot, language, result, ATTACHING.test(question) || sendsFile(question), files), translation?.text].filter(Boolean).join("\n\n"),
     model: result.model, usage: translation?.usage ? addUsage(result.usage, translation.usage) : result.usage, snapshot, sourceDocuments: sources };

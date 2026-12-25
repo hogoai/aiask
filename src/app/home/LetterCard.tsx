@@ -33,7 +33,7 @@ export default function LetterCard({ letter, conversation, owner, tasks, busy, a
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
   const today = localClock(zone).date;
   const [first, ...others] = letter.deadlines;
-  const asksReceipt = Boolean(first?.period && !first.period.start);
+  const asksReceipt = Boolean(first?.period?.from === "receipt" && !first.period.start);
   const receipt = entries.receipt && entries.receipt <= today ? entries.receipt : "";
   const calculated = deadlineDate(first, receipt);
   const deadline = entries.deadline ?? calculated;

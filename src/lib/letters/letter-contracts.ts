@@ -9,8 +9,8 @@ export type LetterDeadline = {
   quote: string;
   /** A date printed in the quote, or empty. */
   date: string;
-  /** "Within 14 days of receipt". start is empty until the user names the day of receipt. */
-  period?: { count: number; unit: DeadlineUnit; start: string };
+  /** "Within 14 days of receipt". start is empty while the first day is unknown. Only for receipt is it the day the letter arrived. */
+  period?: { count: number; unit: DeadlineUnit; from: "receipt" | "letterDate" | "other"; start: string };
 };
 export type LetterSnapshot = {
   version: 1; id: string; taskId: string; followUpId: string; documentId: string; documentTitle: string;
@@ -36,7 +36,7 @@ function isDeadline(value: unknown): value is LetterDeadline {
   if (!record(value) || !text(value.what, 200) || !text(value.quote, 300) || (value.date !== "" && !isDay(value.date))) return false;
   const { period } = value;
   return period === undefined || record(period) && Number.isInteger(period.count) && (period.count as number) > 0 && (period.count as number) <= 366 &&
-    ["days", "weeks", "months"].includes(String(period.unit)) && (period.start === "" || isDay(period.start));
+    ["days", "weeks", "months"].includes(String(period.unit)) && ["receipt", "letterDate", "other"].includes(String(period.from)) && (period.start === "" || isDay(period.start));
 }
 
 export function isLetterSnapshot(value: unknown): value is LetterSnapshot {
@@ -84,7 +84,7 @@ export function addPeriod(start: string, count: number, unit: DeadlineUnit) {
 export function deadlineDate(deadline: LetterDeadline | undefined, receipt = "") {
   if (!deadline) return "";
   if (deadline.date) return deadline.date;
-  const start = deadline.period?.start || receipt;
+  const start = deadline.period?.start || (deadline.period?.from === "receipt" ? receipt : "");
   return deadline.period && isDay(start) ? addPeriod(start, deadline.period.count, deadline.period.unit) : "";
 }
 
@@ -108,7 +108,14 @@ export function settleDeadline(value: unknown, letterDate: string): LetterDeadli
   const printed = datesIn(quote);
   const count = Number(value.count), unit = value.unit;
   if (Number.isInteger(count) && count > 0 && count <= 366 && (unit === "days" || unit === "weeks" || unit === "months"))
-    return { what, quote, date: "", period: { count, unit, start: value.from === "letterDate" ? letterDate : printed.length === 1 ? printed[0] : "" } };
+  {
+      const from = value.from === "receipt" || value.from === "letterDate" ? value.from : "other";
+      // "14 days from 5 January" names its first day. "Within 14 days, by 31 January at the latest" names the last one.
+      const latest = /(?<!\p{L})(?:spätestens|bis|by|until|latest)(?!\p{L})/iu.test(quote);
+      if (latest && printed.length === 1) return { what, quote, date: printed[0] };
+      const named = from === "other" && !latest && printed.length === 1 && /(?<!\p{L})(?:ab|nach|seit|from|after)\s+(?:dem\s+|the\s+)?\d/iu.test(quote);
+      return { what, quote, date: "", period: { count, unit, from, start: from === "letterDate" ? letterDate : named ? printed[0] : "" } };
+    }
   // A date that is not in the quoted words is never used.
   const named = isDay(value.date) && printed.includes(value.date) ? value.date : printed.length === 1 ? printed[0] : "";
   return { what, quote, date: named };

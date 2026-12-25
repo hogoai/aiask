@@ -295,7 +295,8 @@ async function answer(request: NextRequest) {
   const wordChat = homePreview && !followUp?.workspaceNotesScope && !runRequest.input.context?.ideaId;
   // The letter card asks for the answer to its letter and names the form. The wording of the answer decides nothing then.
   const replyForm = request.headers.get("X-AIASK-Letter-Reply");
-  const letterReply = wordChat && runRequest.input.conversationId && (replyForm === "email" || replyForm === "word") ? replyForm : null;
+  const letterId = request.headers.get("X-AIASK-Letter") ?? "";
+  const letterReply = wordChat && runRequest.input.conversationId && UUID_PATTERN.test(letterId) && (replyForm === "email" || replyForm === "word") ? replyForm : null;
   // "Send this PDF to a@b.de" is about an email with a finished file, not about making one.
   const sending = wordChat && !letterReply && sendsFile(question);
   const slidesIntent = wordChat && !letterReply && !sending ? classifySlidesIntent(question) : null;
@@ -693,7 +694,7 @@ async function answer(request: NextRequest) {
       calculateArithmeticQuestion(question) === null && !/\b(?:excel|xlsx|spreadsheet|workbook|arbeitsmappe)\b|工作簿/iu.test(question));
     const emailReply = emailIntent || (continues && !wordIntent && !slidesIntent)
       ? await answerEmailRequest({ supabase, userId, question, intent: emailIntent, conversationId, continued: Boolean(requestedConversationId),
-        requestMessageId: userMessageId, access: access === true, originals, now, currentDate: clock.date, startedAt, signal: request.signal, letterReply: letterReply !== null })
+        requestMessageId: userMessageId, access: access === true, originals, now, currentDate: clock.date, startedAt, signal: request.signal, ...(letterReply ? { letterId } : {}) })
       : null;
     if (emailReply) {
       setUsageFeature("email");
@@ -768,7 +769,7 @@ async function answer(request: NextRequest) {
     }
     const wordReply = wordIntent || continues
       ? await answerWordRequest({ supabase, userId, question, intent: wordIntent, ...(documentFormat ? { format: documentFormat } : {}), conversationId, continued: Boolean(requestedConversationId),
-        requestMessageId: userMessageId, access: access === true, originals, now, currentDate: clock.date, startedAt, signal: request.signal, letterReply: letterReply !== null })
+        requestMessageId: userMessageId, access: access === true, originals, now, currentDate: clock.date, startedAt, signal: request.signal, ...(letterReply ? { letterId } : {}) })
       : null;
     if (wordReply) {
       setUsageFeature("document");

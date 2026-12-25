@@ -28,7 +28,7 @@ type Thread = { lastFile?: { id: string; title: string }; id: string; role: Part
 type Turn = {
   text: string; requestId: string;
   sources: Source[]; thread?: Thread; retryId?: string; role: PartnerRole;
-  letterReply?: "email" | "word";
+  letterReply?: { form: "email" | "word"; id: string };
 };
 type Failure = { message: string; retry?: () => void; saveOnly?: boolean; draft?: Turn };
 
@@ -91,7 +91,7 @@ export function useConversation(owner: string | null) {
     const form = letter.email ? "email" : "word";
     let language = letter.language;
     try { language = new Intl.DisplayNames([locale], { type: "language" }).of(letter.language) ?? language; } catch { /* The code itself is still understood. */ }
-    return { text: letterText(form === "email" ? "askEmail" : "askWord", { language, option }), sources: [], role, thread: target, requestId: crypto.randomUUID(), letterReply: form };
+    return { text: letterText(form === "email" ? "askEmail" : "askWord", { language, option }), sources: [], role, thread: target, requestId: crypto.randomUUID(), letterReply: { form, id: letter.id } };
   }
   function answerLetter(letter: LetterSnapshot, option: string) {
     if (!owner || request.current || !thread) return;
@@ -130,7 +130,7 @@ export function useConversation(owner: string | null) {
       await settleEmailEdits().catch(() => { throw new Error(t("emailEdits")); });
       if (signal.aborted) return;
       const response = await fetch("/api/ai/run", {
-        method: "POST", signal: boundedSignal(signal, 82_000), headers: { "X-AIASK-Zone": Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", "X-AIASK-Home": "1", ...(turn.letterReply ? { "X-AIASK-Letter-Reply": turn.letterReply } : {}), "Content-Type": "application/json" },
+        method: "POST", signal: boundedSignal(signal, 82_000), headers: { "X-AIASK-Zone": Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", "X-AIASK-Home": "1", ...(turn.letterReply ? { "X-AIASK-Letter-Reply": turn.letterReply.form, "X-AIASK-Letter": turn.letterReply.id } : {}), "Content-Type": "application/json" },
         body: JSON.stringify({
           expectedUserId: owner, partnerRole: turn.role, userMessage: turn.text,
           requestId: turn.retryId ?? turn.requestId, retryMessageId: turn.retryId,

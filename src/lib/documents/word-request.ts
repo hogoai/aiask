@@ -117,8 +117,8 @@ const notFound = {
 export async function answerWordRequest(input: {
   supabase: Supabase; userId: string; question: string; intent: WordIntent | null; format?: DocumentFormat; conversationId: string; continued: boolean;
   requestMessageId: string; access: boolean; originals?: readonly string[]; now: Date; currentDate: string; startedAt: number; signal?: AbortSignal;
-  /** The answer to the letter of this conversation, not a new version of an earlier document. */
-  letterReply?: boolean;
+  /** The letter that is answered. Without it, an earlier document may be continued. */
+  letterId?: string;
 }): Promise<WordReply | null> {
   const { supabase, userId, question, intent, access } = input;
   const language = spreadsheetLanguage(question);
@@ -129,7 +129,7 @@ export async function answerWordRequest(input: {
   if (input.continued) {
     const { data, error } = await supabase.from("ai_conversation_messages").select("role,content,metadata,created_at")
       .eq("user_id", userId).eq("conversation_id", input.conversationId).eq("status", "completed")
-      .order("created_at", { ascending: false }).limit(16);
+      .order("created_at", { ascending: false }).limit(input.letterId ? 80 : 16);
     if (error) throw error;
     messages = (data ?? []) as typeof messages;
   }
@@ -142,7 +142,7 @@ export async function answerWordRequest(input: {
   const newer = messages.slice(0, Math.max(wordAt, 0));
   // "Export it as PDF" means the email when that was written after the document.
   const exportsEmail = Boolean(requestsExport(question)) && newer.some(message => message.metadata?.emailDraft);
-  const previous = !input.letterReply && !exportsEmail && isWordSnapshot(candidate) && candidate.artifact.ownerId === userId ? candidate : undefined;
+  const previous = !input.letterId && !exportsEmail && isWordSnapshot(candidate) && candidate.artifact.ownerId === userId ? candidate : undefined;
   if (!intent && (!previous || newer.some(message => message.metadata?.dataAnalysis || message.metadata?.spreadsheetPreview || message.metadata?.emailDraft || message.metadata?.slideDeck))) return null;
   const build = async (content: WordContent, format: DocumentFormat, requirements: WordRequirement[], sourceDocumentIds: string[], parent?: WordSnapshot["artifact"]) => {
     const createdAt = input.now.toISOString();
@@ -187,7 +187,7 @@ export async function answerWordRequest(input: {
   let evidence = "";
   // "Make a poster of it" needs all of the picture that was discussed, not only what an earlier answer said about it.
   const discussed = messages.find(message => message.role === "assistant" && typeof message.metadata?.sourceDocumentId === "string")?.metadata;
-  const again = access && !previous && !input.originals?.length && discussed && (refersToPicture(question) || requestsPoster(question))
+  const again = access && !input.letterId && !previous && !input.originals?.length && discussed && (refersToPicture(question) || requestsPoster(question))
     ? (Array.isArray(discussed.sourceDocumentIds) ? discussed.sourceDocumentIds : [discussed.sourceDocumentId]).filter((id): id is string => typeof id === "string").slice(0, 6) : [];
   const originals = input.originals?.length ? input.originals : again;
   const read = originals.length ? await originalsText(supabase, userId, originals, question).catch((error: unknown) => {
@@ -198,22 +198,27 @@ export async function answerWordRequest(input: {
   if (read) {
     evidence = read.evidence;
     sources.push(...read.sources);
-  } else if (input.continued && access) {
+  } else if (input.continued && access && !input.letterId) {
     const restored = await loadPersistentDocumentContext(supabase, userId, input.conversationId, question, { includeRecent: true });
     if (restored.documents.length) {
       evidence = trustedDocumentContextText(restored.documents);
       sources.push(...restored.documents.map(({ id, title }) => ({ id, title })));
     }
   }
-  const letter = access ? messages.map(message => message.metadata?.letter).find(isLetterSnapshot) : undefined;
-  if (letter && (input.letterReply || previous?.sourceDocumentIds.includes(letter.documentId))) {
+  const letters = access ? messages.map(message => message.metadata?.letter).filter(isLetterSnapshot) : [];
+  // An answer belongs to the letter whose card was used, even if a newer letter follows in the conversation.
+  const letter = input.letterId ? letters.find(item => item.id === input.letterId) : letters.find(item => previous?.sourceDocumentIds.includes(item.documentId));
+  if (input.letterId && !access) throw new WordRequestError(403, "access_required", "Enable AI Data Access in Settings to change a document made from a private file.");
+  if (input.letterId && !letter) throw new WordRequestError(404, "letter_unavailable", "This private file is unavailable. Select it again.");
+  if (letter) {
     evidence = [letterText(letter), evidence].filter(Boolean).join("\n\n");
     if (!sources.some(source => source.id === letter.documentId)) sources.push({ id: letter.documentId, title: letter.documentTitle });
   }
 
   // Answers based on private records are reused only while AI Data Access is on.
   const conversation = messages.filter(message => typeof message.content === "string" && message.content.trim() && !isWordSnapshot(message.metadata?.wordDocument) &&
-    (access || message.role === "user" || message.metadata?.generalChat === true)).slice(0, 8)
+    // What was said about another letter does not belong in this answer.
+    (!input.letterId || message.role === "user") && (access || message.role === "user" || message.metadata?.generalChat === true)).slice(0, 8)
     .map((message, index) => ({ role: message.role === "user" ? "user" as const : "assistant" as const,
       content: (isEmailSnapshot(message.metadata?.emailDraft) ? emailPlainText(message.metadata.emailDraft.content)
         : isSlideSnapshot(message.metadata?.slideDeck) ? deckPlainText(message.metadata.slideDeck.content) : message.content).slice(0, index < 2 ? 8000 : 1500) })).reverse();
@@ -225,10 +230,10 @@ export async function answerWordRequest(input: {
   const wantsChart = mentionsChart(question) || classifyAnalysisIntent(question) !== null;
   const shown = latest?.metadata;
   const chartsShown = Boolean(shown?.dataAnalysis) || (isSlideSnapshot(shown?.slideDeck) && shown.slideDeck.content.slides.some(slide => slide.layout === "chart"));
-  const analysis = wantsChart || chartsShown ? await chartsForFile({ ...input, access }, messages, wantsChart, { document: previous?.content }) : null;
+  const analysis = !input.letterId && (wantsChart || chartsShown) ? await chartsForFile({ ...input, access }, messages, wantsChart, { document: previous?.content }) : null;
   // A new version is solved again only if the message itself is about the calculation.
   const material = previous ? `${wordPlainText(previous.content)}\n\n${evidence}` : [evidence, ...conversation.filter(message => message.role === "user").map(message => message.content)].join("\n\n");
-  const solved = !analysis && (intent || asksToCorrect(question)) && looksLikeExercise(question, previous ? "" : material) ? await solveExercise({ request: question, material, deadline, signal: input.signal }) : null;
+  const solved = !input.letterId && !analysis && (intent || asksToCorrect(question)) && looksLikeExercise(question, previous ? "" : material) ? await solveExercise({ request: question, material, deadline, signal: input.signal }) : null;
   const result = await writeWordDocument(question, { previous: previous?.content, conversation, evidence, solution: solved?.solution, currentDate: input.currentDate,
     ...(analysis ? { charts: analysis.charts, chartsRequired: analysis.fresh || (!previous && chartsShown) } : {}) },
     { explicit: intent === "write", deadline, signal: input.signal, format });
@@ -247,7 +252,7 @@ export async function answerWordRequest(input: {
   const about = analysis?.fresh && snapshot.content.blocks.some(block => block.type === "chart") ? analysis.notes : [];
   const answer = wordAnswer(snapshot, language, result) + (about.length ? `\n\n${{ zh: "数据说明：", de: "Zu den Daten:", en: "About the data:" }[language]}\n${about.map(note => `- ${note.replace(/[*`~]/g, "")}`).join("\n")}` : "");
   // Nobody should send a letter they cannot read.
-  const translation = letter && snapshot.sourceDocumentIds.includes(letter.documentId)
+  const translation = letter
     ? await draftTranslation(wordPlainText(snapshot.content), snapshot.content.language, language, { deadline: input.startedAt + 78_000, signal: input.signal }) : null;
   const usage = analysis ? addUsage(result.usage, analysis.usage) : result.usage;
   return { answer: [answer, translation?.text].filter(Boolean).join("\n\n"), model: result.model, usage: translation?.usage ? addUsage(usage, translation.usage) : usage, snapshot, bytes, sourceDocuments: sources };

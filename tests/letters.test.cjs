@@ -132,6 +132,12 @@ test("A period is calculated only from a known day", () => {
   assert.equal(deadlineDate(period), "");
   assert.equal(deadlineDate(period, "2027-01-31"), "2027-02-28");
   assert.equal(deadlineDate(settleDeadline({ what: "x", quote: "14 Tage ab Rechnungsdatum", count: 14, unit: "days", from: "letterDate" }, "2027-01-04")), "2027-01-18");
+  // A period after another event does not start with the arrival of the letter.
+  const event = settleDeadline({ what: "x", quote: "innerhalb von 14 Tagen nach der Begehung", count: 14, unit: "days", from: "other" }, "2027-01-04");
+  assert.equal(deadlineDate(event, "2027-01-05"), "");
+  assert.equal(deadlineDate(settleDeadline({ what: "x", quote: "14 Tage ab dem 05.01.2027", count: 14, unit: "days", from: "other" }, "")), "2027-01-19");
+  // The latest day is never taken for the first one.
+  for (const from of ["other", "receipt"]) assert.equal(deadlineDate(settleDeadline({ what: "x", quote: "innerhalb von 14 Tagen, spätestens bis zum 31.01.2027", count: 14, unit: "days", from }, ""), "2027-01-29"), "2027-01-31");
   assert.equal(addPeriod("2027-12-30", 2, "weeks"), "2028-01-13");
   assert.equal(suggestReminder("2027-01-31", "2027-01-04"), "2027-01-28");
   assert.equal(suggestReminder("2027-01-31", "2027-01-29"), "2027-01-30");
@@ -163,7 +169,7 @@ test("A letter becomes a card, and its answer comes with a translation", async t
   assert.equal(db.ai_conversation_messages.at(-1).metadata.letter.id, first.letter.id);
 
   // Words such as Excel or a reminder inside the chosen answer do not change what is made.
-  const second = await (await send("请用德语写一封邮件回复这封信：请对方用 Excel 表格说明，并提醒他们", first.conversationId, { headers: { "X-AIASK-Letter-Reply": "email" } })).json();
+  const second = await (await send("请用德语写一封邮件回复这封信：请对方用 Excel 表格说明，并提醒他们", first.conversationId, { headers: { "X-AIASK-Letter-Reply": "email", "X-AIASK-Letter": first.letter.id } })).json();
   assert.equal(second.emailDraft.content.to, "post@muster.example");
   assert.deepEqual(second.emailDraft.sourceDocumentIds, [letterId]);
   assert.match(calls[1].input, /MV-2210/);
@@ -172,10 +178,25 @@ test("A letter becomes a card, and its answer comes with a translation", async t
   assert.doesNotMatch(second.emailDraft.content.body, /请说明/);
 });
 
+test("The answer belongs to the letter whose card was used", async t => {
+  const other = { ...reading, sender: "Stadtwerke Beispiel", email: "", reference: "Kundennummer 7788", summary: "电费通知。" };
+  const calls = model(t, reading, other, draft, checked, { translation: "好" });
+  const first = await (await send("这封信说了什么？", undefined, { context: file })).json();
+  const second = await (await send("这封信说了什么？", first.conversationId, { context: file })).json();
+  assert.equal(second.letter.sender, "Stadtwerke Beispiel");
+  const reply = await (await send("请用德语写一封邮件回复这封信：同意", first.conversationId, { headers: { "X-AIASK-Letter-Reply": "email", "X-AIASK-Letter": first.letter.id } })).json();
+  assert.equal(reply.emailDraft.content.to, "post@muster.example");
+  assert.match(calls[2].input, /MV-2210/);
+  assert.doesNotMatch(calls[2].input, /7788|Stadtwerke|电费/);
+  const missing = await send("请用德语写一封邮件回复这封信：同意", first.conversationId, { headers: { "X-AIASK-Letter-Reply": "email", "X-AIASK-Letter": crypto.randomUUID() } });
+  assert.equal(missing.status, 404);
+  assert.equal(calls.length, 5);
+});
+
 test("A failed translation keeps the draft and says so", async t => {
   model(t, reading, draft, checked, { translation: "" });
   const first = await (await send("这封信说了什么？", undefined, { context: file })).json();
-  const second = await (await send("请用德语写一封邮件回复这封信：同意", first.conversationId, { headers: { "X-AIASK-Letter-Reply": "email" } })).json();
+  const second = await (await send("请用德语写一封邮件回复这封信：同意", first.conversationId, { headers: { "X-AIASK-Letter-Reply": "email", "X-AIASK-Letter": first.letter.id } })).json();
   assert.ok(second.emailDraft);
   assert.match(second.answer, /没能生成中文对照/);
 });
