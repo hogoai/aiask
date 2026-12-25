@@ -136,6 +136,7 @@ const NO_CHARTS = "There is no chart data, so never use a chart block. Show supp
 const POSTER = [
   'The user wants a poster on one page. Set showTitle to false and "fontSize" to 14, begin with a short, strong headline as a level 1 heading, and give every heading and paragraph "align":"center".',
   "Keep only what a reader of the poster needs: headline, one line that says what it is about, at most five key facts, the offer with its dates and conditions, and what to do next. Use short lines, and a small table only for a few comparable figures.",
+  "If previousDocument is not a poster yet, use its facts, rewrite it completely as a poster and leave out its explanations and section headings. If it already is one, change only what the request asks for.",
   "sourceText may describe a picture. Use the message and the facts printed in it, never the description itself: no words about its background, its layout, or what a photo or drawing in it looks like.",
 ].join(" ");
 
@@ -156,7 +157,14 @@ const shortening = /shorten|shorter|brief|condense|summar|delete|remove|cut|only
 /** A complete revision keeps the parts the user did not mention. A large unexplained loss is reported. */
 export function unexplainedLoss(request: string, before: WordContent, after: WordContent) {
   const previous = wordPlainText(before).length;
-  return previous > 400 && !shortening.test(request) && wordPlainText(after).length < previous * 0.7;
+  return previous > 400 && !shortening.test(request) && !requestsPoster(request) && wordPlainText(after).length < previous * 0.7;
+}
+
+/** A poster never shows a sentence that only says what a picture in the original looks like. A photo credit is content and stays. */
+export function withoutPictureNotes(content: WordContent): WordContent {
+  const blocks = content.blocks.filter(item => !(item.type === "paragraph" || item.type === "heading") ||
+    !/^[\s*]*[【\[（(]?\s*(?:示意图|图示|图片描述|Bildbeschreibung|(?:image|picture|photo) description)\s*[:：]/iu.test(item.text));
+  return blocks.length ? { ...content, blocks } : content;
 }
 
 /** Replace or take out statements the user never made. A quote that cannot be found exactly is left for the user to check. */
@@ -279,7 +287,7 @@ export async function writeWordDocument(request: string, source: WordSource, opt
   const required = source.chartsRequired ? [...list.keys()] : [];
   const charts = source.charts?.length ? source.charts.map((item, index) => ({ id: `chart${index + 1}`, title: item.title, description: item.description, type: item.chart.type, findings: item.findings, shares: list.get(`chart${index + 1}`)!.shares })) : undefined;
   if (source.previous) readable(source.previous, list);
-  const system = [formatPrompt(format), list.size ? CHARTS : NO_CHARTS, ...(required.length ? [REQUIRED] : []), ...(!source.previous && requestsPoster(request) ? [POSTER] : []), ...(source.previous ? [REVISE] : []), ...(options.explicit ? [] : [OTHER])].join(" ");
+  const system = [formatPrompt(format), list.size ? CHARTS : NO_CHARTS, ...(required.length ? [REQUIRED] : []), ...(source.previous ? [REVISE] : []), ...(requestsPoster(request) ? [POSTER] : []), ...(options.explicit ? [] : [OTHER])].join(" ");
   const write = (previous: WordContent | undefined, extra: Record<string, unknown> = {}, correction = "") => requestDeepSeekChatJson({
     subject: `${format === "pdf" ? "PDF" : "Word"} document`, task: "document", disableThinking: true, signal: limit(55_000), system: system + correction,
     input: JSON.stringify({ request: request.slice(0, 4000), currentDate: source.currentDate, ...(charts ? { charts } : {}), ...(previous ? { previousDocument: readable(previous, list) } : {}),
@@ -287,7 +295,7 @@ export async function writeWordDocument(request: string, source: WordSource, opt
     validate(value) {
       const action = record(value) ? string(value.action) : "";
       if (action === "other" && !options.explicit) return null;
-      return { action: source.previous && action !== "create" ? "revise" as const : "create" as const, content: normalizeWordContent(value, list, required) };
+      return { action: source.previous && action !== "create" ? "revise" as const : "create" as const, content: requestsPoster(request) ? withoutPictureNotes(normalizeWordContent(value, list, required)) : normalizeWordContent(value, list, required) };
     },
   });
 
