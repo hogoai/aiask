@@ -10,3 +10,5 @@
 .auth-code-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px}
 .auth-code-actions .auth-text-button{padding:4px 0;font-size:var(--text-sm)}
 .auth-code-actions .auth-text-button:disabled{opacity:.55;cursor:not-allowed}
+
+.auth-tour { color: var(--brand-strong); font-size: 14px; text-decoration: underline; text-underline-offset: 3px; }

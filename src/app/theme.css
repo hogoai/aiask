@@ -193,7 +193,7 @@ small {
    ========================================================================== */
 
 .shared-site-nav {
-  width: min(1600px, calc(100% - 64px));
+  width: min(1160px, calc(100% - 64px));
   min-height: 72px;
   height: auto;
   margin: auto;
@@ -223,8 +223,9 @@ small {
   flex: 1 1 0;
   min-width: 0;
   flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: clamp(6px, 0.65vw, 10px);
+  justify-content: flex-start;
+  margin-left: var(--space-4);
+  gap: clamp(2px, 0.4vw, 6px);
   color: var(--muted);
   font-size: var(--text-sm);
   font-weight: var(--weight-medium);
@@ -235,6 +236,25 @@ small {
 .shared-site-nav .nav-links > * {
   flex: 0 0 auto;
   white-space: nowrap;
+}
+
+.shared-site-nav .nav-links > a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  color: var(--ink);
+}
+
+.shared-site-nav .nav-links > a:not(.share-cta):hover {
+  background: var(--brand-soft);
+  color: var(--brand-strong);
+}
+
+/* Sign in, or the signed-in account, stays on the right. */
+.shared-site-nav .nav-links > :last-child {
+  margin-left: auto;
 }
 
 .shared-site-nav .nav-links .nav-cta {
@@ -498,7 +518,7 @@ small {
    响应式
    ========================================================================== */
 
-@media (max-width: 1500px) {
+@media (max-width: 860px) {
   .shared-site-nav {
     width: calc(100% - 36px);
     flex-wrap: wrap;
@@ -538,6 +558,10 @@ small {
 
   .shared-site-nav .nav-links.open {
     display: flex;
+  }
+
+  .shared-site-nav .nav-links > :last-child {
+    margin-left: 0;
   }
 
   .shared-site-nav .nav-links > a,

@@ -11,7 +11,7 @@ type Answer = "drawings" | "ready" | "custom";
 type Action = "draft" | "later" | "checklist";
 type Outcome = "received" | "waiting";
 
-export default function ProactiveWorkflow() {
+export default function ProactiveWorkflow({ workspaceUrl }: { workspaceUrl: string }) {
   const t = useTranslations("simple");
   const steps = [t("requirements"), t("choose"), t("followAction")];
   const checklistItems = [t("lineItems"), t("prices"), t("delivery")];
@@ -214,12 +214,12 @@ export default function ProactiveWorkflow() {
           </>}
           {(ready || outcome === "waiting") && <div className="lp-workflow-navigation">
             <button type="button" className="lp-workflow-back" onClick={restart}>{t("another")}</button>
-            <Link className="lp-workflow-open" href="/workspace">{t("use")} <ArrowUpRight size={15} /></Link>
+            <Link className="lp-workflow-open" href={workspaceUrl}>{t("use")} <ArrowUpRight size={15} /></Link>
           </div>}
         </>}
       </section>
     </div>
 
-    <div className="lp-workflow-footer"><span>{t("local")}</span><Link href="/workspace">{t("tryOwn")} <ArrowUpRight size={14} /></Link></div>
+    <div className="lp-workflow-footer"><span>{t("local")}</span><Link href={workspaceUrl}>{t("tryOwn")} <ArrowUpRight size={14} /></Link></div>
   </div>;
 }

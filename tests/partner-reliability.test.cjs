@@ -39,7 +39,7 @@ test("capability facts respect authorized coverage and avoid unrelated features"
   const prompt = capabilityInstructions("你能主动提醒我吗？");
   assert.match(prompt, /linked To-do/);
   assert.match(prompt, /closed-app/);
-  assert.doesNotMatch(prompt, /Letters & Documents/);
+  assert.doesNotMatch(prompt, /"name":"Files"/);
   assert.equal(capabilityInstructions("Explain photosynthesis"), "");
 });
 
@@ -120,9 +120,9 @@ test("general product guidance is multilingual and needs no private context", ()
   for (const question of ["How do I use AIASK?", "What can you do?", "How can you help me?",
     "你是谁？", "我应该怎么使用你？", "你能帮助我做什么？", "Was kannst du für mich tun?"]) {
     const prompt = capabilityInstructions(question);
-    for (const feature of ["AI Partner", "Vision-First", "Conversation history", "Notes & Ideas",
-      "Letters & Documents", "Calendar", "To-do", "Workspace", "Proactive Insights", "Reminder Settings"]) {
-      assert.ok(prompt.includes(feature), question + " missing " + feature);
+    for (const feature of ["AI Partner", "Vision-First", "Conversation history", "Notes",
+      "Files", "Calendar", "To-do", "Workspace", "Proactive Insights", "Reminder Settings"]) {
+      assert.ok(prompt.includes('"name":"' + feature + '"'), question + " missing " + feature);
     }
     assert.match(prompt, /no private data/);
     assert.match(prompt, /verified save success/);
@@ -136,5 +136,5 @@ test("general product guidance is multilingual and needs no private context", ()
   }
   const vision = capabilityInstructions("Can you read a photo of a German letter?");
   assert.match(vision, /confirm sharing with DeepSeek/);
-  assert.match(vision, /Letters & Documents/);
+  assert.match(vision, /"name":"Files"/);
 });

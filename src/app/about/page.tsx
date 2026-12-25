@@ -34,7 +34,7 @@ export default function AboutPage() {
         <p className="about-kicker">A DIFFERENT KIND OF AI</p>
         <h1 id="about-title">Not an AI that takes over.<br /><em>Your partner for clearer thinking.</em></h1>
         <p className="about-lead">AIASK is built on a different idea: AI should not simply wait for instructions or blindly execute tasks. It should help people think more clearly, challenge assumptions, make better decisions, and turn intentions into meaningful action.</p>
-        <div className="about-actions"><Link className="about-button about-button-dark" href="/#how">Explore how AIASK works <ArrowRight size={15} /></Link><a className="about-text-link" href="/partners">Ask AI Partner <ArrowDown size={14} /></a></div>
+        <div className="about-actions"><Link className="about-button about-button-dark" href="/#how">Explore how AIASK works <ArrowRight size={15} /></Link><Link className="about-text-link" href="/tour">Look inside AIASK <ArrowRight size={14} /></Link></div>
       </div>
       <aside className="partnership-card" aria-label="Human and AI collaboration">
         <span className="partnership-icon"><Users size={21} /></span>

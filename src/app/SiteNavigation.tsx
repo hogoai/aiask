@@ -3,16 +3,26 @@
 import { useTranslations } from "next-intl";
 import { useState } from "react";
 import Link from "next/link";
-import { CalendarDays, Check, FileText, Inbox, Menu, Plus, Sparkles, X } from "lucide-react";
+import { Menu, Plus, Sparkles, X } from "lucide-react";
 import AccountControl from "./AccountControl";
+import { isSupabaseConfigured } from "../lib/supabase/config";
+import { tourUrl } from "./tour/tour-data";
 import "./site-navigation.css";
 
-type SiteNavigationProps = { active?: "about" | "partners" | "workspace" | "documents" };
+const links = [
+  { view: "workspace", label: "navWorkspace", home: "/workspace" },
+  { view: "calendar", label: "calendarTitle", home: "/?view=calendar" },
+  { view: "todos", label: "todosTitle", home: "/?view=todos" },
+  { view: "inbox", label: "inboxTitle", home: "/?view=inbox" },
+  { view: "documents", label: "documentsTitle", home: "/?view=documents" },
+] as const;
 
-export default function SiteNavigation({ active }: SiteNavigationProps) {
+export default function SiteNavigation() {
   const ui = useTranslations("simple");
   const [menuOpen, setMenuOpen] = useState(false);
   const closeMenu = () => setMenuOpen(false);
+  // Only visitors see this bar. The private pages need an account, so it leads to their public examples.
+  const visitor = isSupabaseConfigured();
 
   return <header className="nav wrap shared-site-nav">
     <Link className="brand" href="/" aria-label="AIASK home" onClick={closeMenu}>
@@ -22,13 +32,8 @@ export default function SiteNavigation({ active }: SiteNavigationProps) {
       {menuOpen ? <X size={21} /> : <Menu size={21} />}
     </button>
     <nav className={menuOpen ? "nav-links open" : "nav-links"} aria-label="Main navigation">
-      <Link href="/home" aria-current={active === "partners" ? "page" : undefined} onClick={closeMenu}>{ui("partner")}</Link>
-      <Link href="/workspace" aria-current={active === "workspace" ? "page" : undefined} onClick={closeMenu}>{ui("workspace")}</Link>
-      <Link className="nav-cta" href="/?view=calendar" onClick={closeMenu}><CalendarDays size={16} />{ui("calendarTitle")}</Link>
-      <Link className="nav-cta" href="/?view=todos" onClick={closeMenu}><Check size={16} />{ui("todosTitle")}</Link>
-      <Link className="nav-cta" href="/?view=inbox" onClick={closeMenu}><Inbox size={16} />{ui("inboxTitle")}</Link>
-      <Link className="nav-cta" href="/?view=documents" aria-current={active === "documents" ? "page" : undefined} onClick={closeMenu}><FileText size={16} />{ui("documentsTitle")}</Link>
-      <Link className="nav-cta share-cta" href="/?capture=1" onClick={closeMenu}>Quick Capture <Plus size={16} /></Link>
+      {links.map(({ view, label, home }) => <Link key={view} href={visitor ? tourUrl(view) : home} onClick={closeMenu}>{ui(label)}</Link>)}
+      {!visitor && <Link className="nav-cta share-cta" href="/?capture=1" onClick={closeMenu}>Quick Capture <Plus size={16} /></Link>}
       <AccountControl />
     </nav>
   </header>;

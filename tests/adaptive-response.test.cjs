@@ -49,7 +49,7 @@ const questions = {
   en: ["What can you do for me?", "What are you capable of?", "Hey, wat can u do?", "What are your capabilites?", "How can this app help me?"],
   de: ["Was kannst du für mich machen?", "Was kannst du eigentlich alles für mich tun?", "Wie kannst du mir helfen?"],
 };
-const groups = ["Notes & Ideas", "Letters & Documents", "Vision-First", "Calendar", "To-do", "Reminder Settings",
+const groups = ["Notes", "Files", "Vision-First", "Calendar", "To-do", "Reminder Settings",
   "Proactive Insights", "Daily Briefing", "Check-in", "Workspace", "Conversation history", "AI Partner", "Writing & Translation"];
 async function run(userMessage, conversationId, mask = 0) {
   const body = { partnerRole: "guide", userMessage, expectedUserId: owner,

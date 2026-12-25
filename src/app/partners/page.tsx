@@ -1,17 +1,11 @@
-import type { Metadata } from "next";
-import PartnersExperience from "./PartnersExperience";
-import { normalizePartnerRole } from "../../lib/ai/contracts";
+import { redirect } from "next/navigation";
 
-export const metadata: Metadata = {
-  title: "AI Partner — AIASK",
-  description: "Ask AI Partner a question, explore an idea or plan your next step.",
-};
-
-export default async function PartnersPage({ searchParams }: { searchParams: Promise<{ conversationId?: string; partner?: string; ideaId?: string; documentContext?: string; documentId?: string }> }) {
+/** AIASK has one chat, on Home. Old links and bookmarks continue there. */
+export default async function PartnersPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const params = await searchParams;
-  const conversationId = typeof params.conversationId === "string" && /^[0-9a-f-]{36}$/i.test(params.conversationId) ? params.conversationId : undefined;
-  const partnerId = normalizePartnerRole(params.partner) ?? undefined;
-  const ideaId = typeof params.ideaId === "string" && params.ideaId.length <= 200 ? params.ideaId : undefined;
-  const documentId = typeof params.documentId === "string" && /^[0-9a-f-]{36}$/i.test(params.documentId) ? params.documentId : undefined;
-  return <PartnersExperience initialConversationId={conversationId} initialPartnerId={partnerId} initialIdeaId={ideaId} initialDocumentContext={params.documentContext === "1"} initialDocumentContextId={documentId} />;
+  for (const key of ["conversationId", "documentId", "ideaId"]) {
+    const value = params[key];
+    if (typeof value === "string" && value && value.length <= 200) redirect(`/home?${key}=${encodeURIComponent(value)}`);
+  }
+  redirect("/home");
 }

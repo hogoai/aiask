@@ -1,6 +1,7 @@
 "use client";
 
 import AIDataAccess from "../AIDataAccess";
+import AIPoints from "../AIPoints";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import PlanCard from "./PlanCard";
@@ -52,6 +53,7 @@ export default function Home() {
   const feed = useRef<HTMLDivElement>(null);
   const documentHandoff = useRef("");
   const conversationHandoff = useRef("");
+  const noteHandoff = useRef("");
   const failedDraft = useRef<{ text: string; sources: Source[]; messageCount: number } | undefined>(undefined);
   const talking = chat.messages.length > 0;
   const blocked = chat.busy || Boolean(chat.failure) || loading;
@@ -102,6 +104,28 @@ export default function Home() {
     void chat.resume(conversationId);
     router.replace("/home");
   }, [owner, router, chat]);
+  useEffect(() => {
+    if (!owner || notes === undefined || chat.busy) return;
+    const noteId = new URLSearchParams(window.location.search).get("ideaId");
+    if (!noteId) { noteHandoff.current = ""; return; }
+    if (noteHandoff.current === noteId) return;
+    const timer = window.setTimeout(() => {
+      noteHandoff.current = noteId;
+      const note = notes?.find(item => item.id === noteId);
+      if (!note) setNotice("That note could not be loaded. Reopen it from Notes and try again.");
+      else {
+        // A note starts its own conversation, unless a reply still waits to be saved. Nothing is sent before the user presses Send.
+        if (!chat.failure) chat.reset();
+        const limit = chat.failure ? chat.limit : 4000;
+        const next = text.includes(note.text) ? text : [text.trim(), note.text].filter(Boolean).join("\n\n");
+        setText(next.slice(0, limit));
+        if (next.length > limit) setNotice("This note is long, so only the first part was added. Check your message before you send it.");
+        input.current?.focus();
+      }
+      router.replace("/home");
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [owner, router, chat, notes, text, setText]);
   useEffect(() => {
     if (feed.current) feed.current.scrollTop = feed.current.scrollHeight;
   }, [chat.messages.length, chat.failure, chat.busy]);
@@ -214,6 +238,7 @@ export default function Home() {
         <button onClick={chat.dismissFailure}>Dismiss</button></div>}
       {!loading && !owner && <Link href="/login?next=%2Fhome">Sign in to use your workspace</Link>}
       {notice && <div role="alert" className="ch-alert">{notice}<button onClick={() => setNotice("")}>Dismiss</button></div>}
+      {owner && !chat.busy && <AIPoints key={chat.messages.length} low/>}
       <div className="ch-box">
         {sources.length > 0 && <div className="ch-files" role="group" aria-label={`Attached files, ${sources.length} of ${MAX_ATTACHED_FILES}`}>
           {sources.map(source => <button key={source instanceof File ? source.name : source.id} className="ch-file" aria-label={`Remove ${sourceName(source)}`} title={`Remove ${sourceName(source)}`}

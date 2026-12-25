@@ -2,6 +2,7 @@ import AIDataAccess from "../AIDataAccess";
 import Link from "next/link";
 import { getTranslations } from "next-intl/server";
 import AccountControl from "../AccountControl";
+import AIPoints from "../AIPoints";
 
 export default async function Settings() {
   const build = process.env.VERCEL_ENV === "preview" && process.env.VERCEL_GIT_COMMIT_SHA;
@@ -10,6 +11,7 @@ export default async function Settings() {
     <Link href="/home">← Home</Link>
     <h1>Settings</h1>
     <AccountControl/>
+    <AIPoints/>
     <h2>Data &amp; Privacy</h2>
     <p>{t("storageCloud")}</p>
     <p>Review browser records in <Link href="/?view=inbox">Notes</Link>, <Link href="/?view=todos">To-do</Link> or <Link href="/?view=calendar">Calendar</Link> before importing them.</p>

@@ -230,18 +230,18 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
         } else {
           setSelectedDocumentContext(null);
           setIdeaText("");
-          setLiveError("The selected document explanation could not be loaded. Return to Letters & Documents and choose Explain with AI again.");
+          setLiveError("The selected document explanation could not be loaded. Return to Files and choose Explain with AI again.");
         }
         return;
       }
       const selected = initialIdeaId ? savedNotes.find(item => item.id === initialIdeaId) : savedNotes[0];
       setSelectedDocumentContext(null);
       if (selected) { setIdeaText(selected.text); setSelectedIdeaId(selected.id); }
-      else if (initialIdeaId) setLiveError(partnerOwnerId ? "That saved note is not available in this account. Open Notes & Ideas and choose another note." : "That saved note is not available in this browser. Choose another note or write a different thought.");
+      else if (initialIdeaId) setLiveError(partnerOwnerId ? "That saved note is not available in this account. Open Notes and choose another note." : "That saved note is not available in this browser. Choose another note or write a different thought.");
     } catch (error) {
       if (active && partnerOwnerId) {
         setSavedIdeas([]);
-        setNotesLoadError(error instanceof Error ? error.message : "Cloud Notes & Ideas could not be loaded.");
+        setNotesLoadError(error instanceof Error ? error.message : "Cloud Notes could not be loaded.");
       }
       if (initialDocumentContext) {
         processedDocumentContext.current = `${partnerOwnerId ?? "signed-out"}:${initialDocumentContextId ?? "legacy-document-context"}`;
@@ -251,9 +251,9 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
         setSelectedDocumentContext(null);
         setSelectedIdeaId("");
         setIdeaText("");
-        setLiveError("The selected document explanation could not be loaded. Return to Letters & Documents and choose Explain with AI again.");
+        setLiveError("The selected document explanation could not be loaded. Return to Files and choose Explain with AI again.");
       }
-      // The input remains available even if this browser cannot read Notes & Ideas.
+      // The input remains available even if this browser cannot read Notes.
     } finally {
       if (active) setStorageReady(true);
     }
@@ -828,7 +828,7 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
         {!SIMPLE_MODE && <div className="workspace-role-count"><Sparkles size={15} /><span>6 existing AI partners</span></div>}
       </header>
       <p className="partners-storage-note" role="status">{partnerOwnerId ? <Link href="/settings">Data &amp; Privacy</Link> : t("demo")}</p>
-      {notesLoadError && <p className="partners-storage-error" role="alert">{notesLoadError} <Link href="/?view=inbox">Open Notes &amp; Ideas</Link> to retry.</p>}
+      {notesLoadError && <p className="partners-storage-error" role="alert">{notesLoadError} <Link href="/?view=inbox">Open Notes</Link> to retry.</p>}
 
       <div className="partners-workspace-grid">
         <aside className="partners-context-rail" aria-label="Workspace context">
@@ -846,7 +846,7 @@ function PartnersExperienceContent({ initialConversationId, initialPartnerId, in
 
           <section className="workspace-side-card related-card" hidden={SIMPLE_MODE && !selectedIdeaId}>
             <div className="workspace-card-heading"><div><span className="workspace-kicker">RELATED CONTEXT</span><h2>Linked records</h2></div></div>
-            <div className="related-context-group notes-context-group"><div className="related-group-heading"><span>Notes &amp; Ideas</span><span>{selectedNote ? 1 : 0}</span></div>{selectedNote ? <div className="related-record-row"><Lightbulb size={13} />{selectedNote.type ?? "Saved Note"} · Current focus</div> : <p className="workspace-empty-small">No saved Note selected</p>}<Link href="/?view=inbox">Open Notes &amp; Ideas <ArrowUpRight size={12} /></Link></div>
+            <div className="related-context-group notes-context-group"><div className="related-group-heading"><span>Notes</span><span>{selectedNote ? 1 : 0}</span></div>{selectedNote ? <div className="related-record-row"><Lightbulb size={13} />{selectedNote.type ?? "Saved Note"} · Current focus</div> : <p className="workspace-empty-small">No saved Note selected</p>}<Link href="/?view=inbox">Open Notes <ArrowUpRight size={12} /></Link></div>
             {!selectedIdeaId ? <p className="workspace-empty-small">Choose a saved Note or Idea to see records linked to it.</p> : <>
               <div className="related-context-group"><div className="related-group-heading"><span>To-do</span><span>{relatedTodos.length}</span></div>{relatedTodos.length ? relatedTodos.slice(0, 3).map(todo => <div className="related-record-row" key={todo.id}><span className={todo.status === "Done" ? "related-record-dot done" : "related-record-dot"} />{todo.title}</div>) : <p className="workspace-empty-small">No linked To-do items</p>}<Link href="/?view=todos">Open To-do <ArrowUpRight size={12} /></Link></div>
               <div className="related-context-group"><div className="related-group-heading"><span>Calendar</span><span>{relatedEvents.length}</span></div>{relatedEvents.length ? relatedEvents.slice(0, 3).map(event => <div className="related-record-row" key={event.id}><CalendarDays size={13} />{event.title}<time>{event.scheduledDate}</time></div>) : <p className="workspace-empty-small">No linked Calendar events</p>}<Link href="/?view=calendar">Open Calendar <ArrowUpRight size={12} /></Link></div>

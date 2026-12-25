@@ -218,11 +218,11 @@ export default function NotesAIChat({ note, hasPhoto, currentViewNotes, currentV
         const linkedNoteId = scope === "selected-note" && activeNoteId && uuidPattern.test(activeNoteId) ? activeNoteId : null;
         if (conversation.id !== savedConversationId || conversation.partnerRole !== partnerRole
           || (linkedNoteId ? conversation.ideaId !== linkedNoteId : conversation.ideaId != null) || !Array.isArray(conversation.messages)) {
-          throw new Error("This conversation is not linked to the current Notes & Ideas context.");
+          throw new Error("This conversation is not linked to the current Notes context.");
         }
         const savedMarker = conversation.messages.find((entry): entry is Record<string, unknown> => isObject(entry) && entry.kind === "idea");
         const legacySelected = scope === "selected-note" && Boolean(linkedNoteId && conversation.ideaId === linkedNoteId);
-        if (savedMarker?.content !== contextMarker && !legacySelected) throw new Error("This conversation belongs to a different Notes & Ideas context.");
+        if (savedMarker?.content !== contextMarker && !legacySelected) throw new Error("This conversation belongs to a different Notes context.");
         const restored = conversation.messages.flatMap((entry): ChatMessage[] => {
           if (!isObject(entry) || (entry.role !== "user" && entry.role !== "assistant")
             || typeof entry.content !== "string" || entry.kind === "idea") return [];
@@ -282,7 +282,7 @@ export default function NotesAIChat({ note, hasPhoto, currentViewNotes, currentV
     }));
     const contextText = scope === "workspace-notes" ? "{}" : JSON.stringify({
       scope: scope === "selected-note" ? "Selected Note" : "Current View",
-      source: scope === "selected-note" ? "Selected note in Notes & Ideas" : "Notes visible in the current Notes & Ideas view",
+      source: scope === "selected-note" ? "Selected note in Notes" : "Notes visible in the current Notes view",
       recordCount: activeRecordCount,
       records: contextRecords,
     });
@@ -329,7 +329,7 @@ export default function NotesAIChat({ note, hasPhoto, currentViewNotes, currentV
           originalIdea: scope === "selected-note" && note
             ? `Selected note: ${note.text.split(/\r?\n/).find(line => line.trim())?.trim().slice(0, 300) || "Untitled note"}`
             : scope === "current-view"
-              ? `Current Notes & Ideas view (${activeNotes.length} records)`
+              ? `Current Notes view (${activeNotes.length} records)`
               : `Authorized Workspace Notes (${activeRecordCount} records)`,
           perspectiveContext: scope === "workspace-notes" ? "{}" : contextText,
           ...(scope === "workspace-notes" ? { workspaceNotesScope: true } : {}),
@@ -406,7 +406,7 @@ export default function NotesAIChat({ note, hasPhoto, currentViewNotes, currentV
   const accountMessage = accountStatus === "loading"
     ? "Checking your account…"
     : accountStatus !== "ready"
-      ? "Your account could not be verified. Reopen Notes & Ideas and try again."
+      ? "Your account could not be verified. Reopen Notes and try again."
       : !userId
         ? isSupabaseConfigured() ? "Sign in to use saved AI Partner conversations." : "AI Partner chat needs account sign-in to be configured."
         : "";
@@ -433,14 +433,14 @@ export default function NotesAIChat({ note, hasPhoto, currentViewNotes, currentV
           {roleOptions.map(option => <option key={option.id} value={option.id}>{option.name}</option>)}
         </select>
       </div>}
-      <div className="notes-ai-chat-context"><Sparkles size={14}/><span><b>{scope === "selected-note" ? `Selected Note · ${noteType}` : scope === "current-view" ? `Current View · ${currentViewNotes.length} ${currentViewNotes.length === 1 ? "record" : "records"}` : `Authorized Workspace Notes · ${workspaceScope?.name ?? "Personal Workspace"} · ${workspaceScope?.totalCount ?? "—"}`}</b><small>{scope === "selected-note" ? note?.text.split(/\r?\n/).find(line => line.trim())?.trim().slice(0, 90) || "Select a note from the list." : scope === "current-view" ? "Only notes currently visible after the view filters are included." : "Verified personal Workspace records only; browser-local Notes & Ideas are excluded."}</small></span></div>
+      <div className="notes-ai-chat-context"><Sparkles size={14}/><span><b>{scope === "selected-note" ? `Selected Note · ${noteType}` : scope === "current-view" ? `Current View · ${currentViewNotes.length} ${currentViewNotes.length === 1 ? "record" : "records"}` : `Authorized Workspace Notes · ${workspaceScope?.name ?? "Personal Workspace"} · ${workspaceScope?.totalCount ?? "—"}`}</b><small>{scope === "selected-note" ? note?.text.split(/\r?\n/).find(line => line.trim())?.trim().slice(0, 90) || "Select a note from the list." : scope === "current-view" ? "Only notes currently visible after the view filters are included." : "Verified personal Workspace records only; browser-local Notes are excluded."}</small></span></div>
       {scope === "workspace-notes" && workspaceScopeStatus === "loading" && <p className="notes-ai-chat-notice" role="status"><LoaderCircle className="notes-ai-chat-spinner" size={13}/> Verifying access and loading Workspace Notes…</p>}
       {scope === "workspace-notes" && workspaceScopeError && <p className="notes-ai-chat-error" role="alert">{workspaceScopeError}{workspaceScopeStatus === "error" && <button type="button" onClick={() => setWorkspaceRetry(value => value + 1)}>Retry</button>}</p>}
 
       <div className="notes-ai-chat-thread" ref={threadRef} aria-live="polite" aria-label="AI Partner conversation">
         {historyLoading && <div className="notes-ai-chat-empty"><LoaderCircle className="notes-ai-chat-spinner" size={18}/>Loading saved conversation…</div>}
         {!historyLoading && hasContext && messages.length === 0 && <div className="notes-ai-chat-empty"><span className="notes-ai-chat-empty-icon"><MessageCircle size={18}/></span><b>{scope === "selected-note" ? "What would you like to explore?" : "What would you like to understand?"}</b><p>{scope === "selected-note" ? "Ask for a summary, a connection, or help developing this note." : scope === "current-view" ? "Ask for a summary, patterns, or follow-ups across the notes currently shown." : `Ask about the ${workspaceScope?.totalCount ?? 0} notes in your authorized Workspace.`}</p></div>}
-        {!historyLoading && scope === "current-view" && !currentViewReady && <div className="notes-ai-chat-empty"><LoaderCircle className="notes-ai-chat-spinner" size={18}/>Loading the current Notes &amp; Ideas view…</div>}
+        {!historyLoading && scope === "current-view" && !currentViewReady && <div className="notes-ai-chat-empty"><LoaderCircle className="notes-ai-chat-spinner" size={18}/>Loading the current Notes view…</div>}
         {!historyLoading && currentViewReady && !hasContext && scope === "current-view" && <div className="notes-ai-chat-empty"><span className="notes-ai-chat-empty-icon"><MessageCircle size={18}/></span><b>This view has no notes.</b><p>Change the date or filters, or select a note to ask the AI Partner.</p></div>}
         {!historyLoading && !hasContext && scope === "workspace-notes" && workspaceScopeStatus === "ready" && workspaceScope?.complete && workspaceScope.totalCount === 0 && <div className="notes-ai-chat-empty"><span className="notes-ai-chat-empty-icon"><MessageCircle size={18}/></span><b>No Workspace Notes found.</b><p>Your verified personal Workspace has no notes to include.</p></div>}
         {!historyLoading && messages.map(message => <article className={`notes-ai-message ${message.role}`} key={message.id}>

@@ -729,7 +729,7 @@ function HomeContent() {
       ownerId: workflowOwnerId && ideasOwnerId === workflowOwnerId ? ideasOwnerId : null,
       records: ideas,
       loading: Boolean(workflowOwnerId && ideasOwnerId !== workflowOwnerId && notesFailedOwnerId !== workflowOwnerId),
-      error: workflowOwnerId && notesFailedOwnerId === workflowOwnerId ? "Cloud Notes & Ideas are unavailable." : undefined,
+      error: workflowOwnerId && notesFailedOwnerId === workflowOwnerId ? "Cloud Notes are unavailable." : undefined,
     },
   }), [calendarCloud.events, calendarCloud.error, calendarCloud.loading, calendarCloud.ownerId, cloudTaskMode, ideas, ideasOwnerId, localIdeas.invalidCount, localIdeas.records, localIdeas.storageAvailable, notesFailedOwnerId, parsedPlannerSnapshot.error, plannerData, taskCloud.error, taskCloud.loading, taskCloud.ownerId, taskCloud.tasks, workflowOwnerId]);
   const visibleTodos = unifiedData.records.planner.data.todos;
@@ -863,7 +863,7 @@ function HomeContent() {
       if (!active) return;
       setIdeasOwnerId(workflowOwnerId);
       setNotesFailedOwnerId(workflowOwnerId);
-      setStorageError(error instanceof Error ? error.message : "Cloud Notes & Ideas could not be loaded.");
+      setStorageError(error instanceof Error ? error.message : "Cloud Notes could not be loaded.");
       setStorageLoaded(true);
     });
     return () => { active = false; };
@@ -965,7 +965,7 @@ function HomeContent() {
       setStorageError("");
     } catch (error) {
       setNotesFailedOwnerId(workflowOwnerId);
-      setStorageError(error instanceof Error ? error.message : "Cloud Notes & Ideas could not be loaded.");
+      setStorageError(error instanceof Error ? error.message : "Cloud Notes could not be loaded.");
       throw error;
     } finally {
       setStorageLoaded(true);
@@ -1440,7 +1440,7 @@ function HomeContent() {
       return;
     }
     if (task.sourceDocumentId) {
-      setPlannerNotice("This To-do is already linked to another document. Review it in the document library before changing its source.");
+      setPlannerNotice("This To-do is already linked to another document. Review it in Files before changing its source.");
       return;
     }
     if (cloudTaskMode) {
@@ -2061,7 +2061,7 @@ function HomeContent() {
             }}/> : <small>Demo Mode saves text on this device only. Sign in to save photos across devices.</small>}
           {photo?.saved && <small role="status">{uploading ? "Uploading private photo…" : "Note saved. Retry the photo upload before leaving."}</small>}
           <div className="idea-quick-capture-footer">
-            <span>{photo?.document ? "Letters & Documents" : "Notes & Ideas"}</span>
+            <span>{photo?.document ? "Files" : "Notes"}</span>
             <button className="button button-dark" type="submit" disabled={(!homeIdea.trim() && !photo) || (!photo?.document && (!storageReady || notesReadFailed || ideasIncomplete)) || ideasSaving || uploading}>{uploading ? "Uploading…" : ideasSaving ? "Saving…" : photo?.document ? "Save file" : photo?.saved ? "Retry upload" : "Save note"} <ArrowUpRight size={15}/></button>
           </div>
           {captureOpen && storageError && <p role="alert" className="storage-error">{storageError}</p>}
@@ -2094,8 +2094,8 @@ function HomeContent() {
       <section className="idea-box wrap">
         <button className="inbox-back" type="button" onClick={() => { router.push(workflowOwnerId ? "/home" : "/"); setSelectedIdea(null); setOpenIdeaMenuId(null); }}><ArrowLeft size={15}/> Home</button>
 
-        <div className="notes-page-heading"><div><span className="section-kicker">CAPTURE EVERYTHING. DISCOVER WHAT MATTERS.</span><h1>Notes &amp; Ideas</h1><p>Save it first. Decide what it means when you are ready.</p></div>{storageReady && !notesReadFailed && <span className="idea-inbox-count">{ideas.length} {ideas.length === 1 ? "record" : "records"}</span>}</div>
-        {workflowAccount.status === "ready" && <div className={`notes-storage-status${workflowOwnerId ? " cloud" : " demo"}`} role="status"><b>{workflowOwnerId ? "Cloud Notes & Ideas" : "Local demo Notes & Ideas"}</b><span>{workflowOwnerId ? "Saved to your account." : "Saved only in this browser. These notes are not synced to an account."}</span></div>}
+        <div className="notes-page-heading"><div><span className="section-kicker">CAPTURE EVERYTHING. DISCOVER WHAT MATTERS.</span><h1>Notes</h1><p>Save it first. Decide what it means when you are ready.</p></div>{storageReady && !notesReadFailed && <span className="idea-inbox-count">{ideas.length} {ideas.length === 1 ? "record" : "records"}</span>}</div>
+        {workflowAccount.status === "ready" && <div className={`notes-storage-status${workflowOwnerId ? " cloud" : " demo"}`} role="status"><b>{workflowOwnerId ? "Cloud Notes" : "Local demo Notes"}</b><span>{workflowOwnerId ? "Saved to your account." : "Saved only in this browser. These notes are not synced to an account."}</span></div>}
         {workflowOwnerId && storageReady && <NotesMigration userId={workflowOwnerId} onImported={reloadCloudNotes} />}
         {storageError && storageReady && <div className="notes-load-error" role="alert"><span>{storageError}</span>{workflowAccount.status === "unavailable"
           ? <button type="button" onClick={() => router.push("/login?next=%2F%3Fview%3Dinbox")}>Sign in</button>
@@ -2123,10 +2123,10 @@ function HomeContent() {
             {ideaInboxFilters.map(filter => <button key={filter} type="button" className={ideaInboxFilter === filter ? "selected" : ""} aria-pressed={ideaInboxFilter === filter} onClick={() => { setIdeaInboxFilter(filter); setOpenIdeaMenuId(null); }}>{filter === "All" ? "All progress" : filter}</button>)}
           </div>
 
-          {!storageReady ? <div className="inbox-loading" role="status">Opening Notes &amp; Ideas...</div> : notesReadFailed ? null : visibleInboxIdeas.length === 0 ? (
+          {!storageReady ? <div className="inbox-loading" role="status">Opening Notes...</div> : notesReadFailed ? null : visibleInboxIdeas.length === 0 ? (
             <div className="idea-inbox-empty">
               <span className="empty-icon"><Lightbulb size={21}/></span>
-              <h2>{ideas.length === 0 ? "Your Notes & Ideas space is ready." : notesView === "daily" ? "No notes for this day." : "No notes match these filters."}</h2>
+              <h2>{ideas.length === 0 ? "Your Notes space is ready." : notesView === "daily" ? "No notes for this day." : "No notes match these filters."}</h2>
               <p>{ideas.length === 0 ? "Capture a thought above. It will be saved as a Quick Note." : notesView === "daily" ? "Choose another date or switch to All Notes." : "Try another record type or progress filter."}</p>
             </div>
           ) : (
@@ -2302,10 +2302,10 @@ function HomeContent() {
           <label className="lp-capture-label" htmlFor="home-idea">What’s your idea?</label>
           <textarea id="home-idea" value={homeIdea} onChange={event => { setHomeIdea(event.target.value); setHomeIdeaSaved(false); }}
             placeholder="A problem you’d love to solve. Something you want to create. A possibility worth exploring…" rows={3} />
-          <div><small>Keep it in Notes &amp; Ideas. Explore when you’re ready.</small><button type="submit" disabled={!homeIdea.trim() || !storageReady || ideasIncomplete || ideasSaving}>{ideasSaving ? "Saving…" : "Save my idea"} <ArrowUpRight size={14} aria-hidden="true" /></button></div>
+          <div><small>Keep it in Notes. Explore when you’re ready.</small><button type="submit" disabled={!homeIdea.trim() || !storageReady || ideasIncomplete || ideasSaving}>{ideasSaving ? "Saving…" : "Save my idea"} <ArrowUpRight size={14} aria-hidden="true" /></button></div>
         </form>
         {storageError && !captureOpen && <p className="storage-error" role="alert">{storageError}</p>}
-        {homeIdeaSaved && <div className="lp-capture-confirm" role="status"><Check size={14} />Saved to Notes &amp; Ideas <button type="button" onClick={() => { setView("inbox"); setSelectedIdea(null); }}>Open Notes &amp; Ideas <ArrowRight size={13} /></button></div>}
+        {homeIdeaSaved && <div className="lp-capture-confirm" role="status"><Check size={14} />Saved to Notes <button type="button" onClick={() => { setView("inbox"); setSelectedIdea(null); }}>Open Notes <ArrowRight size={13} /></button></div>}
       </>}
     />
 
@@ -2322,7 +2322,7 @@ function HomeContent() {
         <button className="idea-drawer-backdrop" type="button" aria-label="Close idea details" onClick={() => setSelectedIdea(null)} />
         <aside className="idea-drawer" role="dialog" aria-modal="true" aria-labelledby="idea-drawer-title">
             <div className="idea-drawer-heading">
-            <div><span className="section-kicker">NOTES &amp; IDEAS</span><h2 id="idea-drawer-title">{display.title}</h2></div>
+            <div><span className="section-kicker">NOTES</span><h2 id="idea-drawer-title">{display.title}</h2></div>
             <button className="modal-close" type="button" onClick={() => setSelectedIdea(null)} aria-label="Close details"><X size={18}/></button>
           </div>
           <div className="idea-drawer-scroll">
@@ -2357,7 +2357,7 @@ function HomeContent() {
             {selectedIdea.progressUpdatedAt && <p className="idea-drawer-updated">Last check-in {formatDate(selectedIdea.progressUpdatedAt)}</p>}
             {selectedIdea.updatedAt && !selectedIdea.progressUpdatedAt && <p className="idea-drawer-updated">Edited {formatDate(selectedIdea.updatedAt)}</p>}
 
-            {noteType(selectedIdea) === "Action Item" && <div className="note-action-item-help"><p>Action Items stay in Notes &amp; Ideas until you choose to create a task.</p><button type="button" className="button button-outline-light" onClick={() => prepareTodoFromNote(selectedIdea)}>Prepare a To-do draft <ArrowRight size={14}/></button><small>Review and edit it before adding it. To set a follow-up later, connect the saved task in Workspace.</small></div>}
+            {noteType(selectedIdea) === "Action Item" && <div className="note-action-item-help"><p>Action Items stay in Notes until you choose to create a task.</p><button type="button" className="button button-outline-light" onClick={() => prepareTodoFromNote(selectedIdea)}>Prepare a To-do draft <ArrowRight size={14}/></button><small>Review and edit it before adding it. To set a follow-up later, connect the saved task in Workspace.</small></div>}
 
             <section className="idea-analysis" aria-labelledby="idea-analysis-heading">
               <div className="idea-analysis-heading"><div><span className="section-kicker">{ui("partner")}</span><h3 id="idea-analysis-heading">Organize with AI</h3></div><Sparkles size={17}/></div>
@@ -2379,7 +2379,7 @@ function HomeContent() {
             </section>
 
             <div className="idea-actions idea-drawer-actions">
-              <Link className="button button-outline-light" href={`/partners?ideaId=${encodeURIComponent(selectedIdea.id)}`}><MessageCircleQuestion size={15}/> {ui("ask")}</Link>
+              <Link className="button button-outline-light" href={`/home?ideaId=${encodeURIComponent(selectedIdea.id)}`}><MessageCircleQuestion size={15}/> {ui("ask")}</Link>
               <button className="button button-outline-light" type="button" onClick={() => openCheckIn(selectedIdea.id)}><Sparkles size={15}/> Continue with AIASK</button>
               <button className="button button-outline-light" type="button" disabled={ideasIncomplete || ideasSaving} onClick={() => openEditor(selectedIdea)}><Pencil size={15}/> Edit note</button>
               <button className="icon-button danger" type="button" aria-label="Delete note" disabled={ideasIncomplete || ideasSaving} onClick={() => { void deleteIdea(selectedIdea); }}><Trash2 size={16}/> Delete</button>
@@ -2398,10 +2398,10 @@ function HomeContent() {
 
     {proactiveOpen && <div className="modal-backdrop proactive-backdrop" onClick={() => setProactiveOpen(false)}><section className="proactive-modal checkin-modal checkin-modal-v2" role="dialog" aria-modal="true" aria-label="Idea progress check-in" onClick={event => event.stopPropagation()}>
       <button type="button" className="modal-close checkin-modal-close" onClick={() => setProactiveOpen(false)} aria-label="Close"><X size={18}/></button>
-      {!storageReady ? <div className="checkin-empty"><div className="section-kicker">NOTES &amp; IDEAS</div><h2>Loading your saved notes…</h2></div> : ideas.length === 0 ? <div className="checkin-empty"><span className="empty-icon"><Compass size={22}/></span><div className="section-kicker">NOTES &amp; IDEAS</div><h2>Your saved notes will show up here.</h2><p>Capture a note, then decide whether it needs a next step.</p><button type="button" className="button button-dark" onClick={() => { setProactiveOpen(false); setView("inbox"); }}>View Notes &amp; Ideas <ArrowRight size={14}/></button></div> : checkInIdea ? <>
+      {!storageReady ? <div className="checkin-empty"><div className="section-kicker">NOTES</div><h2>Loading your saved notes…</h2></div> : ideas.length === 0 ? <div className="checkin-empty"><span className="empty-icon"><Compass size={22}/></span><div className="section-kicker">NOTES</div><h2>Your saved notes will show up here.</h2><p>Capture a note, then decide whether it needs a next step.</p><button type="button" className="button button-dark" onClick={() => { setProactiveOpen(false); setView("inbox"); }}>View Notes <ArrowRight size={14}/></button></div> : checkInIdea ? <>
         <header className="checkin-modal-header">
           <div className="checkin-header-copy">
-            <div className="proactive-modal-eyebrow"><span className="pulse"/> NOTES &amp; IDEAS · PROGRESS</div>
+            <div className="proactive-modal-eyebrow"><span className="pulse"/> NOTES · PROGRESS</div>
             <h2 id="proactive-title">{ideaTitleAndSummary(checkInIdea.text).title}</h2>
             <p>How is this moving along? <span>Saved {formatDate(checkInIdea.createdAt)}</span></p>
           </div>
@@ -2450,7 +2450,7 @@ function HomeContent() {
           {checkInIdea.progressUpdatedAt && <p className="checkin-updated">Last progress update: {formatDate(checkInIdea.progressUpdatedAt)}</p>}
           {checkInSaveError && <p className="storage-error" role="alert">{checkInSaveError}</p>}
         </div>
-        <footer className="checkin-footer"><div className="proactive-modal-actions"><button type="button" className="button button-outline-light" onClick={() => { setProactiveOpen(false); setView("inbox"); setSelectedIdea(checkInIdea); }}>View in Notes &amp; Ideas <ArrowUpRight size={14}/></button><button type="button" className="button button-dark" onClick={() => void saveCheckIn()} disabled={checkInSaving || checkInSaved}>{checkInSaving ? "Saving…" : checkInSaved ? "Progress saved" : checkInSaveError ? "Try saving again" : "Save progress"} {!checkInSaving && <Check size={14}/>}</button></div>{checkInSaved && <p className="checkin-saved" role="status"><Check size={14}/> {nextStepDraft.trim() ? "Progress saved. Your next step is in To-do." : "Progress saved."}</p>}</footer>
+        <footer className="checkin-footer"><div className="proactive-modal-actions"><button type="button" className="button button-outline-light" onClick={() => { setProactiveOpen(false); setView("inbox"); setSelectedIdea(checkInIdea); }}>View in Notes <ArrowUpRight size={14}/></button><button type="button" className="button button-dark" onClick={() => void saveCheckIn()} disabled={checkInSaving || checkInSaved}>{checkInSaving ? "Saving…" : checkInSaved ? "Progress saved" : checkInSaveError ? "Try saving again" : "Save progress"} {!checkInSaving && <Check size={14}/>}</button></div>{checkInSaved && <p className="checkin-saved" role="status"><Check size={14}/> {nextStepDraft.trim() ? "Progress saved. Your next step is in To-do." : "Progress saved."}</p>}</footer>
       </> : null}
     </section></div>}
     </>}

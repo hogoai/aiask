@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { metered, refuseUsage } from "../../../../lib/ai/usage";
 import { AIConfigurationError, AIProviderError, extractWorkMemoryWithOpenAI } from "../../../../lib/ai/openai";
 import { isSupabaseConfigured } from "../../../../lib/supabase/config";
 import { createClient } from "../../../../lib/supabase/server";
@@ -54,7 +55,7 @@ function consumeRateLimit(userId: string) {
   return { allowed: true, retryAfter: 0 };
 }
 
-export async function POST(request: NextRequest) {
+async function extract(request: NextRequest) {
   if (!isSupabaseConfigured()) return jsonError(503, "auth_not_configured", "Connect Supabase before extracting Work Memory.");
   if (!request.headers.get("content-type")?.toLowerCase().includes("application/json")) {
     return jsonError(415, "content_type_required", "Send this request as JSON.");
@@ -83,10 +84,10 @@ export async function POST(request: NextRequest) {
     || typeof body.expectedUserId !== "string") {
     return jsonError(400, "invalid_request", `Provide a Memo with up to ${MAX_MEMO_CHARACTERS} characters.`);
   }
-  if (body.expectedUserId !== userId) return jsonError(409, "account_changed", "Reopen Notes & Ideas after changing accounts.");
+  if (body.expectedUserId !== userId) return jsonError(409, "account_changed", "Reopen Notes after changing accounts.");
 
-  const limit = consumeRateLimit(userId);
-  if (!limit.allowed) return jsonError(429, "rate_limited", "You've reached the current Work Memory extraction limit. Try again later.", { "Retry-After": String(limit.retryAfter) });
+  const refused = await refuseUsage(await createClient(), "work_memory", () => consumeRateLimit(userId));
+  if (refused) return jsonError(refused.status, refused.code, refused.message, refused.retryAfter ? { "Retry-After": String(refused.retryAfter) } : undefined);
 
   const startedAt = Date.now();
   try {
@@ -118,3 +119,5 @@ export async function POST(request: NextRequest) {
     return jsonError(500, "unexpected_error", "Work Memory could not be extracted right now. Try again.");
   }
 }
+
+export const POST = metered(extract);

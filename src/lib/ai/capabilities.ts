@@ -95,13 +95,13 @@ export const capabilities: Record<string, Definition> = {
   "To-do": { benefit: ["Prioritize tasks and review unfinished work.", "排列优先级，回顾未完成任务。", "Aufgaben priorisieren und offene Punkte prüfen."],
     match: taskIntent, source: "tasks", aiSuggestions: true, confirmation: true, inApp: true,
     description: "Home can preview a task or reminder for explicit confirmation. Open To-do, edit an open task, choose a future Reminder time and save. Use an existing linked task instead of creating a duplicate." },
-  "Notes & Ideas": { benefit: ["Capture thoughts and photos privately.", "随手保存想法和照片。", "Gedanken und Fotos privat festhalten."],
+  "Notes": { benefit: ["Capture thoughts and photos privately.", "随手保存想法和照片。", "Gedanken und Fotos privat festhalten."],
     match: /notes?|ideas?|笔记|想法|灵感/i, source: "notes", aiSuggestions: true, confirmation: true, inApp: false,
-    description: "Save text and photos privately in signed-in Quick Capture. Only the selected note photo can be shared by explicit opt-in. Use File for private Letters & Documents. Demo saves text locally." },
+    description: "Save text and photos privately in signed-in Quick Capture. Only the selected note photo can be shared by explicit opt-in. Use File to save to your private Files. Demo saves text locally." },
   Workspace: { benefit: ["Enable AI Data Access in Settings for relevant records automatically.", "在 Settings 开启 AI Data Access，自动结合相关记录。", "Mit AI Data Access in Settings passende Daten automatisch berücksichtigen."],
     match: /workspace|overview|工作区|工作空间/i, aiSuggestions: true, confirmation: true, inApp: false,
     description: "Overview of ideas, tasks, calendar and progress in the personal Workspace." },
-  "Letters & Documents": { benefit: ["Share a file to find obligations and deadlines.", "授权分析信件，找出义务和期限。", "Freigegebene Briefe auf Pflichten und Fristen prüfen."],
+  "Files": { benefit: ["Share a file to find obligations and deadlines.", "授权分析信件，找出义务和期限。", "Freigegebene Briefe auf Pflichten und Fristen prüfen."],
     match: /documents?|letters?|信件|文档|文件/i, source: "document", aiSuggestions: true, confirmation: true, inApp: false,
     description: "Private documents. Only an explicitly selected file can be analyzed with DeepSeek. PDF coverage is limited to four pages per request. Review links to tasks or events before saving." },
   Spreadsheets: { benefit: ["Create, edit and download validated XLSX workbooks. Export a conversation table or authorized invoice analysis, and retrieve saved versions. A file is available only after generation and saving succeed.",
@@ -168,7 +168,7 @@ export function capabilityInstructions(message: string, context?: AIASKContext) 
   const vision = capabilities["Vision-First"].match.test(message);
   const selected = systemCapabilities(context).filter(item => (item.name !== "Spreadsheets" || spreadsheetUIEnabled()) &&
     (overview || capabilities[item.name].match.test(message)
-    || (vision && item.name === "Letters & Documents")
+    || (vision && item.name === "Files")
     || (reminder && ["To-do", "Calendar", "Proactive Insights"].includes(item.name))));
   if (!selected.length) return "";
   return [

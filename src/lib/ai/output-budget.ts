@@ -1,4 +1,5 @@
 import type { ModelUsage } from "./contracts";
+import { recordModelCall } from "./usage";
 
 const budgets = {
   chat: [2048, 4096],
@@ -36,6 +37,7 @@ class Attempt {
   }
 
   decoded(payload: unknown, finish: unknown) {
+    recordModelCall(payload);
     const usage = record(record(payload).usage);
     this.usage = {
       inputTokens: count(usage.prompt_tokens ?? usage.input_tokens),

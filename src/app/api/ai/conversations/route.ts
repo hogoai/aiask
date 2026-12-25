@@ -43,7 +43,7 @@ export async function GET(request: NextRequest) {
     || notesContext === "AIASK context scope: authorized personal Workspace Notes."
   );
   if (notesContext && (!supportedNotesContext || notesContext.length > 180)) {
-    return jsonError(400, "invalid_notes_context", "Choose a valid Notes & Ideas conversation context.");
+    return jsonError(400, "invalid_notes_context", "Choose a valid Notes conversation context.");
   }
   const storedRole = role ? partnerRoleToStoredId(role) : null;
   const select = "id,title,idea_id,project_id,partner_role,is_favorite,created_at,updated_at";

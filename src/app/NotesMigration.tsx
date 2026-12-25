@@ -129,7 +129,7 @@ export default function NotesMigration({ userId, onImported }: { userId: string;
       <div className="notes-migration-icon"><ShieldCheck size={17}/></div>
       <div className="notes-migration-copy">
       <b>{!previewReady && loading ? "Checking local notes for previous imports…" : pending.length > 0 ? `${pending.length} local note${pending.length === 1 ? "" : "s"} found in this browser` : preview.invalidCount > 0 ? "Some browser records need review" : "Local browser notes already imported"}</b>
-        <span>Browser notes stay separate from your cloud Notes &amp; Ideas until you review and confirm an import.</span>
+        <span>Browser notes stay separate from your cloud Notes until you review and confirm an import.</span>
       </div>
       <button type="button" className="notes-migration-open" onClick={() => { setOpen(true); setError(""); }}>
         Review local notes <ArrowRight size={14}/>

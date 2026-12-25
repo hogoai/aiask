@@ -17,7 +17,7 @@ function request(overrides = {}) {
     notesChat: true,
     partnerRole: "guide",
     userMessage: "Summarize the notes.",
-    originalIdea: "Current Notes & Ideas view (2 records)",
+    originalIdea: "Current Notes view (2 records)",
     perspectiveContext: JSON.stringify({ scope: "Current View", recordCount: 2, records: [{ id: "note-a", text: "First note" }, { id: "note-b", text: "Second note" }] }),
     history: [{ role: "user", content: "Summarize the notes." }],
     notesContextKey: "current-view-2-abc123",

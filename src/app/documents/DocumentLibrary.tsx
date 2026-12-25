@@ -235,7 +235,7 @@ export default function DocumentLibrary({
         if (active) {
           setUserId(null);
           setDocuments([]);
-          setError(errorMessage(loadError, "Your private document library could not be loaded."));
+          setError(errorMessage(loadError, "Your files could not be loaded."));
         }
       } finally {
         if (active) { setAccountReady(true); setLoading(false); }
@@ -309,7 +309,7 @@ export default function DocumentLibrary({
       if (cameraInput.current) cameraInput.current.value = "";
       if (galleryInput.current) galleryInput.current.value = "";
       setCaptureOpen(false);
-      setNotice(total > 1 ? `Saved ${total} files to your private Letters & Documents library.` : "Saved to your private Letters & Documents library.");
+      setNotice(total > 1 ? `Saved ${total} files to your private Files.` : "Saved to your private Files.");
     } catch (saveError) {
       setError((saved ? `${saved} of ${total} files were saved. Save again to continue with the rest. ` : "") + errorMessage(saveError, "This capture could not be saved."));
     } finally {
@@ -510,12 +510,12 @@ export default function DocumentLibrary({
   return <main className="documents-page wrap" translate="no">
     <button className="planner-back" type="button" onClick={() => router.push(userId ? "/home" : "/")}><ArrowLeft size={14}/> Home</button>
     <header className="documents-heading">
-      <div><div className="section-kicker">PRIVATE FILES, READY WHEN YOU NEED THEM</div><h1>Letters &amp; <em>Documents.</em></h1><p>Save a letter, document, or note. Scan and explain it only when you choose. Files that AIASK creates for you are kept here too.</p></div>
+      <div><div className="section-kicker">PRIVATE FILES, READY WHEN YOU NEED THEM</div><h1>Files<em>.</em></h1><p>Save a letter, document, or note. Scan and explain it only when you choose. Files that AIASK creates for you are kept here too.</p></div>
       <button type="button" className="button button-dark" onClick={() => { setError(""); setCaptureOpen(true); }} disabled={!userId || userId !== ownerId}><ImagePlus size={15}/> Quick Capture</button>
     </header>
 
     {!isSupabaseConfigured() && <div className="documents-message" role="status">Connect Supabase to enable private document storage. Documents are not saved in this browser.</div>}
-    {isSupabaseConfigured() && accountReady && !userId && !error && <div className="documents-message" role="status">Sign in to open your private document library.</div>}
+    {isSupabaseConfigured() && accountReady && !userId && !error && <div className="documents-message" role="status">Sign in to open your files.</div>}
     {notice && <div className="documents-message success" role="status"><Check size={15}/>{notice}<button type="button" onClick={() => setNotice("")} aria-label="Dismiss"><X size={14}/></button></div>}
     {error && <div className="documents-message error" role="alert">{error}<button type="button" onClick={() => setError("")} aria-label="Dismiss"><X size={14}/></button></div>}
 

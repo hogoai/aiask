@@ -4,16 +4,6 @@
   gap: 8px;
 }
 
-.shared-site-nav .nav-links {
-  gap: clamp(6px, 0.65vw, 10px);
-  white-space: normal;
-}
-
-.shared-site-nav .nav-links a[aria-current="page"]:not(.nav-cta) {
-  color: var(--deep);
-  font-weight: 700;
-}
-
 .shared-site-nav .nav-links .nav-cta {
   gap: 6px;
   padding: 8px 9px;
