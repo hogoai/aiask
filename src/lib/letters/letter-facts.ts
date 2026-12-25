@@ -25,7 +25,18 @@ export const LETTER_CHECK = [
   "If the request names a topic but grounds holds no facts about it, a placeholder for them fulfils that part. The amount, dates, names and numbers of the letter are never unsupported.",
 ].join(" ");
 
-const plain = (text: string) => text.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+/** Letters and digits only, but marks between two digits stay: 1.12. is not 11.2., and 12,50 is not 1250. */
+const plain = (text: string) => text.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, (mark, at: number, all: string) =>
+  /\d/.test(all[at - 1] ?? "") && /\d/.test(all[at + mark.length] ?? "") ? mark.trim() || " " : "");
+/** The passage as a whole. Part of a longer number is a different number. */
+function holds(known: string, proof: string) {
+  for (let at = known.indexOf(proof); at >= 0; at = known.indexOf(proof, at + 1)) {
+    const before = /^\d/.test(proof) && /\d[.,/-]?$/.test(known.slice(Math.max(0, at - 2), at));
+    const after = /\d$/.test(proof) && /^[.,/-]?\d/.test(known.slice(at + proof.length, at + proof.length + 2));
+    if (!before && !after) return true;
+  }
+  return false;
+}
 const text = (value: unknown) => typeof value === "string" ? value.trim() : "";
 const figures = (value: string) => value.match(/\d[\d.,/-]*\d|\d/g) ?? [];
 
@@ -38,7 +49,7 @@ export function unprovenClaims(value: unknown, grounds: string): UnsupportedStat
     const { quote, source, replacement, about } = item as Record<string, unknown>;
     const sentence = text(quote);
     const proof = plain(text(source));
-    if (sentence.length < 4 || (proof.length >= 4 && known.includes(proof))) return [];
+    if (sentence.length < 4 || (proof.length >= 4 && holds(known, proof))) return [];
     const next = text(replacement);
     // Without a placeholder the new sentence could still hold the claim.
     return [{ quote: sentence, about: text(about).replace(/\s+/g, " ").slice(0, 200) || sentence.slice(0, 200), replacement: /\[[^[\]\n]{2,160}\]/.test(next) ? next : "", fact: true }];
