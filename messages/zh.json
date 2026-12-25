@@ -1815,6 +1815,7 @@
     "chooseReply": "请先选择想怎么回，选好后才会起草。",
     "otherReply": "草稿在下面。想换一种回法，可以在这里选：",
     "replyOptional": "不需要回信。如果想回，可以选：",
+    "received": "{option}。我在{date}收到这封信。",
     "noReply": "不需要回信。",
     "sent": "我已寄出",
     "followAsk": "要在 {date} 提醒你查看对方有没有回复吗？",

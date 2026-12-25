@@ -20,7 +20,7 @@ import { classifySlidesIntent, isSlideSnapshot, type SlideSnapshot } from "../..
 import { classifyAnalysisIntent, isAnalysisSnapshot, type AnalysisSnapshot } from "../../lib/analysis/analysis-contracts";
 import { classifyEmailIntent, isEmailSnapshot, type EmailContent, type EmailSnapshot } from "../../lib/email/email-contracts";
 import { settleEmailEdits } from "../../lib/email/email-client";
-import { isLetterSnapshot, type LetterSnapshot } from "../../lib/letters/letter-contracts";
+import { draftsAlone, isLetterSnapshot, type LetterSnapshot } from "../../lib/letters/letter-contracts";
 
 export type Source = File | DocumentRecord;
 type Message = { role: "user" | "assistant"; content: string; detail?: string; receipt?: string; sourceDocuments?: Array<{ id: string; title: string }>; plan?: DraftPlan; wordDocument?: WordSnapshot; slideDeck?: SlideSnapshot; dataAnalysis?: AnalysisSnapshot; emailDraft?: EmailSnapshot; letter?: LetterSnapshot; letterConversationId?: string; automatic?: boolean; spreadsheetPreview?: SpreadsheetPreview; spreadsheetConversationId?: string; spreadsheetArtifactReference?: SpreadsheetArtifactReference; requestMessageId?: string };
@@ -178,8 +178,8 @@ export function useConversation(owner: string | null) {
         perspective: result.result ? JSON.stringify(result.result) : turn.thread?.perspective ?? "" };
       setThread(current);
       const letter = result.saved === true && isLetterSnapshot(payload.letter) ? payload.letter : undefined;
-      // The usual answer is drafted at once. With legal consequences the user decides first what to say.
-      if (letter?.reply.needed && !letter.legal) next = replyTurn(letter, letter.reply.options[0], turn.role, current);
+      // An answer that commits the user to nothing is drafted at once. Otherwise the user decides first what to say.
+      if (letter && draftsAlone(letter)) next = replyTurn(letter, letter.reply.options[0], turn.role, current);
       const proposal = payload.proposal;
       const plan = draftPlanFromProposal(proposal, turn.requestId, id, linked);
       const style = presentationFor(turn.text, { introduction: result.model === "aiask-registry", action: !!plan, document: !!doc });

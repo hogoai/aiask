@@ -9,7 +9,7 @@ import { saveConfirmedPlan } from "../../lib/ai/confirmed-plan";
 import { checkPlan, type DraftPlan } from "../../lib/ai/plan";
 import { localClock } from "../../lib/ai/temporal";
 import { saveToDevice } from "../../lib/documents/save-to-device";
-import { addPeriod, calendarFile, deadlineDate, isDay, isWeekend, suggestReminder, type LetterSnapshot } from "../../lib/letters/letter-contracts";
+import { addPeriod, calendarFile, deadlineDate, draftsAlone, isDay, isWeekend, suggestReminder, type LetterSnapshot } from "../../lib/letters/letter-contracts";
 import type { useCloudTasks } from "../../lib/tasks/client";
 
 type Entries = { receipt?: string; deadline?: string; title?: string; remind?: string; time?: string; sent?: boolean; saved?: boolean; followed?: boolean };
@@ -91,8 +91,8 @@ export default function LetterCard({ letter, conversation, owner, tasks, busy, a
     <h3>{t("reply")}</h3>
     {letter.reply.reason && <p>{letter.reply.reason}</p>}
     {letter.reply.options.length > 0 ? <>
-      <p className="ch-export-note">{t(answered ? "otherReply" : !letter.reply.needed ? "replyOptional" : busy && !letter.legal ? "replyComes" : "chooseReply")}</p>
-      <div className="ch-letter-options">{letter.reply.options.map(option => <button key={option} disabled={busy} onClick={() => answer(option)}>{option}</button>)}</div>
+      <p className="ch-export-note">{t(answered ? "otherReply" : !letter.reply.needed ? "replyOptional" : busy && draftsAlone(letter) ? "replyComes" : "chooseReply")}</p>
+      <div className="ch-letter-options">{letter.reply.options.map(option => <button key={option} disabled={busy} onClick={() => answer(asksReceipt && receipt ? t("received", { option, date: writtenDate(receipt, locale) }) : option)}>{option}</button>)}</div>
     </> : !letter.reply.reason && <p>{t("noReply")}</p>}
     {followed ? <p role="status">{t("followSaved")}</p> : entries.sent ? <div className="ch-letter-options">
       <p>{t("followAsk", { date: writtenDate(followDate, locale) })}</p>

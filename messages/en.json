@@ -1815,6 +1815,7 @@
     "chooseReply": "Choose what you want to answer. Only then is a draft written.",
     "otherReply": "The draft is below. For a different answer, choose here:",
     "replyOptional": "You do not have to answer. If you want to:",
+    "received": "{option}. I received the letter on {date}.",
     "noReply": "No answer is needed.",
     "sent": "I have sent the answer",
     "followAsk": "Remind you on {date} to check whether they answered?",
