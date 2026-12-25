@@ -75,7 +75,7 @@ Module._load = function (request, ...args) {
   if (request.endsWith("/ai/workspace-context")) return { AIWorkspaceContextError: class extends Error {},
     buildAuthenticatedAIWorkspaceContext: async () => ({ snapshot: undefined, proactiveEnabled: false, receipt: undefined }) };
   if (request.endsWith("/vision")) return { ...load.call(this, request, ...args),
-    readPrivateSource: async (_client, _owner, id) => { reads.push({ id }); return originals.get(id); } };
+    readPrivateSource: async (_client, _owner, id, question) => { reads.push({ id, question }); return originals.get(id); } };
   return load.call(this, request, ...args);
 };
 const { POST } = require("../src/app/api/ai/run/route.ts");
@@ -194,6 +194,18 @@ test("one picture stays known in the following messages", async t => {
   reads.length = 0;
   await send("这张图片呀", first.conversationId);
   assert.equal(reads.length, 0, "without AI Data Access the file stays closed");
+});
+
+test("a page named in a later question about one file is the page that is read", async t => {
+  const id = store("Scan", "Seite fünf: Frist 14 Tage");
+  originals.get(id).parts[0].label = "Page 5/8";
+  model(t, "Die Frist beträgt 14 Tage.");
+  const first = described(id, "Ein Scan mit acht Seiten.");
+  const result = await (await send("Describe page 5 of the scan", first.conversationId)).json();
+  assert.match(result.answer, /14 Tage/, JSON.stringify(result));
+  assert.doesNotMatch(result.answer, /only the beginning/);
+  assert.equal(reads.length, 1);
+  assert.match(reads[0].question, /page 5/);
 });
 
 test("a poster of the discussed picture is a Word file made from the original", async t => {
