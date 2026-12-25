@@ -77,6 +77,7 @@ Module._load = function (request, ...args) {
 };
 const { POST } = require("../src/app/api/ai/run/route.ts");
 const { addPeriod, asksAboutLetter, calendarFile, datesIn, deadlineDate, draftsAlone, isLetterSnapshot, settleDeadline, suggestReminder } = require("../src/lib/letters/letter-contracts.ts");
+const { unprovenClaims } = require("../src/lib/letters/letter-facts.ts");
 Module._load = load;
 if (loader) require.extensions[".ts"] = loader;
 else delete require.extensions[".ts"];
@@ -230,6 +231,18 @@ test("An answer holds no fact that nobody supplied", async t => {
   // What the user wrote may be said.
   const told = await (await send(ask + "。当时价格牌就放在橱窗里", conversationId, headers(letter.id))).json();
   assert.match(text(told), /Die Preise waren im Schaufenster ausgezeichnet\./);
+});
+
+test("A source with other figures proves nothing", () => {
+  const open = (source, grounds) => unprovenClaims({ claims: [{ quote: "Ich habe bezahlt.", source, replacement: "", about: "Zahlung" }] }, grounds).length;
+  assert.equal(open("Ich habe am 11.2.2027 bezahlt.", "Ich habe am 1.12.2027 bezahlt."), 1);
+  assert.equal(open("bezahlt habe ich 1250 EUR", "Bezahlt habe ich 12,50 EUR."), 1);
+  assert.equal(open("bezahlt habe ich 120", "Bezahlt habe ich 1200 EUR."), 1);
+  assert.equal(open("bezahlt habe ich 120", "Bezahlt habe ich 120,50 EUR."), 1);
+  assert.equal(open("ich habe am  1.12.2027 bezahlt", "Hallo, „Ich habe am 1.12.2027 bezahlt!“"), 0);
+  assert.equal(open("我在2026年12月21日收到", "你好。我在 2026年12月21日 收到这封信。"), 0);
+  assert.equal(open("", "Ich habe bezahlt."), 1);
+  assert.equal(unprovenClaims({}, "x"), null);
 });
 
 test("The answer belongs to the letter whose card was used", async t => {
