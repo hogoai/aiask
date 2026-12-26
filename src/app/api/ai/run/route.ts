@@ -308,9 +308,12 @@ async function answer(request: NextRequest) {
     if (error) return jsonError(503, "records_unavailable", "Could not verify the previous request.");
     const results = (earlier ?? []).filter(message => message.role === "assistant").map(message => message.metadata as Record<string, unknown> | null);
     // A draft that already exists is changed, not written a second time.
-    const newest = results.find(metadata => metadata?.letter || metadata?.wordDocument || metadata?.emailDraft);
-    const letter = newest?.letter;
-    if (isLetterSnapshot(letter)) {
+    const at = results.findIndex(metadata => metadata?.letter || metadata?.wordDocument || metadata?.emailDraft);
+    const letter = at < 0 ? undefined : results[at]?.letter;
+    // A file read after the letter is what the user talks about now. A question about the letter itself changes nothing.
+    const otherFile = results.slice(0, at < 0 ? undefined : at).some(metadata => typeof metadata?.sourceDocumentId === "string" && !(isLetterSnapshot(letter) &&
+      (metadata.sourceDocumentId === letter.documentId || Array.isArray(metadata.sourceDocumentIds) && metadata.sourceDocumentIds.includes(letter.documentId))));
+    if (isLetterSnapshot(letter) && !otherFile) {
       const open = leavesAnswerOpen(question);
       if (open && letter.reply.options.length && !draftsAlone(letter)) openLetter = letter;
       else {
@@ -318,7 +321,7 @@ async function answer(request: NextRequest) {
         letterReply = /邮件|\be-?mail/iu.test(question) ? "email" : /\b(?:word|docx|pdf)\b|打印|\b(?:print|drucken)\b/iu.test(question) || !letter.email ? "word" : "email";
         if (open && letter.reply.options.length) letterQuestion = question + "\n" + letter.reply.options[0];
       }
-    } else repliesToFile = !newest && results.some(metadata => typeof metadata?.sourceDocumentId === "string");
+    } else repliesToFile = otherFile;
   }
   // "Send this PDF to a@b.de" is about an email with a finished file, not about making one.
   const sending = wordChat && !letterReply && sendsFile(question);
