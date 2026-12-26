@@ -1989,18 +1989,7 @@ function HomeContent() {
     {(view === "calendar" || view === "todos") && <TaskCreationBridge workspaceData={unifiedData} />}
     {(view === "calendar" || view === "todos") && visibleStorageError && <div className="storage-error" role="alert">{say(visibleStorageError)}</div>}
 
-    {view === "documents" ? <DocumentLibrary key={`${workflowOwnerId ?? workflowAccount.status}:${searchParams.get("captureDocument") === "1" ? "capture" : "library"}`} openCapture={searchParams.get("captureDocument") === "1"} openDocumentId={searchParams.get("documentId") ?? undefined} initialFilter={searchParams.get("files") === "created" ? "created" : "all"} ownerId={workflowOwnerId} authState={workflowAccount.status} onContinueCalendarDraft={draft => {
-      clearCalendarDraftHandoff();
-      setEventTitleState(draft.title);
-      setEventDescriptionState(draft.description);
-      setEventSourceDocumentState(draft.sourceDocument);
-      setEventDateState("");
-      setEventTimeState("");
-      setEventReminderAtState("");
-      setEventIdeaIdState("");
-      setPlannerNotice(tx("planner.reviewEvent", { title: draft.sourceDocument.title }));
-      router.push("/?view=calendar");
-    }} /> : view === "inbox" ? (
+    {view === "documents" ? <DocumentLibrary key={`${workflowOwnerId ?? workflowAccount.status}:${searchParams.get("captureDocument") === "1" ? "capture" : "library"}`} openCapture={searchParams.get("captureDocument") === "1"} openDocumentId={searchParams.get("documentId") ?? undefined} initialFilter={searchParams.get("files") === "created" ? "created" : "all"} ownerId={workflowOwnerId} authState={workflowAccount.status} /> : view === "inbox" ? (
       <section className="idea-box wrap notes-page">
         <div className="notes-page-heading"><div><h1>{tx("notes.title")}</h1><p>{tx("notes.lead")}</p></div>
           {workflowOwnerId && ideas.length > 0 && <Link className="notes-ask-all" href="/home?ask=notes"><MessageCircleQuestion size={16}/>{tx("notes.askAll")}</Link>}</div>

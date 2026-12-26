@@ -4,11 +4,12 @@ import { useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useInterfaceText } from "../../i18n/client";
 import { dateLocales } from "../../i18n/config";
-import { ArrowRight, Download, FileSpreadsheet, FileText, LoaderCircle, MessageCircle, Pencil, Presentation, Trash2, X } from "lucide-react";
+import { Download, FileSpreadsheet, FileText, LoaderCircle, MessageCircle, Pencil, Presentation, Trash2, X } from "lucide-react";
 import { openGeneratedFile } from "../../lib/documents/generated-files-client";
 import { saveToDevice } from "../../lib/documents/save-to-device";
 import { GENERATED_FILE_LABELS, GENERATED_FILE_MIME_TYPES, MAX_GENERATED_FILE_TITLE, type GeneratedFile, type GeneratedFileGroup } from "../../lib/documents/generated-file-types";
 import type { SlideDeck } from "../../lib/documents/slides-contracts";
+import FileMenu from "./FileMenu";
 import OfficeDocumentPreview from "./OfficeDocumentPreview";
 import SlidesView from "./SlidesView";
 
@@ -67,24 +68,26 @@ export default function GeneratedFileItem({ group, onDelete, onRename }: {
   }
 
   return <article className="document-item">
-    <button type="button" className="document-open" onClick={() => void open()} aria-label={tx("created.preview", { title: latest.title })} disabled={Boolean(busy)}>
-      <span className="document-icon">{busy === "preview" ? <LoaderCircle className="documents-spinner" size={18}/> : latest.kind === "xlsx" ? <FileSpreadsheet size={18}/> : latest.kind === "pptx" ? <Presentation size={18}/> : <FileText size={18}/>}</span>
-      <span className="document-copy"><strong>{latest.title}</strong>
-        <span>{tx("created.meta", { type: label, date: dateFormat.format(new Date(latest.createdAt)), version: versions.length > 1 ? tx("created.version", { number: latest.version }) : "" })}</span>
-        <small>{size(latest.byteSize)}{latest.sourceLabel ? tx("created.from", { source: latest.sourceLabel }) : ""}</small></span>
-      <ArrowRight size={15} aria-hidden="true" />
-    </button>
+    <div className="document-row">
+      <button type="button" className="document-open" onClick={() => void open()} aria-label={tx("created.preview", { title: latest.title })} disabled={Boolean(busy)}>
+        <span className="document-icon">{busy === "preview" ? <LoaderCircle className="documents-spinner" size={18}/> : latest.kind === "xlsx" ? <FileSpreadsheet size={18}/> : latest.kind === "pptx" ? <Presentation size={18}/> : <FileText size={18}/>}</span>
+        <span className="document-copy"><strong>{latest.title}</strong>
+          <span>{tx("created.meta", { type: label, date: dateFormat.format(new Date(latest.createdAt)), version: versions.length > 1 ? tx("created.version", { number: latest.version }) : "" })} · {size(latest.byteSize)}{latest.sourceLabel ? tx("created.from", { source: latest.sourceLabel }) : ""}</span></span>
+      </button>
+      <div className="document-actions">
+        <button type="button" onClick={() => void download(latest)} disabled={Boolean(busy)} aria-label={tx("created.downloadAs", { type: label }) + ": " + latest.title}><Download size={15}/><span>{busy === latest.id ? tx("created.preparing") : tx("created.download")}</span></button>
+        <FileMenu label={tx("files.moreFor", { title: latest.title })}>
+          {latest.conversationId && <Link href={`/home?conversationId=${encodeURIComponent(latest.conversationId)}`}><MessageCircle size={15}/>{tx("created.continueChat")}</Link>}
+          <button type="button" onClick={() => { setError(""); setName(latest.title); }} disabled={Boolean(busy)}><Pencil size={15}/>{tx("created.rename")}</button>
+          <button type="button" className="document-delete" onClick={remove} disabled={Boolean(busy)}><Trash2 size={15}/>{busy === "delete" ? tx("created.deleting") : tx("common.delete")}</button>
+        </FileMenu>
+      </div>
+    </div>
     {name !== undefined && <form className="generated-rename" onSubmit={rename} onKeyDown={event => { if (event.key === "Escape" && !busy) setName(undefined); }}>
       <input value={name} onChange={event => setName(event.target.value)} maxLength={MAX_GENERATED_FILE_TITLE} aria-label={tx("created.newName", { title: latest.title })} autoFocus onFocus={event => event.target.select()} disabled={Boolean(busy)}/>
       <button type="submit" disabled={Boolean(busy) || !name.trim()}>{busy === "rename" ? tx("common.saving") : tx("common.save")}</button>
       <button type="button" onClick={() => setName(undefined)} disabled={Boolean(busy)}>{tx("common.cancel")}</button>
     </form>}
-    <div className="document-actions">
-      <button type="button" onClick={() => void download(latest)} disabled={Boolean(busy)}><Download size={13}/><span>{busy === latest.id ? tx("created.preparing") : tx("created.downloadAs", { type: label })}</span></button>
-      {latest.conversationId && <Link href={`/home?conversationId=${encodeURIComponent(latest.conversationId)}`}><MessageCircle size={13}/><span>{tx("created.continueChat")}</span></Link>}
-      {name === undefined && <button type="button" onClick={() => { setError(""); setName(latest.title); }} disabled={Boolean(busy)}><Pencil size={13}/><span>{tx("created.rename")}</span></button>}
-      <button type="button" className="document-delete" onClick={remove} disabled={Boolean(busy)}><Trash2 size={13}/><span>{busy === "delete" ? tx("created.deleting") : tx("common.delete")}</span></button>
-    </div>
     {versions.length > 1 && <details className="generated-versions"><summary>{tx("created.earlier", { count: versions.length - 1 })}</summary>
       <ul>{versions.slice(1).map(file => <li key={file.id}><span>{tx("created.versionLine", { number: file.version, date: dateFormat.format(new Date(file.createdAt)), size: size(file.byteSize) })}</span>
         <button type="button" onClick={() => void download(file)} disabled={Boolean(busy)} aria-label={tx("created.downloadVersion", { number: file.version, title: latest.title })}>{busy === file.id ? tx("created.preparing") : tx("created.download")}</button></li>)}</ul>
