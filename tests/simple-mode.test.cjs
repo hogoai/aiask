@@ -56,7 +56,7 @@ test("multiple intents are synthesized in one provider call, without changing th
 
 test("the English UI copy is plain text", () => {
   const en = require("../messages/en.json").simple;
-  assert.equal(en.forward, "AI that helps you move forward.");
+  assert.equal(en.forward, "Keep every deadline.");
   for (const value of Object.values(en)) assert.doesNotMatch(value, /<[^>]+>/);
 });
 

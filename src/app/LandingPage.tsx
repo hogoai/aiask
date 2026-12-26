@@ -10,12 +10,14 @@ import TourExperience from "./tour/TourExperience";
 import { tourUrl, type TourView } from "./tour/tour-data";
 import {
   ArrowDown, ArrowRight, ArrowUpRight, BrainCircuit, CalendarDays, ChartNoAxesCombined,
-  CheckCheck, Compass, FileText, Lightbulb, ListTodo, MessageCircleQuestion, MessageSquare, Sparkles,
+  CheckCheck, Compass, FileText, Lightbulb, ListTodo, MailOpen, MessageCircleQuestion, MessageSquare, Sparkles,
 } from "lucide-react";
 import type { HomeView } from "../lib/home-navigation";
 import { PARTNER_ROLE_ID } from "../lib/ai/contracts";
 import ProactiveWorkflow from "./ProactiveWorkflow";
 import "./landing.css";
+
+const letterSteps = ["about.step1", "about.step2", "about.step3", "about.step4", "about.step5", "about.step6"] as const;
 
 type LandingPageProps = {
   onOpenView: (view: HomeView) => void;
@@ -23,10 +25,10 @@ type LandingPageProps = {
 };
 
 const tools = [
+  { view: "documents", icon: FileText },
   { view: "calendar", icon: CalendarDays },
   { view: "todos", icon: ListTodo },
   { view: "inbox", icon: Lightbulb },
-  { view: "documents", icon: FileText },
 ] as const;
 
 const teamPartners = [
@@ -68,11 +70,18 @@ export default function LandingPage({ onOpenView, capture }: LandingPageProps) {
           <a className="lp-button lp-button-secondary" href="#tools">{t("explore")} <ArrowDown size={15} /></a>
         </div>
         <ul className="lp-highlights" aria-label={more("landing.capabilities")}>
-          <li><MessageCircleQuestion size={14} aria-hidden="true" />{t("questions")}</li>
-          <li><CheckCheck size={14} aria-hidden="true" />{t("daily")}</li>
-          <li><ArrowUpRight size={14} aria-hidden="true" />{t("follow")}</li>
+          <li><MailOpen size={14} aria-hidden="true" />{t("questions")}</li>
+          <li><CalendarDays size={14} aria-hidden="true" />{t("daily")}</li>
+          <li><FileText size={14} aria-hidden="true" />{t("follow")}</li>
         </ul>
         <Link className="lp-workspace-hero-link" href={workspaceUrl}>{t("open")} <ArrowRight size={14} aria-hidden="true" /></Link>
+      </div>
+    </section>
+
+    <section className="lp-section" aria-labelledby="lp-steps-title">
+      <div className="lp-container">
+        <div className="lp-section-heading"><h2 id="lp-steps-title">{t("stepsTitle")}</h2><p>{t("stepsText")}</p></div>
+        <ol className="lp-steps">{letterSteps.map((step, index) => <li key={step}><span aria-hidden="true">{index + 1}</span>{more(step)}</li>)}</ol>
       </div>
     </section>
 

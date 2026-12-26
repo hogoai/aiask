@@ -26,6 +26,16 @@ export async function listPrivateDocuments(expectedUserId: string): Promise<Docu
   return (data ?? []) as DocumentRecord[];
 }
 
+/** Only the title of an upload can change. The database refuses everything else. */
+export async function renamePrivateDocument(expectedUserId: string, id: string, title: string) {
+  const client = createClient();
+  await assertOwner(client, expectedUserId);
+  const { data, error } = await client.from("documents").update({ title }).eq("user_id", expectedUserId).eq("id", id).select("title").maybeSingle();
+  if (error) throw error;
+  if (!data) throw new Error("No file was renamed.");
+  return data.title as string;
+}
+
 /** Workspace gets safe, useful metadata only; note text and storage paths stay in the library. */
 export async function listPrivateDocumentSummaries(expectedUserId: string): Promise<DocumentSummary[]> {
   const client = createClient();
