@@ -362,7 +362,9 @@ test("The buttons for a file lead to the letter card and to Excel", () => {
 const { decidingWords, decisionGuard, named } = require("../src/lib/letters/letter-decisions.ts");
 test("Only the user's words name a decision", () => {
   const cases = { "写回信，说我需要更多时间": [], "对罚款提出异议": ["object", "refuse"], "不要提出异议，只要更多时间": [], "请求延长异议期限": [], "我需要时间考虑是否提出异议": [],
-    "接受罚款并支付 120 EUR": ["agree", "pay"], "不同意涨租": ["object", "refuse"], "Ich bin nicht gefahren und lege Einspruch ein": ["object", "refuse"], "Bitte um mehr Zeit, um einen Einspruch zu prüfen": [], "Ask for more time": [] };
+    "接受罚款并支付 120 EUR": ["agree", "pay"], "不同意涨租": ["object", "refuse"], "Ich bin nicht gefahren und lege Einspruch ein": ["object", "refuse"], "Bitte um mehr Zeit, um einen Einspruch zu prüfen": [], "Ask for more time": [],
+    "Schreib eine Antwort: Ich akzeptiere die Forderung nicht.": ["object", "refuse"], "Der Mieterhöhung stimme ich nicht zu": ["object", "refuse"], "Ich zahle das nicht": ["object", "refuse"], "我不会付款": ["object", "refuse"], "I cannot accept the claim": ["object", "refuse"],
+    "Ich lehne nicht ab": [], "Ich lege Einspruch ein weil ich nicht gefahren bin": ["object", "refuse"], "Ich akzeptiere die Rechnung": ["agree", "pay"] };
   for (const [words, kinds] of Object.entries(cases)) assert.deepEqual([words, named(words).sort()], [words, [...kinds].sort()]);
   assert.deepEqual(named(decidingWords("写回信，说我需要更多时间", ["提出异议"])), []);
   assert.ok(named(decidingWords("按我刚才说的写回信", ["我不同意，提出异议"])).includes("object"));
@@ -380,6 +382,10 @@ test("A declaration the user did not ask for is taken out of the draft", () => {
   for (const fine of [time, "Ich möchte prüfen, ob ich Einspruch einlege.", "Bitte teilen Sie mir mit, bis wann Sie den Einspruch benötigen.", "Einen Einspruch behalte ich mir vor.", "Bitte teilen Sie mir mit, wohin ich den Betrag überweisen soll.", "Sie erheben eine Gebühr und verweisen auf den Widerspruch.", "Az.: 32-1187/26\n\nSehr geehrte Damen und Herren,"]) assert.deepEqual(clean(fine), [fine, []]);
   const wanted = "Gegen den Bescheid lege ich Einspruch ein.";
   assert.deepEqual(clean(wanted, "提出异议"), [wanted, []]);
+  const refusal = "Die Forderung akzeptiere ich nicht.";
+  assert.deepEqual(clean(refusal, "Schreib eine Antwort: Ich akzeptiere die Forderung nicht."), [refusal, []]);
+  const later = "Ich akzeptiere die Rechnung, kann den Betrag aber nicht sofort überweisen.";
+  assert.deepEqual(clean(later, "接受账单，请求分期付款"), [later, []]);
   // What the user already had stays when the wording changes.
   assert.deepEqual(clean(wanted, "写短一点", wanted), [wanted, []]);
 });
