@@ -307,14 +307,42 @@ test("Legal terms are spelled as in the letter", () => {
 
 test("A letter reply has one page and correct terms", async t => {
   const notice = { ...reading, email: "", legal: true, summary: "可以行使 Zeugnisweigerungsrecht。", deadlines: [{ what: "寄回问卷", quote: "Senden Sie den Bogen innerhalb einer Woche zurück, auch bei Zeugnisverweigerungsrecht.", count: 1, unit: "weeks", from: "receipt" }], reply: { needed: true, reason: "", options: ["行使拒绝作证权（Zeugnisweigerungsrecht）"], decides: true } };
-  model(t, notice, { action: "create", document: { title: "Zeugnisweigerungsrecht", showTitle: false, language: "de", blocks: [{ type: "paragraph", text: "Hiermit mache ich vom Zeugnisweigerungsrecht Gebrauch und bitte um eine Bestätigung." }, { type: "pagebreak" }, { type: "table", columns: ["Name", "Geburtsdatum"], rows: [["[Name]", "[Datum]"]] }] } }, checked, { translation: ["好"] });
+  model(t, notice, { action: "create", document: { title: "Zeugnisweigerungsrecht", showTitle: false, language: "de", blocks: [{ type: "paragraph", text: "Hiermit mache ich vom Zeugnisweigerungsrecht Gebrauch und bitte um eine Bestätigung." }, { type: "paragraph", text: "Mit freundlichen Grüßen" }, { type: "pagebreak" }, { type: "table", columns: ["Name", "Geburtsdatum"], rows: [["[Name]", "[Datum]"]] }] } }, checked, { translation: ["好"] });
   const first = await (await send("请解释这封信", undefined, { context: file })).json();
   assert.match(first.letter.reply.options[0], /Zeugnisverweigerungsrecht/);
   assert.match(first.answer, /Zeugnisverweigerungsrecht/);
   const reply = await (await send("请用德语写一封回信，做成 Word 文档：" + first.letter.reply.options[0], first.conversationId, { headers: { "X-AIASK-Letter-Reply": "word", "X-AIASK-Letter": first.letter.id } })).json();
   assert.equal(reply.wordDocument.content.title, "Zeugnisverweigerungsrecht");
-  assert.equal(reply.wordDocument.content.blocks.length, 1);
+  assert.equal(reply.wordDocument.content.blocks.length, 2);
   assert.doesNotMatch(JSON.stringify(reply.wordDocument.content), /Zeugnisweigerungsrecht|Geburtsdatum/);
+});
+
+test("A letter that continues after a page break keeps its text and signature", async t => {
+  model(t, { ...reading, email: "" }, { action: "create", document: { title: "Antwort", showTitle: false, language: "de", blocks: [{ type: "paragraph", text: "Sehr geehrte Damen und Herren," }, { type: "pagebreak" }, { type: "paragraph", text: "bitte erläutern Sie die Berechnung." }, { type: "paragraph", text: "Mit freundlichen Grüßen" }] } }, checked, { translation: ["好"] });
+  const first = await (await send("请解释这封信", undefined, { context: file })).json();
+  const reply = await (await send("请用德语写一封回信，做成 Word 文档：请对方说明计算依据", first.conversationId, { headers: { "X-AIASK-Letter-Reply": "word", "X-AIASK-Letter": first.letter.id } })).json();
+  assert.deepEqual(reply.wordDocument.content.blocks.map(block => block.type), ["paragraph", "paragraph", "paragraph"]);
+  assert.match(JSON.stringify(reply.wordDocument.content), /Berechnung.*Mit freundlichen Grüßen/);
+});
+
+test("A file read after the letter is the one that gets the reply", async t => {
+  const fine = { ...reading, email: "", legal: true, reply: { needed: true, reason: "", options: ["提出异议"], decides: true } };
+  const calls = model(t, fine, { action: "create", document: { title: "Antwort", showTitle: false, language: "de", blocks: [{ type: "paragraph", text: "Vielen Dank für Ihre Rechnung." }] } }, checked);
+  const first = await (await send("请解释这封信", undefined, { context: file })).json();
+  const last = db.ai_conversation_messages.findLast(row => row.role === "assistant");
+  const later = (id, minutes) => db.ai_conversation_messages.push({ ...last, id: crypto.randomUUID(), content: "内容", created_at: new Date(Date.now() + minutes * 60_000).toISOString(), metadata: { sourceDocumentId: id, sourceDocumentTitle: "x", sourceDocumentIds: [id] } });
+  // Another question about the same letter changes nothing.
+  later(letterId, 1);
+  const same = await (await send("请撰写回复信件", first.conversationId)).json();
+  assert.equal(same.letter.id, first.letter.id);
+  // The invoice is a different file.
+  const invoice = crypto.randomUUID();
+  db.documents.push({ ...db.documents.find(row => row.id === letterId), id: invoice, title: "rechnung.jpg" });
+  db.ai_conversation_messages.at(-1).created_at = new Date(Date.now() + 90_000).toISOString();
+  later(invoice, 2);
+  const other = await (await send("写回信，说我需要更多时间", first.conversationId)).json();
+  assert.equal(other.letter, undefined);
+  assert.doesNotMatch(calls.slice(1).map(call => call.input).join(), /Letter the user received/);
 });
 
 test("The buttons for a file lead to the letter card and to Excel", () => {
