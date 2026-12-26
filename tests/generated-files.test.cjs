@@ -190,3 +190,12 @@ test("Files and Workspace expose created files", () => {
   assert.match(readFileSync("src/app/workspace/page.tsx", "utf8"), /view=documents&files=created/);
   assert.match(readFileSync("src/app/home/Home.tsx", "utf8"), /chat\.resume\(conversationId\)/);
 });
+
+test("Files has one way to the AI, and rare actions are in a menu", () => {
+  const library = readFileSync("src/app/documents/DocumentLibrary.tsx", "utf8");
+  const item = readFileSync("src/app/documents/GeneratedFileItem.tsx", "utf8");
+  // The answer belongs to the conversation on Home, where the user confirms what is shared.
+  assert.doesNotMatch(library, /api\/documents\/explain|extractDocumentText|viewOriginal/);
+  assert.equal(library.match(/askAboutFile\(document\)/g).length, 1);
+  for (const source of [library, item]) assert.match(source, /<FileMenu[\s\S]*document-delete[\s\S]*<\/FileMenu>/);
+});
