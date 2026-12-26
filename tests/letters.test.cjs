@@ -359,6 +359,59 @@ test("The buttons for a file lead to the letter card and to Excel", () => {
   }
 });
 
+const { decidingWords, decisionGuard, named } = require("../src/lib/letters/letter-decisions.ts");
+test("Only the user's words name a decision", () => {
+  const cases = { "写回信，说我需要更多时间": [], "对罚款提出异议": ["object", "refuse"], "不要提出异议，只要更多时间": [], "请求延长异议期限": [], "我需要时间考虑是否提出异议": [],
+    "接受罚款并支付 120 EUR": ["agree", "pay"], "不同意涨租": ["object", "refuse"], "Ich bin nicht gefahren und lege Einspruch ein": ["object", "refuse"], "Bitte um mehr Zeit, um einen Einspruch zu prüfen": [], "Ask for more time": [],
+    "Schreib eine Antwort: Ich akzeptiere die Forderung nicht.": ["object", "refuse"], "Der Mieterhöhung stimme ich nicht zu": ["object", "refuse"], "Ich zahle das nicht": ["object", "refuse"], "我不会付款": ["object", "refuse"], "I cannot accept the claim": ["object", "refuse"],
+    "Ich lehne nicht ab": [], "Ich lege Einspruch ein weil ich nicht gefahren bin": ["object", "refuse"], "Ich akzeptiere die Rechnung": ["agree", "pay"] };
+  for (const [words, kinds] of Object.entries(cases)) assert.deepEqual([words, named(words).sort()], [words, [...kinds].sort()]);
+  assert.deepEqual(named(decidingWords("写回信，说我需要更多时间", ["提出异议"])), []);
+  assert.ok(named(decidingWords("按我刚才说的写回信", ["我不同意，提出异议"])).includes("object"));
+});
+
+test("A declaration the user did not ask for is taken out of the draft", () => {
+  const clean = (text, words = "写回信，说我需要更多时间", earlier = "") => { const guard = decisionGuard(words, earlier, "zh"); return [guard.clean(text), guard.removed()]; };
+  const time = "Ich bitte um eine Verlängerung der Frist bis zum 15. Januar 2027.";
+  assert.deepEqual(clean("Gegen diesen Bescheid vom 17.12.2026 lege ich hiermit Einspruch ein. " + time), [time, ["提出异议"]]);
+  assert.deepEqual(clean("Hiermit lege ich Einspruch ein und bitte um mehr Zeit."), ["Ich bitte um mehr Zeit.", ["提出异议"]]);
+  assert.deepEqual(clean(time + " Vorsorglich erhebe ich Widerspruch."), [time, ["提出异议"]]);
+  assert.deepEqual(clean("Einspruch gegen den Bußgeldbescheid vom 17.12.2026"), ["Ihr Schreiben: Bußgeldbescheid vom 17.12.2026", ["提出异议"]]);
+  assert.deepEqual(clean("Der Mieterhöhung stimme ich zu. " + time), [time, ["表示同意或接受"]]);
+  assert.deepEqual(clean("Den Betrag werde ich überweisen. " + time), [time, ["承诺付款"]]);
+  for (const fine of [time, "Ich möchte prüfen, ob ich Einspruch einlege.", "Bitte teilen Sie mir mit, bis wann Sie den Einspruch benötigen.", "Einen Einspruch behalte ich mir vor.", "Bitte teilen Sie mir mit, wohin ich den Betrag überweisen soll.", "Sie erheben eine Gebühr und verweisen auf den Widerspruch.", "Az.: 32-1187/26\n\nSehr geehrte Damen und Herren,"]) assert.deepEqual(clean(fine), [fine, []]);
+  const wanted = "Gegen den Bescheid lege ich Einspruch ein.";
+  assert.deepEqual(clean(wanted, "提出异议"), [wanted, []]);
+  const refusal = "Die Forderung akzeptiere ich nicht.";
+  assert.deepEqual(clean(refusal, "Schreib eine Antwort: Ich akzeptiere die Forderung nicht."), [refusal, []]);
+  const later = "Ich akzeptiere die Rechnung, kann den Betrag aber nicht sofort überweisen.";
+  assert.deepEqual(clean(later, "接受账单，请求分期付款"), [later, []]);
+  // What the user already had stays when the wording changes.
+  assert.deepEqual(clean(wanted, "写短一点", wanted), [wanted, []]);
+});
+
+test("A reply that asks for time does not object, and says what was left out", async t => {
+  const fine = { ...reading, email: "", legal: true, reply: { needed: true, reason: "", options: ["提出异议", "请求更多时间"], decides: true } };
+  model(t, fine, { action: "create", document: { title: "Einspruch gegen den Bescheid", showTitle: true, language: "de", blocks: [{ type: "paragraph", text: "Gegen diesen Bescheid lege ich hiermit Einspruch ein." }, { type: "paragraph", text: "Ich bitte um mehr Zeit für die Prüfung." }] } }, checked, { translation: ["好"] });
+  const first = await (await send("请解释这封信", undefined, { context: file })).json();
+  const reply = await (await send("写回信，说我需要更多时间", first.conversationId)).json();
+  assert.doesNotMatch(JSON.stringify(reply.wordDocument.content), /Einspruch/);
+  assert.match(JSON.stringify(reply.wordDocument.content), /mehr Zeit/);
+  assert.match(reply.answer, /提出异议/);
+});
+
+test("Fines and witness forms are legal letters, and short terms are spelled right", () => {
+  const { normalizeLetter } = require("../src/lib/letters/letter-request.ts");
+  const read = value => normalizeLetter({ letter: true, summary: "通知。", deadlines: [], actions: [], reply: { needed: true, reason: "", options: ["寄回填写好的问卷"], decides: false }, ...value });
+  assert.equal(read({ summary: "你被要求填写证人问卷。" }).legal, true);
+  assert.equal(read({ sender: "Zentrale Bußgeldstelle" }).legal, true);
+  assert.equal(read({ sender: "Stadtwerke Beispiel", summary: "电费通知。" }).legal, false);
+  const letter = read({ summary: "可以提出异议（Einsprich）。", deadlines: [{ what: "异议", quote: "Sie können innerhalb von zwei Wochen Einsprich einlegen.", count: 2, unit: "weeks", from: "receipt" }] });
+  assert.match(letter.summary, /Einspruch/);
+  assert.match(letter.deadlines[0].quote, /Einspruch/);
+  for (const right of ["Einsprüche", "Anspruch", "Einbruch", "widersprich", "Bescheide", "Ankündigung", "Beschwerde", "Bescheinigung"]) assert.equal(correctTerms(right, letterTerms({ sender: "", reference: "", deadlines: [] })), right);
+});
+
 test("The answer belongs to the letter whose card was used", async t => {
   const other = { ...reading, sender: "Stadtwerke Beispiel", email: "", reference: "Kundennummer 7788", summary: "电费通知。" };
   const calls = model(t, reading, other, draft, checked, { translation: "好" });

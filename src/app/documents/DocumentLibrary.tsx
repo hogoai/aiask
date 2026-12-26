@@ -5,13 +5,13 @@ import { useRouter } from "next/navigation";
 import { createPortal } from "react-dom";
 import { useInterfaceText } from "../../i18n/client";
 import { dateLocales } from "../../i18n/config";
-import { ArrowLeft, ArrowRight, Camera, Check, Download, FileSpreadsheet, FileText, ImageIcon, LoaderCircle, MessageCircleQuestion, Search, Sparkles, Trash2, UploadCloud, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, Camera, Check, Download, FileSpreadsheet, FileText, ImageIcon, LoaderCircle, MessageCircleQuestion, Pencil, Search, Sparkles, Trash2, UploadCloud, X } from "lucide-react";
 import { createClient } from "../../lib/supabase/client";
 import { isSupabaseConfigured } from "../../lib/supabase/config";
 import { hasValidSignature } from "../../lib/documents/signature";
 import { documentMimeType, safeFileName, savePrivateCapture } from "../../lib/documents/capture";
 import { localPhotoTitle } from "../../lib/documents/titles";
-import { listPrivateDocuments } from "../../lib/documents/client";
+import { listPrivateDocuments, renamePrivateDocument } from "../../lib/documents/client";
 import OfficeDocumentPreview from "./OfficeDocumentPreview";
 import FileMenu from "./FileMenu";
 import GeneratedFileItem from "./GeneratedFileItem";
@@ -111,6 +111,7 @@ export default function DocumentLibrary({
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<LibraryFilter>(initialFilter);
   const [kind, setKind] = useState<FileKind | "all">("all");
+  const [renaming, setRenaming] = useState<{ id: string; title: string; saving?: boolean } | null>(null);
   const generated = useGeneratedFiles(supabaseConfigured ? ownerId : null);
   const [preview, setPreview] = useState<{
     document: DocumentRecord;
@@ -368,6 +369,23 @@ export default function DocumentLibrary({
     }
   }
 
+  async function renameDocument(event: FormEvent<HTMLFormElement>, document: DocumentRecord) {
+    event.preventDefault();
+    const next = renaming?.title.trim();
+    if (!next || !userId || renaming?.saving) return;
+    if (next === document.title) { setRenaming(null); return; }
+    setError("");
+    setRenaming({ id: document.id, title: next, saving: true });
+    try {
+      const saved = await renamePrivateDocument(userId, document.id, next);
+      setDocuments(previous => previous.map(item => item.id === document.id ? { ...item, title: saved } : item));
+      setRenaming(null);
+    } catch (renameError) {
+      setRenaming({ id: document.id, title: next });
+      setError(errorMessage(renameError, "No file was renamed."));
+    }
+  }
+
   /** Home opens with this file attached. Nothing is shared before the user confirms there. */
   function askAboutFile(document: DocumentRecord) {
     router.push(`/home?documentId=${encodeURIComponent(document.id)}`);
@@ -443,10 +461,16 @@ export default function DocumentLibrary({
               <div className="document-actions">
                 {canExplain && <button type="button" onClick={() => askAboutFile(document)} aria-label={tx("files.ask") + ": " + document.title}><MessageCircleQuestion size={15}/><span>{tx("files.ask")}</span></button>}
                 <FileMenu label={tx("files.moreFor", { title: document.title })}>
+                  <button type="button" onClick={() => { setError(""); setRenaming({ id: document.id, title: document.title }); }} disabled={renaming?.saving}><Pencil size={15}/>{tx("created.rename")}</button>
                   <button type="button" className="document-delete" onClick={() => void deleteDocument(document)}><Trash2 size={15}/>{tx("common.delete")}</button>
                 </FileMenu>
               </div>
             </div>
+            {renaming?.id === document.id && <form className="generated-rename" onSubmit={event => void renameDocument(event, document)} onKeyDown={event => { if (event.key === "Escape" && !renaming.saving) setRenaming(null); }}>
+              <input value={renaming.title} onChange={event => setRenaming({ id: document.id, title: event.target.value })} maxLength={180} aria-label={tx("created.newName", { title: document.title })} autoFocus onFocus={event => event.target.select()} disabled={renaming.saving}/>
+              <button type="submit" disabled={renaming.saving || !renaming.title.trim()}>{renaming.saving ? tx("common.saving") : tx("common.save")}</button>
+              <button type="button" onClick={() => setRenaming(null)} disabled={renaming.saving}>{tx("common.cancel")}</button>
+            </form>}
             {document.storage_path && isLegacyWordDocument(document.mime_type, document.file_name) && <p className="document-extraction-hint" role="note">{tx("files.legacyDoc")}</p>}
           </article>;
         })}</div>}

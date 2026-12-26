@@ -17,10 +17,11 @@ import { emailPlainText, isEmailSnapshot } from "../email/email-contracts";
 import { isLetterSnapshot, letterText } from "../letters/letter-contracts";
 import { requestsLetterReply } from "../letters/letter-contracts";
 import { correctTerms, letterTerms } from "../letters/legal-terms";
+import { decidingWords, decisionGuard } from "../letters/letter-decisions";
 import { letterGrounds } from "../letters/letter-facts";
 import { draftTranslation } from "../letters/letter-request";
 import { deckPlainText, isSlideSnapshot } from "./slides-contracts";
-import { isWordSnapshot, requestsCurrentFile, requestsExport, requestsPoster, wordFormat, wordBlockTexts, wordPlainText, wordPlaceholders, type DocumentFormat, type WordContent, type WordIntent, type WordRequirement, type WordSnapshot } from "./word-contracts";
+import { isWordContent, isWordSnapshot, requestsCurrentFile, requestsExport, requestsPoster, wordFormat, wordBlockTexts, wordPlainText, wordPlaceholders, type DocumentFormat, type WordContent, type WordIntent, type WordRequirement, type WordSnapshot } from "./word-contracts";
 
 /** The polite end of a letter. */
 const CLOSING = /mit (?:freundlichen|besten) grüßen|(?:freundliche|beste|viele) grüße|hochachtungsvoll|(?:yours )?(?:sincerely|faithfully)|(?:kind|best) regards|此致|敬礼|cordialement/iu;
@@ -247,6 +248,19 @@ export async function answerWordRequest(input: {
     ...(analysis ? { charts: analysis.charts, chartsRequired: analysis.fresh || (!previous && chartsShown) } : {}) },
     { explicit: intent === "write", deadline, signal: input.signal, format });
   if (!result) return null;
+  if (letter || (!previous && evidence && requestsLetterReply(question))) {
+    // Only the user objects, agrees or promises. What the request does not name is taken out.
+    const guard = decisionGuard(decidingWords(question, messages.filter(message => message.role === "user").map(message => message.content)), previous ? wordPlainText(previous.content) : "", language);
+    const blocks = result.content.blocks.map((block): typeof block => block.type === "pagebreak" || block.type === "chart" ? block
+      : block.type === "list" ? { ...block, items: block.items.map(guard.clean).filter(Boolean) }
+        : block.type === "table" ? { ...block, rows: block.rows.map(row => row.map(guard.clean)) } : { ...block, text: guard.clean(block.text) })
+      .filter(block => block.type === "list" ? block.items.length : block.type === "paragraph" || block.type === "heading" ? block.text.trim() : true);
+    const cleaned = { ...result.content, title: guard.clean(result.content.title) || result.content.title, blocks };
+    if (guard.removed().length) {
+      if (isWordContent(cleaned)) { result.content = cleaned; result.removed = [...guard.removed(), ...result.removed]; }
+      else result.unconfirmed = [...guard.removed(), ...result.unconfirmed];
+    }
+  }
   if (input.letterId && letter) {
     // A second page was not asked for. It goes only when the letter is already closed before it; otherwise the text simply continues.
     // The words of the law are spelled as in the letter.

@@ -14,6 +14,7 @@ import { attachedKinds, isEmailSnapshot, sendsFile, textPlaceholders, type Email
 import { writeEmail, type EmailResult } from "./email-generation";
 import { isLetterSnapshot, letterText } from "../letters/letter-contracts";
 import { correctTerms, letterTerms } from "../letters/legal-terms";
+import { decidingWords, decisionGuard } from "../letters/letter-decisions";
 import { letterGrounds } from "../letters/letter-facts";
 import { draftTranslation } from "../letters/letter-request";
 import { addUsage } from "../documents/slides-generation";
@@ -144,6 +145,15 @@ export async function answerEmailRequest(input: {
     ...(input.letterId && letter ? { grounds: letterGrounds(letter, letters, [...messages.filter(message => message.role === "user").map(message => message.content), question]) } : {}) },
     { explicit: intent === "write", deadline, signal: input.signal });
   if (!result) return null;
+  if (letter) {
+    // Only the user objects, agrees or promises. What the request does not name is taken out.
+    const guard = decisionGuard(decidingWords(question, messages.filter(message => message.role === "user").map(message => message.content)), previous ? `${previous.content.subject}\n${previous.content.body}` : "", language);
+    const subject = guard.clean(result.content.subject), body = guard.clean(result.content.body);
+    if (guard.removed().length) {
+      if (body) { result.content = { ...result.content, subject: subject || result.content.subject, body }; result.removed = [...guard.removed(), ...result.removed]; }
+      else result.unconfirmed = [...guard.removed(), ...result.unconfirmed];
+    }
+  }
   if (input.letterId && letter) {
     const terms = letterTerms(letter);
     result.content = { ...result.content, subject: correctTerms(result.content.subject, terms), body: correctTerms(result.content.body, terms) };
