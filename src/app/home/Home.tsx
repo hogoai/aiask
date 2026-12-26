@@ -23,7 +23,7 @@ import { listPrivateDocuments } from "../../lib/documents/client";
 import { DOCUMENT_MIME_TYPES, MAX_DOCUMENT_BYTES, supportsDocumentTextExtraction, type DocumentRecord } from "../../lib/documents/types";
 import { hasValidSignature } from "../../lib/documents/signature";
 import { documentMimeType } from "../../lib/documents/capture";
-import { addAttachments, MAX_ATTACHED_FILES } from "../../lib/documents/attachments";
+import { addAttachments, MAX_ATTACHED_FILES, pastedFiles } from "../../lib/documents/attachments";
 import type { Source } from "./useConversation";
 import Overview from "./Overview";
 
@@ -55,6 +55,7 @@ export default function Home() {
   const documentHandoff = useRef("");
   const conversationHandoff = useRef("");
   const noteHandoff = useRef("");
+  const notesHandoff = useRef(false);
   const failedDraft = useRef<{ text: string; sources: Source[]; messageCount: number } | undefined>(undefined);
   const talking = chat.messages.length > 0;
   const letterAt = chat.messages.findLastIndex(message => message.letter);
@@ -129,6 +130,20 @@ export default function Home() {
     }, 0);
     return () => window.clearTimeout(timer);
   }, [owner, router, chat, notes, text, setText, t]);
+  useEffect(() => {
+    if (!owner || chat.busy) return;
+    if (new URLSearchParams(window.location.search).get("ask") !== "notes") { notesHandoff.current = false; return; }
+    if (notesHandoff.current) return;
+    const timer = window.setTimeout(() => {
+      notesHandoff.current = true;
+      // Its own conversation, and only a suggestion: the user presses Send.
+      if (!chat.failure) chat.reset();
+      setText(current => current.trim() ? current : t("askNotes"));
+      input.current?.focus();
+      router.replace("/home");
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [owner, router, chat, setText, t]);
   useEffect(() => {
     const list = feed.current;
     if (!list) return;
@@ -207,6 +222,12 @@ export default function Home() {
     setPhotographing(false);
     setNotice("");
   }
+  /** One tap instead of finding the words. The user still confirms what is shared. */
+  function ask(value: string) {
+    if (!owner) { setNotice(t("signInToSend")); return; }
+    setText(value);
+    open("confirm");
+  }
   function draft(value: string) {
     const next = [text, value].filter(Boolean).join("\n\n");
     if (next.length > chat.limit) { setNotice(t("noteTooLong")); modal.current?.close(); return; }
@@ -258,9 +279,18 @@ export default function Home() {
             onClick={() => { setSources(sources.filter(item => item !== source)); setNotice(""); }}><Paperclip size={15}/><span>{sourceName(source)}</span><X size={15}/></button>)}
           {photographing && sources.length < MAX_ATTACHED_FILES && <button className="ch-file ch-file-more" onClick={() => camera.current?.click()}><Camera size={15}/><span>{t("anotherPhoto")}</span></button>}
         </div>}
+        {sources.length > 0 && !text.trim() && !blocked && <div className="ch-quick" role="group" aria-label={t("quick")}>
+          <button onClick={() => ask(t(sources.length > 1 ? "explainFiles" : "explainFile"))}>{t("quickExplain")}</button>
+          <button onClick={() => ask(t("quickReplyText"))}>{t("quickReply")}</button>
+          {spreadsheetUIEnabled() && <button onClick={() => ask(t(sources.length > 1 ? "quickTableTexts" : "quickTableText"))}>{t("quickTable")}</button>}
+        </div>}
         <textarea aria-label={t("message")} ref={input} rows={talking ? 1 : 2} maxLength={chat.limit} value={text}
           placeholder={t("placeholder")} disabled={loading || chat.busy}
           onChange={event => setText(event.target.value)}
+          onPaste={event => {
+            const pasted = pastedFiles(event.clipboardData, t("screenshot"), new Date());
+            if (pasted.length) { event.preventDefault(); void choose(pasted); }
+          }}
           onKeyDown={event => {
             if (event.key === "Enter" && !event.nativeEvent.isComposing && (event.ctrlKey || event.metaKey)) { event.preventDefault(); send(); }
           }}/>

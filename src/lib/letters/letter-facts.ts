@@ -14,11 +14,14 @@ export const LETTER_WRITE = [
   "This answers a letter the user received, and it may be used against them. The request names the kind of answer. It is not a statement of facts.",
   "Never say what happened, what the user did, had, showed, paid, knew or intended, or that an accusation is wrong, unless the user wrote it. Denying an accusation or saying the opposite of the letter is also a fact.",
   "If the answer needs such a fact or a reason, write one placeholder in its place that tells the user what to add, for example [Bitte ergänzen: Wie waren die Preise ausgezeichnet?]. A declaration such as objecting, agreeing or asking for a review needs no reason.",
+  "Write one letter and nothing else: no second page, form, table, list of details to fill in, or note about the reply. Ask for no personal details the answer does not need.",
+  "Never say that something is enclosed, attached, filled in, signed or already sent, unless the user wrote it. A field with a placeholder is not filled in.",
+  "Refusing to testify or to make a statement is the right of a person. Never claim it for a company. Write placeholders for the person who claims it and for the reason, for example [Bitte ergänzen: Name der Person] and [Bitte ergänzen: Grund].",
 ].join(" ");
 
 export const LETTER_CHECK = [
   'Also return "claims":[{"quote":"...","source":"...","replacement":"...","about":"..."}] in the same JSON object, or an empty list.',
-  "claims lists, at most 8, every sentence that states a fact in the user's own voice: what happened, what the user did, had, showed, paid, sent or knew, and that an accusation is wrong or does not apply.",
+  "claims lists, at most 8, every sentence that states a fact in the user's own voice: what happened, what the user did, had, showed, paid, sent, enclosed, filled in or knew, and that an accusation is wrong or does not apply.",
   "source is the passage in grounds that says the same, copied character by character. It is empty if grounds does not say it. A passage that says the opposite, or only names the topic, is no source. The request is never a source.",
   "Not claims: declarations and requests such as objecting, agreeing, refusing, asking for documents, more time, a review or a confirmation; sentences that only repeat what the letter says as the content of the letter; polite phrases; placeholders.",
   "quote and about are as in unsupported. replacement is that sentence with a placeholder in square brackets instead of the unproven fact, in the language of the answer, or an empty string. Do not list a claim in unsupported again.",

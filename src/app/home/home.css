@@ -62,6 +62,9 @@
 .ch .ch-file-more { background: none; border: 1px dashed #c9c1fa; }
 .ch-chat { flex: 1; min-height: 0; display: flex; flex-direction: column; background: white; }
 .ch-chat .ch-box { flex-shrink: 0; }
+.ch-quick { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.ch .ch-quick button { padding: 6px 12px; border: 1px solid #c9c1fa; background: white; color: var(--brand); font-size: 14px; font-weight: 600; }
+.ch .ch-letter .ch-letter-warn.ch-letter-late { background: #fdf0ec; color: #983720; font-weight: 600; }
 .ch-chat main { display: flex; flex-direction: column; min-height: 0; flex: 1; padding-bottom: 12px; }
 .ch-feed { flex: 1; overflow: auto; overscroll-behavior: contain; font-size: 16px; padding: 16px 4px; }
 .ch-feed article { overflow-wrap: anywhere; margin-bottom: 22px; }

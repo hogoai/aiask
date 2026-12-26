@@ -89,6 +89,13 @@ export function deadlineDate(deadline: LetterDeadline | undefined, receipt = "")
   return deadline.period && isDay(start) ? addPeriod(start, deadline.period.count, deadline.period.unit) : "";
 }
 
+/** Whether the time to act is over. "likely" counts from the date of the letter and leaves two weeks for the post. */
+export function lateness(letter: Pick<LetterSnapshot, "date" | "deadlines">, deadline: string, today: string): "" | "passed" | "likely" {
+  if (isDay(deadline)) return deadline < today ? "passed" : "";
+  const period = letter.deadlines[0]?.period;
+  return period?.from === "receipt" && isDay(letter.date) && addPeriod(addPeriod(letter.date, period.count, period.unit), 14, "days") < today ? "likely" : "";
+}
+
 export const isWeekend = (date: string) => isDay(date) && [0, 6].includes(new Date(date + "T00:00:00Z").getUTCDay());
 
 /** Three days before at nine, or tomorrow at nine if that has passed. Empty when no useful moment is left. */
@@ -139,7 +146,27 @@ export function letterText(letter: LetterSnapshot) {
 export function asksAboutLetter(question: string) {
   const q = question.normalize("NFKC").trim();
   if (q.length > 400 || /发票|收据|小票|账单|菜单|合同|\b(?:invoices?|receipts?|menu)\b|rechnung|quittung|kassenbon|speisekarte/iu.test(q)) return false;
-  return /解释|说明|看看|看一下|看不懂|什么意思|(?:说|讲|写)(?:了|的)?(?:是)?(?:些)?什么|注意|(?:这|那|一|封)\s*封?信|来信|信件|通知|期限|截止|回复|回信|怎么办|怎么处理|帮我处理|\b(?:explain|letter|notice|deadline|reply|what (?:does|do|is|should)|attention|handle)\b|(?<!\p{L})(?:erklär\w*|brief\w*|schreiben|bescheid|frist\w*|antwort\w*|was (?:steht|will|muss|soll|bedeutet)|achten)/iu.test(q);
+  return /总结|概括|归纳|摘要|内容|阅读|读一|读读|罚单|罚款|催款|传票|函|解释|说明|看看|看一下|看不懂|什么意思|(?:说|讲|写)(?:了|的)?(?:是)?(?:些)?什么|注意|(?:这|那|一|封)\s*封?信|来信|信件|通知|期限|截止|回复|回信|怎么办|怎么处理|帮我处理|\b(?:summar\w*|read|contents?|fine|ticket|explain|letter|notice|deadline|reply|what (?:does|do|is|should)|attention|handle)\b|(?<!\p{L})(?:zusammenfass\w*|fass\w*|lies|lesen|inhalt\w*|bußgeld\w*|strafzettel|mahnung|erklär\w*|brief\w*|schreiben|bescheid|frist\w*|antwort\w*|was (?:steht|will|muss|soll|bedeutet)|achten)/iu.test(q);
+}
+
+/** "Write the reply": the answer to a letter in this conversation. "Reply in Chinese" is about the chat itself. */
+export function requestsLetterReply(message: string) {
+  const q = message.normalize("NFKC").trim();
+  if (q.length > 1000 || /怎么|如何|怎样|为什么|要不要|需不需要|提醒|待办|日程|^(?:how|what|why|when|should|do|does|wie|was|warum|wann|soll|muss)\b|\b(?:remind|erinner)/iu.test(q)) return false;
+  return /(?:写|起草|草拟|拟|生成|制作|做|准备)[^，。；！？\n]{0,16}(?:回信|回函|复函|回复|答复)/u.test(q) ||
+    /(?:回复|答复|回)(?:一下)?(?:这|那|此)?封?(?:来信|信件|信|函)|(?:回复|答复)(?:一下)?(?:对方|他们|该机关|房东|机关)/u.test(q) ||
+    /用[^，。；！？\n]{0,8}(?:信件|书信|信函)[^，。；！？\n]{0,6}(?:回复|答复|写)/u.test(q) ||
+    /\b(?:write|draft|prepare|compose)\b[^.;!?\n]{0,40}\b(?:reply|response|answer)\b|\b(?:reply|respond) to (?:the|this|that) (?:letter|notice|office|landlord)\b/iu.test(q) ||
+    /(?<!\p{L})(?:schreib\w*|verfass\w*|formulier\w*|entwirf|erstell\w*)[^.;!?\n]{0,40}(?<!\p{L})(?:antwort\w*|erwiderung)|(?<!\p{L})beantworte\w*[^.;!?\n]{0,20}(?:brief|schreiben|bescheid)/iu.test(q);
+}
+
+/** The request leaves open what the answer should say. */
+export function leavesAnswerOpen(message: string) {
+  const rest = message.normalize("NFKC").toLowerCase()
+    .replace(/\b(?:please|write|draft|prepare|compose|reply|respond|response|answer|letter|notice|to|the|this|that|a|an|in|german|english|as|word|pdf|docx|document|file|e-?mail|formal|me|for|can|could|you)\b/gu, " ")
+    .replace(/(?<!\p{L})(?:bitte|schreib\w*|verfass\w*|formulier\w*|entwirf|erstell\w*|beantworte\w*|antwort\w*|brief\w*|bescheid|auf|den|die|das|diese[nmrs]?|eine?[nmr]?|als|dokument|datei|deutsch|mir|kannst|du|sie)(?!\p{L})/gu, " ")
+    .replace(/可以|能够|直接|下载|打印|文档|文件|文本|信件|书信|信函|来信|回信|回函|复函|回复|答复|格式|形式|正式|德语|德文|英语|中文|邮件|帮我|麻烦|给我|对方|他们|机关|房东|撰写|起草|草拟|生成|制作|准备|一下|一封|一份|这封|那封|[请写拟做成用以的信函封份个这那此该给把将再并和，吧]/gu, " ");
+  return !/[\p{L}\p{N}]/u.test(rest);
 }
 
 /** A calendar file. The phone itself reminds the user, also when AIASK is closed. */

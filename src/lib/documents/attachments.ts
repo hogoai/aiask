@@ -13,6 +13,15 @@ function withOwnName(file: File, taken: Set<string>) {
   }
 }
 
+/** Files on the clipboard. Text wins: cells copied from Excel also carry a picture of themselves. */
+export function pastedFiles(data: Pick<DataTransfer, "files" | "getData">, label: string, now: Date): File[] {
+  if (data.getData("text/plain").trim()) return [];
+  const two = (value: number) => String(value).padStart(2, "0");
+  const time = `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())} ${two(now.getHours())}.${two(now.getMinutes())}`;
+  // The browser calls every screenshot "image.png".
+  return [...data.files].map(file => /^image\.\w+$/i.test(file.name) ? new File([file], `${label} ${time}${file.name.slice(5)}`, { type: file.type, lastModified: file.lastModified }) : file);
+}
+
 /** Add files to the ones already chosen, without repeats and up to the limit. */
 export function addAttachments<T extends Saved>(current: ReadonlyArray<File | T>, added: ReadonlyArray<File | T>) {
   const list = [...current];

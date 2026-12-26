@@ -8,13 +8,12 @@ import PlannerAIChat from "./PlannerAIChat";
 import { PhotoPicker, SavedPhoto, useNotePhotos } from "./NotePhotos";
 import { savePrivateCapture } from "../lib/documents/capture";
 import { uploadPhoto } from "../lib/workspace/note-photo";
-import NotesAIChat from "./NotesAIChat";
 import { applyPlannerChange, buildCalendarPlannerContext, buildTodoPlannerContext } from "../lib/planner/ai-planner";
 
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ArrowLeft, ArrowRight, ArrowUpRight, Bell, BookOpen, CalendarDays, Check, Clock3, Compass, Lightbulb, MessageCircleQuestion, MoreHorizontal, Pencil, Plus, Send, Sparkles, Trash2, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, ArrowUpRight, Bell, CalendarDays, Check, Clock3, Compass, Lightbulb, MessageCircleQuestion, MoreHorizontal, Pencil, Plus, Search, Send, Sparkles, Trash2, X } from "lucide-react";
 import { getTaskPriority, PriorityControl, type TaskPriority } from "./PriorityControl";
 import { useApplication } from "./ApplicationShell";
 import { ReminderBanner } from "./Reminder";
@@ -30,7 +29,7 @@ import "./site-navigation.css";
 import { isSupabaseConfigured } from "../lib/supabase/config";
 import { createClient } from "../lib/supabase/client";
 import { getHomeView, homeViewUrl, type HomeView } from "../lib/home-navigation";
-import { PARTNER_ROLE_ID, validateAIASKOutput, type NotesChatAction, type PartnerResponse, type PartnerRole, type PlannerChange } from "../lib/ai/contracts";
+import { PARTNER_ROLE_ID, validateAIASKOutput, type PartnerResponse, type PartnerRole, type PlannerChange } from "../lib/ai/contracts";
 import { IDEA_KEY, inspectLocalIdeas, synchronizePlannerData, type IdeaRecord, type IdeaStatus, type NoteType } from "../lib/workspace/browser-records";
 import { composeUnifiedWorkspaceData } from "../lib/workspace/unified-data";
 import { deleteCloudIdea, createCloudIdea, loadCloudIdeas, updateCloudIdea } from "../lib/workspace/notes-client";
@@ -40,8 +39,7 @@ import { CalendarClientError, useCloudCalendarEvents } from "../lib/calendar/cli
 import type { CalendarEventChanges, CalendarEventWrite } from "../lib/calendar/contracts";
 import { buildCalendarMonthGrid, calendarAgendaForDate, calendarDayCellItems, moveCalendarMonth, selectCalendarDate, shiftCalendarDate } from "../lib/calendar/view-model";
 
-type IdeaInboxFilter = "All" | "Inbox" | "In progress" | "Done";
-type NotesView = "daily" | "all";
+type NotesFilter = "all" | "followUp" | "done";
 type DocumentSource = { id: string; title: string };
 type DocumentPlannerDraft = { title: string; description: string; sourceDocument?: DocumentSource };
 type CalendarEventDraft = { title: string; description: string; date: string; time: string; reminderAt: string; sourceDocument: DocumentSource | null; ideaId: string };
@@ -335,16 +333,9 @@ function workflowTitleFromNote(item: IdeaRecord) {
   return (item.nextStep?.trim() || ideaTitleAndSummary(item.text).title.trim()).slice(0, 240);
 }
 
-function notesViewContextKey(records: IdeaRecord[]) {
-  let hash = 2166136261;
-  for (const char of records.map(record => record.id).sort().join("|")) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619);
-  return `${records.length}-${(hash >>> 0).toString(36)}`;
-}
-
-function addDays(dateKey: string, amount: number) {
-  const date = dateFromInput(dateKey);
-  date.setDate(date.getDate() + amount);
-  return toDateInputValue(date);
+/** Something the user still wants to do with the note. */
+function needsFollowUp(item: IdeaRecord) {
+  return item.status !== "Done" && (item.type === "Action Item" || item.status === "In progress" || Boolean(item.nextStep?.trim()));
 }
 
 function dateFromInput(value: string) {
@@ -542,13 +533,8 @@ function HomeContent() {
   const [ideaAnalysis, setIdeaAnalysis] = useState<{ ideaId: string; partnerRole: PartnerRole; result: PartnerResponse; saved: boolean } | null>(null);
   const [analyzingIdeaId, setAnalyzingIdeaId] = useState<string | null>(null);
   const [ideaAnalysisError, setIdeaAnalysisError] = useState<{ ideaId: string; partnerRole: PartnerRole; message: string } | null>(null);
-  const [ideaInboxFilter, setIdeaInboxFilter] = useState<IdeaInboxFilter>("All");
-  const [notesView, setNotesView] = useState<NotesView>("daily");
-  const [noteTypeFilter, setNoteTypeFilter] = useState<NoteType | "All">("All");
-  const [selectedNoteDate, setSelectedNoteDate] = useState(() => toDateInputValue(new Date()));
-  const [chatNoteId, setChatNoteId] = useState<string | null>(null);
-  const [notesChatOpen, setNotesChatOpen] = useState(false);
-  const [notesChatSelectionIntent, setNotesChatSelectionIntent] = useState(0);
+  const [notesFilter, setNotesFilter] = useState<NotesFilter>("all");
+  const [noteSearch, setNoteSearch] = useState("");
   const [openIdeaMenuId, setOpenIdeaMenuId] = useState<string | null>(null);
   const [editingIdeaId, setEditingIdeaId] = useState<string | null>(null);
   const photos = useNotePhotos(view === "inbox" ? workflowOwnerId : null, notesReloadKey);
@@ -580,29 +566,17 @@ function HomeContent() {
   const [authCheck, setAuthCheck] = useState<{ key: string; ready: boolean } | null>(null);
   const authReady = !requiresAuthCheck || (authCheck?.key === authCheckKey && authCheck.ready);
   const checkInIdea = ideas.find(item => item.id === checkInIdeaId) ?? null;
-  const selectedChatNote = ideas.find(item => item.id === chatNoteId) ?? null;
   const selectedMemoWorkMemory = selectedIdea ? workMemory.filter(item => item.memoId === selectedIdea.id) : [];
   const checkInAnalysis = ideaAnalysis?.ideaId === checkInIdea?.id ? ideaAnalysis : null;
   const checkInAnalysisError = ideaAnalysisError && ideaAnalysisError.ideaId === checkInIdea?.id && ideaAnalysisError.partnerRole === reviewPartnerRole ? ideaAnalysisError.message : "";
   const checkInSuggestion = nextStepSuggestion?.ideaId === checkInIdea?.id ? nextStepSuggestion : null;
   const isAnalyzingCheckInIdea = analyzingIdeaId === checkInIdea?.id;
-  const ideaInboxFilters: IdeaInboxFilter[] = ["All", "Inbox", "In progress", "Done"];
-  const statusFilteredIdeas = ideas.filter(item => {
-    const status = item.status ?? "Saved";
-    if (ideaInboxFilter === "All") return true;
-    if (ideaInboxFilter === "Inbox") return status === "Saved";
-    return status === ideaInboxFilter;
-  });
-  const typeFilteredIdeas = statusFilteredIdeas.filter(item => noteTypeFilter === "All" || noteType(item) === noteTypeFilter)
+  const followUpCount = ideas.filter(needsFollowUp).length;
+  const doneCount = ideas.filter(item => item.status === "Done").length;
+  const searchedNote = noteSearch.trim().toLocaleLowerCase();
+  const visibleNotes = ideas.filter(item => (notesFilter === "all" || (notesFilter === "done" ? item.status === "Done" : needsFollowUp(item)))
+    && (!searchedNote || item.text.toLocaleLowerCase().includes(searchedNote)))
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  const visibleInboxIdeas = notesView === "daily"
-    ? typeFilteredIdeas.filter(item => toDateInputValue(new Date(item.createdAt)) === selectedNoteDate)
-    : typeFilteredIdeas;
-  const inboxNoteDates = Array.from(new Set(visibleInboxIdeas.map(item => toDateInputValue(new Date(item.createdAt)))));
-  const inboxNoteGroups = notesView === "daily"
-    ? [[selectedNoteDate, visibleInboxIdeas] as const]
-    : inboxNoteDates.map(date => [date, visibleInboxIdeas.filter(item => toDateInputValue(new Date(item.createdAt)) === date)] as const);
-  const currentViewKey = notesViewContextKey(visibleInboxIdeas);
   const plannerScopeReady = workflowAccount.status === "ready" && (!cloudTaskMode || Boolean(workflowOwnerId));
   const plannerScopeKey = !cloudTaskMode ? "local-demo" : plannerScopeReady ? "user:" + workflowOwnerId : null;
   const continuingTodoDraft = queryParams.get("continue") === "1" && workflowAccount.status !== "loading";
@@ -754,12 +728,6 @@ function HomeContent() {
   const calendarAIContext = buildCalendarPlannerContext(selectedCalendarDate, calendarEvents, visibleTodos, ideas);
   const todosAIContext = buildTodoPlannerContext(visibleTodos, calendarEvents, ideas);
 
-  function selectNoteForAIChat(id: string) {
-    setChatNoteId(id);
-    setNotesChatOpen(true);
-    setNotesChatSelectionIntent(intent => intent + 1);
-  }
-
   useEffect(() => {
     let midnightTimer: number;
     function refreshTodayDate() {
@@ -858,9 +826,6 @@ function HomeContent() {
       setStoredIdeas(result.notes);
       setIdeasOwnerId(workflowOwnerId);
       setNotesFailedOwnerId(null);
-      setSelectedNoteDate(current => current || (result.notes.length
-        ? toDateInputValue(new Date(result.notes.slice().sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0].createdAt))
-        : current));
       setStorageError("");
       setStorageLoaded(true);
     }).catch(error => {
@@ -1074,7 +1039,8 @@ function HomeContent() {
       // Save the note first. A failed transfer can be retried without creating a second note.
       const existing = photo && ideas.find(item => item.id === photo.id);
       if (!existing && !photo?.saved && !await persistIdeas([record, ...ideas])) return;
-      if (view === "inbox") setSelectedNoteDate(toDateInputValue(new Date(existing?.createdAt ?? record.createdAt)));
+      setNotesFilter("all");
+      setNoteSearch("");
       if (photo) {
         setUploading(true);
         setPhotoDraft({ ...photo, saved: true });
@@ -1082,7 +1048,6 @@ function HomeContent() {
         photos.refresh();
         setPhotoDraft(undefined);
       }
-      if (view === "inbox") selectNoteForAIChat(record.id);
       setHomeIdea("");
       setStorageError("");
       setHomeIdeaSaved(true);
@@ -1294,65 +1259,6 @@ function HomeContent() {
       setPlannerNotice(error instanceof Error ? error.message : "The task deletion could not be confirmed.");
       return false;
     }
-  }
-
-  async function confirmNotesChatAction(action: NotesChatAction, scope: "selected-note" | "current-view" | "workspace-notes") {
-    if (action.action === "create_todo") {
-      const title = action.title.trim();
-      if (!title) return { ok: false, message: "The suggested task has no title." };
-      const linkedIdea = scope === "workspace-notes" ? null : ideas.find(item => item.id === action.noteId) ?? null;
-      const dueDate = action.dueDate ?? "";
-      const duplicate = visibleTodos.some(todo => todo.status === "Open"
-        && todo.title.trim().replace(/\s+/g, " ").toLocaleLowerCase() === title.replace(/\s+/g, " ").toLocaleLowerCase()
-        && todo.dueDate === dueDate);
-      if (duplicate) return { ok: false, message: "A matching open To-do already exists. Review it before adding another." };
-      const now = new Date().toISOString();
-      const todoId = crypto.randomUUID();
-      const eventId = dueDate ? crypto.randomUUID() : null;
-      const ownerId = workflowAccount.status === "ready" ? workflowAccount.userId ?? undefined : undefined;
-      const todo: PlannerTodo = { ownerId, id: todoId, eventId: cloudTaskMode ? null : eventId, ideaId: linkedIdea?.id ?? null, title, dueDate, status: "Open", priority: "onTrack", createdAt: now, updatedAt: now };
-      const event: PlannerEvent | null = eventId ? { ownerId, id: eventId, todoId, ideaId: linkedIdea?.id ?? null, title, scheduledDate: dueDate, scheduledTime: null, description: title, priority: "onTrack", createdAt: now, origin: "task-deadline" } : null;
-      if (cloudTaskMode) {
-        if (!await createCloudTodo(todo)) return { ok: false, message: "The To-do could not be saved. Review the error and try again." };
-      } else {
-        if (!persistPlanner({ todos: [todo, ...plannerData.todos], events: event ? [...plannerData.events, event] : plannerData.events })) {
-          return { ok: false, message: "The To-do could not be saved. Check browser storage and try again." };
-        }
-      }
-      if (!cloudTaskMode) window.dispatchEvent(new CustomEvent(TASK_CREATED_EVENT, { detail: { record: todo, createdAt: now } }));
-      if (dueDate) {
-        const due = dateFromInput(dueDate);
-        setSelectedCalendarDate(dueDate);
-        setCalendarCursor(new Date(due.getFullYear(), due.getMonth(), 1));
-      }
-      return { ok: true, message: dueDate ? tx("planner.addedBoth", { title, date: formatScheduleDate(dueDate) }) : tx("planner.added", { title }) };
-    }
-
-    if (action.action === "set_follow_up") {
-      if (scope === "workspace-notes") return { ok: false, message: "Workspace Notes cannot be edited from this panel; the follow-up remains a suggestion." };
-      if (ideasIncomplete) return { ok: false, message: "Notes are read-only because some saved records could not be verified." };
-      const target = ideas.find(item => item.id === action.noteId);
-      if (!target || !action.content?.trim()) return { ok: false, message: "That note is no longer available in this context. Reload the Notes view." };
-      if (target.nextStep?.trim() === action.content.trim()) return { ok: true, message: "This follow-up is already saved to the note." };
-      const now = new Date().toISOString();
-      const next = ideas.map(item => item.id === target.id ? { ...item, nextStep: action.content!.trim(), updatedAt: now } : item);
-      return await persistIdeas(next)
-        ? { ok: true, message: "The follow-up was saved to the note." }
-        : { ok: false, message: "The follow-up could not be saved. Check browser storage and try again." };
-    }
-
-    if (action.action === "save_summary") {
-      if (!action.content?.trim()) return { ok: false, message: "The suggested summary is empty." };
-      if (ideasIncomplete) return { ok: false, message: "Notes are read-only because some saved records could not be verified." };
-      if (ideas.some(item => item.type === "Quick Note" && item.text.trim() === action.content!.trim())) return { ok: true, message: "An identical summary is already saved as a Quick Note." };
-      const now = new Date();
-      const record: IdeaRecord = { id: crypto.randomUUID(), text: action.content.trim(), createdAt: now.toISOString(), status: "Saved", type: "Quick Note" };
-      if (!await persistIdeas([record, ...ideas])) return { ok: false, message: "The summary could not be saved. Check browser storage and try again." };
-      if (view === "inbox") setSelectedNoteDate(toDateInputValue(now));
-      return { ok: true, message: "The summary was saved as a new Quick Note. The source notes were left unchanged." };
-    }
-
-    return { ok: false, message: "Use the suggested question in the message box, then send it when ready." };
   }
 
   async function confirmAIPlannerChange(change: PlannerChange, conversationId: string): Promise<string | null> {
@@ -2095,11 +2001,10 @@ function HomeContent() {
       setPlannerNotice(tx("planner.reviewEvent", { title: draft.sourceDocument.title }));
       router.push("/?view=calendar");
     }} /> : view === "inbox" ? (
-      <section className="idea-box wrap">
-        <button className="inbox-back" type="button" onClick={() => { router.push(workflowOwnerId ? "/home" : "/"); setSelectedIdea(null); setOpenIdeaMenuId(null); }}><ArrowLeft size={15}/> {tx("common.home")}</button>
-
-        <div className="notes-page-heading"><div><span className="section-kicker">{tx("notes.kicker")}</span><h1>{tx("notes.title")}</h1><p>{tx("notes.lead")}</p></div>{storageReady && !notesReadFailed && <span className="idea-inbox-count">{tx("notes.records", { count: ideas.length })}</span>}</div>
-        {workflowAccount.status === "ready" && <div className={`notes-storage-status${workflowOwnerId ? " cloud" : " demo"}`} role="status"><b>{workflowOwnerId ? tx("notes.cloud") : tx("notes.local")}</b><span>{workflowOwnerId ? tx("notes.cloudHint") : tx("notes.localHint")}</span></div>}
+      <section className="idea-box wrap notes-page">
+        <div className="notes-page-heading"><div><h1>{tx("notes.title")}</h1><p>{tx("notes.lead")}</p></div>
+          {workflowOwnerId && ideas.length > 0 && <Link className="notes-ask-all" href="/home?ask=notes"><MessageCircleQuestion size={16}/>{tx("notes.askAll")}</Link>}</div>
+        {workflowAccount.status === "ready" && !workflowOwnerId && <div className="notes-storage-status demo" role="status"><b>{tx("notes.local")}</b><span>{tx("notes.localHint")}</span></div>}
         {workflowOwnerId && storageReady && <NotesMigration userId={workflowOwnerId} onImported={reloadCloudNotes} />}
         {storageError && storageReady && <div className="notes-load-error" role="alert"><span>{say(storageError)}</span>{workflowAccount.status === "unavailable"
           ? <button type="button" onClick={() => router.push("/login?next=%2F%3Fview%3Dinbox")}>{tx("common.signIn")}</button>
@@ -2110,69 +2015,48 @@ function HomeContent() {
         {photos.failed && <p role="alert">{tx("notes.photosFailed")} <button type="button" onClick={photos.refresh}>{tx("common.retry")}</button></p>}
         {homeIdeaSaved && <div className="idea-capture-confirm" role="status"><Check size={15}/> {tx("notes.saved")}</div>}
 
-        <div className="notes-ai-workbench">
-        <section className="idea-inbox-panel" aria-labelledby="idea-inbox-title">
-          <header className="idea-inbox-panel-heading">
-            <div><span className="section-kicker">{tx("notes.bookKicker")}</span><h2 id="idea-inbox-title">{tx("notes.browse")}</h2></div>
-          </header>
-          <div className="notes-view-switch" role="tablist" aria-label={tx("notes.view")}>
-            <button type="button" role="tab" aria-selected={notesView === "daily"} className={notesView === "daily" ? "selected" : ""} onClick={() => setNotesView("daily")}>{tx("notes.daily")}</button>
-            <button type="button" role="tab" aria-selected={notesView === "all"} className={notesView === "all" ? "selected" : ""} onClick={() => setNotesView("all")}>{tx("notes.all")}</button>
-          </div>
-          {notesView === "daily" && <div className="notes-date-navigation"><button type="button" aria-label={tx("common.previousDay")} onClick={() => setSelectedNoteDate(date => addDays(date, -1))}><ArrowLeft size={14}/></button><label><span className="sr-only">{tx("notes.byDate")}</span><input type="date" value={selectedNoteDate} onChange={event => event.target.value && setSelectedNoteDate(event.target.value)}/></label><button type="button" aria-label={tx("common.nextDay")} onClick={() => setSelectedNoteDate(date => addDays(date, 1))}><ArrowRight size={14}/></button><button type="button" onClick={() => setSelectedNoteDate(toDateInputValue(new Date()))}>{tx("common.today")}</button></div>}
-          <div className="idea-inbox-filters notes-type-filters" role="group" aria-label={tx("notes.filterType")}>
-            {(["All", "Quick Note", "Idea", "Reflection", "Action Item"] as const).map(filter => <button key={filter} type="button" className={(noteTypeFilter === filter ? "selected" : "")} aria-pressed={noteTypeFilter === filter} onClick={() => setNoteTypeFilter(filter)}>{filter === "Quick Note" ? tx("notes.quickNotes") : filter === "Idea" ? tx("notes.ideas") : filter === "Reflection" ? tx("notes.reflections") : filter === "Action Item" ? tx("notes.actionItems") : say(filter)}{storageReady && !notesReadFailed && <span>{filter === "All" ? ideas.length : ideas.filter(item => noteType(item) === filter).length}</span>}</button>)}
-          </div>
-          <div className="idea-inbox-filters notes-status-filters" role="group" aria-label={tx("notes.filterProgress")}>
-            {ideaInboxFilters.map(filter => <button key={filter} type="button" className={ideaInboxFilter === filter ? "selected" : ""} aria-pressed={ideaInboxFilter === filter} onClick={() => { setIdeaInboxFilter(filter); setOpenIdeaMenuId(null); }}>{filter === "All" ? tx("notes.allProgress") : say(filter)}</button>)}
-          </div>
-
-          {!storageReady ? <div className="inbox-loading" role="status">{tx("notes.loading")}</div> : notesReadFailed ? null : visibleInboxIdeas.length === 0 ? (
+        <section className="notes-list" aria-label={tx("notes.title")}>
+          {storageReady && !notesReadFailed && ideas.length > 0 && <div className="notes-toolbar">
+            <label className="notes-search"><Search size={16}/><input type="search" aria-label={tx("notes.search")} placeholder={tx("notes.search")} value={noteSearch} onChange={event => setNoteSearch(event.target.value)}/></label>
+            {(followUpCount > 0 || doneCount > 0 || notesFilter !== "all") && <div className="notes-filters" role="group" aria-label={tx("notes.filter")}>
+              {([["all", tx("notes.all"), ideas.length], ["followUp", tx("notes.actionItems"), followUpCount], ["done", tx("notes.done"), doneCount]] as const).map(([filter, label, count]) =>
+                <button key={filter} type="button" aria-pressed={notesFilter === filter} onClick={() => { setNotesFilter(filter); setOpenIdeaMenuId(null); }}>{label} <span>{count}</span></button>)}
+            </div>}
+          </div>}
+          {!storageReady ? <div className="inbox-loading" role="status">{tx("notes.loading")}</div> : notesReadFailed ? null : visibleNotes.length === 0 ? (
             <div className="idea-inbox-empty">
               <span className="empty-icon"><Lightbulb size={21}/></span>
-              <h2>{ideas.length === 0 ? tx("notes.emptyTitle") : notesView === "daily" ? tx("notes.emptyDay") : tx("notes.emptyFilter")}</h2>
-              <p>{ideas.length === 0 ? tx("notes.emptyTitleHint") : notesView === "daily" ? tx("notes.emptyDayHint") : tx("notes.emptyFilterHint")}</p>
+              <h2>{tx(ideas.length === 0 ? "notes.emptyTitle" : "notes.emptyFilter")}</h2>
+              <p>{tx(ideas.length === 0 ? "notes.emptyTitleHint" : "notes.emptyFilterHint")}</p>
             </div>
-          ) : (
-            <div className="notes-date-groups">
-              {inboxNoteGroups.map(([dateKey, group]) => <section className="notes-date-group" key={dateKey} aria-label={new Intl.DateTimeFormat(dateLocales[locale], { dateStyle: "full" }).format(dateFromInput(dateKey))}>
-                <header className="notes-date-heading"><h3>{new Intl.DateTimeFormat(dateLocales[locale], { dateStyle: "full" }).format(dateFromInput(dateKey))}</h3><span>{tx("notes.count", { count: group.length })}</span></header>
-                <div className="idea-inbox-list">{group.map(item => {
-                const display = ideaTitleAndSummary(item.text);
-                const status = item.status ?? "Saved";
-                const updatedAt = item.updatedAt ?? item.createdAt;
-                const statusClass = status === "In progress" ? "in-progress" : status === "Done" ? "done" : "saved";
-                return <article className="idea-inbox-row" key={item.id}>
-                  <button className={`idea-inbox-row-open${chatNoteId === item.id ? " chat-selected" : ""}`} type="button" aria-pressed={chatNoteId === item.id} onClick={() => { selectNoteForAIChat(item.id); setOpenIdeaMenuId(null); }} aria-label={tx("notes.selectFor") + " " + display.title}>
-                    <BookOpen size={22} strokeWidth={1.8}/>
-                    <span className="idea-inbox-row-main">
-                      <b>{display.title}</b>
-                      <small>{display.summary || tx("notes.noDetails")}</small>
-                    <span className="idea-inbox-row-meta"><span className="note-type-pill">{say(noteType(item))}</span><span className={"idea-inbox-status-pill " + statusClass}>{say(status)}</span><time>{tx("notes.created", { date: formatDate(item.createdAt), updated: updatedAt !== item.createdAt ? tx("notes.updated", { date: formatDate(updatedAt) }) : "" })}</time><span className="note-ai-select-action">{chatNoteId === item.id ? tx("notes.selected") : tx("notes.select")}</span></span>
-                    </span>
-                  </button>
-                  <div className="idea-inbox-row-menu-wrap">
-                    <button className="idea-inbox-row-menu-trigger" type="button" aria-label={tx("notes.actionsFor") + " " + display.title} aria-haspopup="menu" aria-expanded={openIdeaMenuId === item.id} onClick={() => setOpenIdeaMenuId(current => current === item.id ? null : item.id)}><MoreHorizontal size={20}/></button>
-                    {openIdeaMenuId === item.id && <div className="idea-inbox-row-menu" role="menu">
-                      <button type="button" role="menuitem" onClick={() => { setOpenIdeaMenuId(null); setSelectedIdea(item); }}>{tx("notes.openDetails")}</button>
-                      <button type="button" role="menuitem" onClick={() => addNoteToTodo(item)}>{tx("notes.addTodo")}</button>
-                      <button type="button" role="menuitem" onClick={() => scheduleNoteInCalendar(item)}>{tx("notes.schedule")}</button>
-                      <button type="button" role="menuitem" onClick={() => { setOpenIdeaMenuId(null); router.push(`/home?ideaId=${encodeURIComponent(item.id)}`); }}>{ui("ask")}</button>
-                      <button type="button" role="menuitem" onClick={() => { setOpenIdeaMenuId(null); setSelectedIdea(item); void analyzeIdea(item); }}>{tx("notes.organize")}</button>
-                      <button type="button" role="menuitem" onClick={() => { setOpenIdeaMenuId(null); openEditor(item); }}>{tx("notes.edit")}</button>
-                      <button type="button" role="menuitem" className="danger" disabled={ideasIncomplete || ideasSaving} onClick={() => { setOpenIdeaMenuId(null); void deleteIdea(item); }}>{tx("notes.delete")}</button>
-                    </div>}
-                  </div>
-                  {workflowOwnerId && photos.has(item.id) && <SavedPhoto owner={workflowOwnerId} id={item.id} refresh={photos.refresh}/>}
-                </article>;
-                })}</div>
-              </section>)}
-            </div>
-          )}
+          ) : visibleNotes.map(item => {
+            const display = ideaTitleAndSummary(item.text);
+            const type = noteType(item), status = item.status ?? "Saved";
+            return <article className="note-card" key={item.id}>
+              <button className="note-open" type="button" aria-haspopup="dialog" onClick={() => { setOpenIdeaMenuId(null); setSelectedIdea(item); }}>
+                <b>{display.title}</b>
+                {display.summary && <span>{display.summary}</span>}
+              </button>
+              <div className="note-foot">
+                <time dateTime={item.createdAt}>{formatDate(item.createdAt)}</time>
+                {type !== "Quick Note" && <span className="note-type-pill">{say(type)}</span>}
+                {status !== "Saved" && <span className="note-type-pill">{say(status)}</span>}
+                <div className="note-actions"><Link className="note-ask" href={`/home?ideaId=${encodeURIComponent(item.id)}`} aria-label={ui("ask") + ": " + display.title}><MessageCircleQuestion size={16}/>{ui("ask")}</Link>
+                <div className="idea-inbox-row-menu-wrap">
+                  <button className="idea-inbox-row-menu-trigger" type="button" aria-label={tx("notes.actionsFor") + " " + display.title} aria-haspopup="menu" aria-expanded={openIdeaMenuId === item.id} onClick={() => setOpenIdeaMenuId(current => current === item.id ? null : item.id)}><MoreHorizontal size={20}/></button>
+                  {openIdeaMenuId === item.id && <div className="idea-inbox-row-menu" role="menu">
+                    <button type="button" role="menuitem" onClick={() => addNoteToTodo(item)}>{tx("notes.addTodo")}</button>
+                    <button type="button" role="menuitem" onClick={() => scheduleNoteInCalendar(item)}>{tx("notes.schedule")}</button>
+                    <button type="button" role="menuitem" onClick={() => { setOpenIdeaMenuId(null); openEditor(item); }}>{tx("notes.edit")}</button>
+                    <button type="button" role="menuitem" className="danger" disabled={ideasIncomplete || ideasSaving} onClick={() => { setOpenIdeaMenuId(null); void deleteIdea(item); }}>{tx("notes.delete")}</button>
+                  </div>}
+                </div></div>
+              </div>
+              {workflowOwnerId && photos.has(item.id) && <SavedPhoto owner={workflowOwnerId} id={item.id} refresh={photos.refresh}/>}
+            </article>;
+          })}
           {storageError && <p className="storage-error" role="alert">{say(storageError)}</p>}
         </section>
-        <NotesAIChat hasPhoto={!!selectedChatNote && photos.has(selectedChatNote.id)} key={`${workflowOwnerId ?? "signed-out"}:${selectedChatNote?.id ?? "no-note"}`} note={selectedChatNote} currentViewNotes={visibleInboxIdeas} currentViewKey={currentViewKey} currentViewReady={storageReady} selectionIntent={notesChatSelectionIntent} userId={workflowOwnerId} accountStatus={workflowAccount.status} panelOpen={notesChatOpen} onTogglePanel={() => setNotesChatOpen(open => !open)} onConfirmAction={confirmNotesChatAction} />
-        </div>
       </section>
     ) : view === "calendar" ? <section className="planner-page wrap calendar-page-redesign">
       <button className="planner-back" type="button" onClick={() => router.push(workflowOwnerId ? "/home" : "/")}><ArrowLeft size={14}/> {tx("common.home")}</button>
@@ -2319,9 +2203,6 @@ function HomeContent() {
 
     {view === "inbox" && selectedIdea && (() => {
       const display = ideaTitleAndSummary(selectedIdea.text);
-      const currentAnalysis = ideaAnalysis?.ideaId === selectedIdea.id && ideaAnalysis.partnerRole === PARTNER_ROLE_ID.guide ? ideaAnalysis : null;
-      const currentAnalysisError = ideaAnalysisError && ideaAnalysisError.ideaId === selectedIdea.id && ideaAnalysisError.partnerRole === PARTNER_ROLE_ID.guide ? ideaAnalysisError.message : "";
-      const isAnalyzing = analyzingIdeaId === selectedIdea.id;
       return <div className="idea-drawer-layer">
         <button className="idea-drawer-backdrop" type="button" aria-label={tx("notes.closeIdea")} onClick={() => setSelectedIdea(null)} />
         <aside className="idea-drawer" role="dialog" aria-modal="true" aria-labelledby="idea-drawer-title">
@@ -2362,25 +2243,6 @@ function HomeContent() {
             {selectedIdea.updatedAt && !selectedIdea.progressUpdatedAt && <p className="idea-drawer-updated">{tx("notes.editedAt", { date: formatDate(selectedIdea.updatedAt) })}</p>}
 
             {noteType(selectedIdea) === "Action Item" && <div className="note-action-item-help"><p>{tx("notes.actionKept")}</p><button type="button" className="button button-outline-light" onClick={() => prepareTodoFromNote(selectedIdea)}>{tx("notes.prepareTodo")} <ArrowRight size={14}/></button><small>{tx("notes.prepareHint")}</small></div>}
-
-            <section className="idea-analysis" aria-labelledby="idea-analysis-heading">
-              <div className="idea-analysis-heading"><div><span className="section-kicker">{ui("partner")}</span><h3 id="idea-analysis-heading">{tx("notes.organize")}</h3></div><Sparkles size={17}/></div>
-              <p className="idea-analysis-intro">{tx("notes.organizeLead")}</p>
-              <button className="button button-dark idea-analysis-button" type="button" onClick={() => void analyzeIdea(selectedIdea)} disabled={analyzingIdeaId !== null}>
-                <Sparkles size={15}/>{isAnalyzing ? tx("notes.organizing") : currentAnalysis ? tx("notes.organizeAgain") : tx("notes.organize")}
-              </button>
-              {isAnalyzing && <div className="idea-analysis-loading" role="status" aria-live="polite"><span/> {tx("notes.reviewing")}</div>}
-              {currentAnalysisError && <p className="idea-analysis-error" role="alert">{say(currentAnalysisError)}</p>}
-              {currentAnalysis && <div className="idea-analysis-result">
-                {!currentAnalysis.saved && <p className="idea-analysis-save-note" role="status">{tx("notes.notSaved")}</p>}
-                <article><h4>{tx("review.perspective")}</h4><p>{currentAnalysis.result.perspective}</p></article>
-                {currentAnalysis.result.questions.length > 0 && <article><h4>{tx("review.questions")}</h4><ul>{currentAnalysis.result.questions.map((question, index) => <li key={index}>{question}</li>)}</ul></article>}
-                {currentAnalysis.result.risks.length > 0 && <article><h4>{tx("review.risks")}</h4><ul>{currentAnalysis.result.risks.map((risk, index) => <li key={index}>{risk}</li>)}</ul></article>}
-                {currentAnalysis.result.opportunities.length > 0 && <article><h4>{tx("review.opportunities")}</h4><ul>{currentAnalysis.result.opportunities.map((opportunity, index) => <li key={index}>{opportunity}</li>)}</ul></article>}
-
-                {currentAnalysis.result.uncertainty.length > 0 && <article><h4>{tx("review.uncertainties")}</h4><ul>{currentAnalysis.result.uncertainty.map((item, index) => <li key={index}>{item}</li>)}</ul></article>}
-              </div>}
-            </section>
 
             <div className="idea-actions idea-drawer-actions">
               <Link className="button button-outline-light" href={`/home?ideaId=${encodeURIComponent(selectedIdea.id)}`}><MessageCircleQuestion size={15}/> {ui("ask")}</Link>

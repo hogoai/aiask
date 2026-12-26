@@ -13,6 +13,7 @@ import { WordRequestError } from "../documents/word-request";
 import { attachedKinds, isEmailSnapshot, sendsFile, textPlaceholders, type EmailIntent, type EmailSnapshot } from "./email-contracts";
 import { writeEmail, type EmailResult } from "./email-generation";
 import { isLetterSnapshot, letterText } from "../letters/letter-contracts";
+import { correctTerms, letterTerms } from "../letters/legal-terms";
 import { letterGrounds } from "../letters/letter-facts";
 import { draftTranslation } from "../letters/letter-request";
 import { addUsage } from "../documents/slides-generation";
@@ -143,6 +144,10 @@ export async function answerEmailRequest(input: {
     ...(input.letterId && letter ? { grounds: letterGrounds(letter, letters, [...messages.filter(message => message.role === "user").map(message => message.content), question]) } : {}) },
     { explicit: intent === "write", deadline, signal: input.signal });
   if (!result) return null;
+  if (input.letterId && letter) {
+    const terms = letterTerms(letter);
+    result.content = { ...result.content, subject: correctTerms(result.content.subject, terms), body: correctTerms(result.content.body, terms) };
+  }
 
   const revised = result.action === "revise" ? previous : undefined;
   const newFileIds = files.map(file => file.id);
