@@ -40,9 +40,11 @@ const FIRM = rule("<(?:hiermit|vorsorglich|fristwahrend|hereby)>", "特此");
 export function declared(sentence: string): Decision[] {
   const s = sentence.replace(/\*\*/g, "").trim();
   if (OPEN.test(s) && !FIRM.test(s)) return [];
-  const not = NOT.test(s);
-  return [...new Set(SAID.filter(([, pattern]) => pattern.test(s)).flatMap(([kind]): Decision[] =>
-    !not || kind === "object" || kind === "end" || kind === "refuse" ? [kind] : kind === "admit" ? [] : ["refuse"]))];
+  return [...new Set(SAID.filter(([, pattern]) => pattern.test(s)).flatMap(([kind, pattern]): Decision[] => {
+    // "I accept the bill, but cannot pay at once" accepts it: only a negation next to the verb counts.
+    const not = NOT.test(s.split(/[,;，；]|\s(?:aber|but)\s/u).find(part => pattern.test(part)) ?? s);
+    return !not || kind === "object" || kind === "end" || kind === "refuse" ? [kind] : kind === "admit" ? [] : ["refuse"];
+  }))];
 }
 
 const NAMED: Record<Decision, RegExp> = {
@@ -56,14 +58,23 @@ const NAMED: Record<Decision, RegExp> = {
 /** Saying one of these covers the other: whoever agrees to a higher rent also promises to pay it. */
 const COVERS: Partial<Record<Decision, Decision[]>> = { object: ["refuse"], refuse: ["object"], agree: ["pay"], pay: ["agree"] };
 const UNDECIDED = /不要|不想|不必|不用|别|先不|暂不|是否|要不要|该不该|考虑|研究|咨询|时间.{0,8}准备|(?<!\p{L})(?:kein\p{L}*|nicht|ohne|ob|statt|überleg\p{L}*|prüf\p{L}*|no|not|don['’]t|without|whether|if|consider\p{L}*|decid\p{L}*|instead)(?!\p{L})/iu;
+/** "Ich akzeptiere die Forderung nicht", "I cannot accept", "我不会付款": not agreeing is a refusal. */
+const NOT_BEFORE = /(?<!\p{L})(?:nicht|kein\p{L}*|not|never|cannot|(?:do|wo|ca)n['’]t)(?!\p{L})|(?:不|无法)(?:会|能|想|愿意?|打算)?$/iu;
+const NOT_AFTER = /(?<!\p{L})nicht(?!\p{L}|\s+nur(?!\p{L}))/iu;
+const CLAUSE = /[，。；！？,.;!?:：\n]|\s(?:und|and|sondern|aber|but|weil|da|denn|dass|obwohl|damit|wenn|because|since)\s|并|而是|但|因为/u;
 const ONLY_TOPIC = /^(?:期|权|的?(?:期限|时间|权利))|^\p{L}*(?:frist|recht)|^\p{L}*\s+(?:zu\s+)?(?:prüf|überleg|erwäg)/iu;
 
 /** The decisions the user's own words name. "Do not object" and "time to consider an objection" name none. */
 export function named(words: string): Decision[] {
   const q = words.normalize("NFKC");
-  const found = (Object.keys(NAMED) as Decision[]).filter(kind => [...q.matchAll(NAMED[kind])].some(match => {
-    const before = q.slice(Math.max(0, match.index - 28), match.index).split(/[，。；！？,.;!?:：\n]|\s(?:und|and|sondern|but)\s|并|而是|但/u).at(-1)!;
-    return !UNDECIDED.test(before) && !ONLY_TOPIC.test(q.slice(match.index + match[0].length, match.index + match[0].length + 24));
+  const found = (Object.keys(NAMED) as Decision[]).flatMap(kind => [...q.matchAll(NAMED[kind])].flatMap((match): Decision[] => {
+    const before = q.slice(Math.max(0, match.index - 28), match.index).split(CLAUSE).at(-1)!;
+    const after = q.slice(match.index + match[0].length);
+    const negated = NOT_AFTER.test(match[0] + after.split(CLAUSE)[0]);
+    if ((kind === "agree" || kind === "pay") && (negated || NOT_BEFORE.test(before))) return ["refuse"];
+    // "nicht einverstanden" is a refusal in itself, "ich lehne nicht ab" is none.
+    if (negated && !/^nicht/iu.test(match[0])) return [];
+    return !UNDECIDED.test(before) && !ONLY_TOPIC.test(after.slice(0, 24)) ? [kind] : [];
   }));
   return [...new Set(found.flatMap(kind => [kind, ...(COVERS[kind] ?? [])]))];
 }
