@@ -9,7 +9,8 @@ import { saveConfirmedPlan } from "../../lib/ai/confirmed-plan";
 import { checkPlan, type DraftPlan } from "../../lib/ai/plan";
 import { localClock } from "../../lib/ai/temporal";
 import { saveToDevice } from "../../lib/documents/save-to-device";
-import { addPeriod, calendarFile, deadlineDate, draftsAlone, isDay, isWeekend, suggestReminder, type LetterSnapshot } from "../../lib/letters/letter-contracts";
+import { addPeriod, calendarFile, deadlineDate, draftsAlone, isDay, isWeekend, lateness, suggestReminder, type LetterSnapshot } from "../../lib/letters/letter-contracts";
+import { claimsPersonalRight } from "../../lib/letters/legal-terms";
 import type { useCloudTasks } from "../../lib/tasks/client";
 
 type Entries = { receipt?: string; deadline?: string; title?: string; remind?: string; time?: string; sent?: boolean; saved?: boolean; followed?: boolean };
@@ -37,6 +38,7 @@ export default function LetterCard({ letter, conversation, owner, tasks, busy, a
   const receipt = entries.receipt && entries.receipt <= today ? entries.receipt : "";
   const calculated = deadlineDate(first, receipt);
   const deadline = entries.deadline ?? calculated;
+  const late = lateness(letter, deadline, today);
   const remind = entries.remind ?? suggestReminder(deadline, today);
   const time = entries.time ?? "09:00";
   const title = entries.title ?? [first?.what || letter.actions[0] || t("handle"), letter.sender].filter(Boolean).join(" · ").slice(0, 200);
@@ -70,6 +72,7 @@ export default function LetterCard({ letter, conversation, owner, tasks, busy, a
 
   return <section className="ch-export ch-letter" aria-label={t("region")}>
     <header><Mail size={17}/><strong>{t("title")}</strong><span>{t("confirmEach")}</span></header>
+    {late && <p className="ch-letter-warn ch-letter-late" role="status"><TriangleAlert size={16}/>{t(late === "passed" ? "latePassed" : "lateLikely", { date: writtenDate(late === "passed" ? deadline : letter.date, locale) })}</p>}
     {letter.legal && <p className="ch-letter-warn"><TriangleAlert size={16}/>{t("legal")}</p>}
 
     <h3>{t("understand")}</h3>
@@ -93,6 +96,7 @@ export default function LetterCard({ letter, conversation, owner, tasks, busy, a
     {letter.reply.options.length > 0 ? <>
       <p className="ch-export-note">{t(answered ? "otherReply" : !letter.reply.needed ? "replyOptional" : busy && draftsAlone(letter) ? "replyComes" : "chooseReply")}</p>
       <div className="ch-letter-options">{letter.reply.options.map(option => <button key={option} disabled={busy} onClick={() => answer(asksReceipt && receipt ? t("received", { option, date: writtenDate(receipt, locale) }) : option)}>{option}</button>)}</div>
+      {letter.reply.options.some(claimsPersonalRight) && <p className="ch-letter-warn"><TriangleAlert size={16}/>{t("personalRight")}</p>}
     </> : !letter.reply.reason && <p>{t("noReply")}</p>}
     {followed ? <p role="status">{t("followSaved")}</p> : entries.sent ? <div className="ch-letter-options">
       <p>{t("followAsk", { date: writtenDate(followDate, locale) })}</p>

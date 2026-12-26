@@ -86,7 +86,12 @@ test("the app uses one name each for notes and files", () => {
 test("every way to the AI opens the one chat on Home", () => {
   const read = name => readFileSync(path.join(__dirname, "..", name), "utf8");
   for (const name of ["src/app/page.tsx", "src/app/workspace/page.tsx", "src/app/workspace/ProactiveInsights.tsx"]) assert.doesNotMatch(read(name), /["`]\/partners[?"`]/, name);
-  assert.equal(read("src/app/page.tsx").match(/\/home\?ideaId=/g).length, 2, "the note menu and the note details");
+  assert.equal(read("src/app/page.tsx").match(/\/home\?ideaId=/g).length, 2, "the note list and the note details");
+  // Notes has one way to the AI: Home. No second chat and no second kind of analysis.
+  const planner = read("src/app/page.tsx");
+  assert.doesNotMatch(planner, /NotesAIChat|notes\.organize|notes\.daily/);
+  assert.match(planner, /href="\/home\?ask=notes"/);
+  assert.match(read("src/app/home/Home.tsx"), /get\("ask"\) !== "notes"/);
   assert.match(read("src/app/workspace/page.tsx"), /\/home\?conversationId=/);
   assert.match(read("src/app/partners/page.tsx"), /redirect\("\/home"\)/);
   assert.match(read("src/app/home/Home.tsx"), /get\("ideaId"\)/);

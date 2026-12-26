@@ -15,10 +15,15 @@ import { classifyAnalysisIntent, mentionsChart } from "../analysis/analysis-cont
 import { chartsForFile } from "../analysis/analysis-request";
 import { emailPlainText, isEmailSnapshot } from "../email/email-contracts";
 import { isLetterSnapshot, letterText } from "../letters/letter-contracts";
+import { requestsLetterReply } from "../letters/letter-contracts";
+import { correctTerms, letterTerms } from "../letters/legal-terms";
 import { letterGrounds } from "../letters/letter-facts";
 import { draftTranslation } from "../letters/letter-request";
 import { deckPlainText, isSlideSnapshot } from "./slides-contracts";
 import { isWordSnapshot, requestsCurrentFile, requestsExport, requestsPoster, wordFormat, wordBlockTexts, wordPlainText, wordPlaceholders, type DocumentFormat, type WordContent, type WordIntent, type WordRequirement, type WordSnapshot } from "./word-contracts";
+
+/** The polite end of a letter. */
+const CLOSING = /mit (?:freundlichen|besten) grüßen|(?:freundliche|beste|viele) grüße|hochachtungsvoll|(?:yours )?(?:sincerely|faithfully)|(?:kind|best) regards|此致|敬礼|cordialement/iu;
 
 type Supabase = Awaited<ReturnType<typeof createClient>>;
 type Language = "en" | "zh" | "de";
@@ -236,10 +241,22 @@ export async function answerWordRequest(input: {
   const material = previous ? `${wordPlainText(previous.content)}\n\n${evidence}` : [evidence, ...conversation.filter(message => message.role === "user").map(message => message.content)].join("\n\n");
   const solved = !input.letterId && !analysis && (intent || asksToCorrect(question)) && looksLikeExercise(question, previous ? "" : material) ? await solveExercise({ request: question, material, deadline, signal: input.signal }) : null;
   const result = await writeWordDocument(question, { previous: previous?.content, conversation, evidence, solution: solved?.solution, currentDate: input.currentDate,
-    ...(input.letterId && letter ? { grounds: letterGrounds(letter, letters, [...messages.filter(message => message.role === "user").map(message => message.content), question]) } : {}),
+    ...(input.letterId && letter ? { grounds: letterGrounds(letter, letters, [...messages.filter(message => message.role === "user").map(message => message.content), question]) }
+      // The answer to a file that was not read as a letter may not invent facts either.
+      : !previous && evidence && requestsLetterReply(question) ? { grounds: [evidence, ...messages.filter(message => message.role === "user").map(message => message.content), question].join("\n") } : {}),
     ...(analysis ? { charts: analysis.charts, chartsRequired: analysis.fresh || (!previous && chartsShown) } : {}) },
     { explicit: intent === "write", deadline, signal: input.signal, format });
   if (!result) return null;
+  if (input.letterId && letter) {
+    // A second page was not asked for. It goes only when the letter is already closed before it; otherwise the text simply continues.
+    // The words of the law are spelled as in the letter.
+    const end = result.content.blocks.findIndex(block => block.type === "pagebreak");
+    const closed = end > 0 && result.content.blocks.slice(0, end).some(block => (block.type === "paragraph" || block.type === "heading") && CLOSING.test(block.text));
+    const terms = letterTerms(letter);
+    const spell = (text: string) => correctTerms(text, terms);
+    result.content = { ...result.content, title: spell(result.content.title).slice(0, 180), blocks: (closed ? result.content.blocks.slice(0, end) : result.content.blocks.filter(block => block.type !== "pagebreak")).map(block => block.type === "pagebreak" || block.type === "chart" ? block
+      : block.type === "list" ? { ...block, items: block.items.map(spell) } : block.type === "table" ? { ...block, columns: block.columns.map(spell), rows: block.rows.map(row => row.map(spell)) } : { ...block, text: spell(block.text) }) };
+  }
   if (solved) {
     result.usage = addUsage(result.usage, solved.usage);
     if (!solved.solution) result.requirements = [...result.requirements.slice(0, 9), notSolved(language)];

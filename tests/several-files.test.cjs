@@ -79,6 +79,17 @@ Module._load = function (request, ...args) {
   return load.call(this, request, ...args);
 };
 const { POST } = require("../src/app/api/ai/run/route.ts");
+test("a pasted screenshot becomes a named file, copied text stays text", () => {
+  const { pastedFiles } = require("../src/lib/documents/attachments.ts");
+  const now = new Date(2026, 11, 26, 9, 5);
+  const clipboard = (files, text = "") => ({ files, getData: () => text });
+  const shot = new File(["x"], "image.png", { type: "image/png" });
+  assert.deepEqual(pastedFiles(clipboard([shot]), "截图", now).map(file => [file.name, file.type]), [["截图 2026-12-26 09.05.png", "image/png"]]);
+  assert.deepEqual(pastedFiles(clipboard([new File(["x"], "brief.pdf")]), "截图", now).map(file => file.name), ["brief.pdf"]);
+  assert.equal(pastedFiles(clipboard([shot], "Artikel\t12,00"), "截图", now).length, 0);
+  assert.equal(pastedFiles(clipboard([], "hello"), "截图", now).length, 0);
+});
+
 const { addAttachments, MAX_ATTACHED_FILES } = require("../src/lib/documents/attachments.ts");
 const { refersToAttached, refersToPicture } = require("../src/lib/documents/originals.ts");
 const { withoutPictureNotes } = require("../src/lib/documents/word-generation.ts");

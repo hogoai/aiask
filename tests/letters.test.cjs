@@ -78,6 +78,12 @@ Module._load = function (request, ...args) {
 const { POST } = require("../src/app/api/ai/run/route.ts");
 const { addPeriod, asksAboutLetter, calendarFile, datesIn, deadlineDate, draftsAlone, isLetterSnapshot, settleDeadline, suggestReminder } = require("../src/lib/letters/letter-contracts.ts");
 const { unprovenClaims } = require("../src/lib/letters/letter-facts.ts");
+const { requestsLetterReply, leavesAnswerOpen } = require("../src/lib/letters/letter-contracts.ts");
+const { classifyWordIntent } = require("../src/lib/documents/word-contracts.ts");
+const { claimsPersonalRight, correctTerms, letterTerms } = require("../src/lib/letters/legal-terms.ts");
+const { lateness } = require("../src/lib/letters/letter-contracts.ts");
+const { classifyEmailIntent } = require("../src/lib/email/email-contracts.ts");
+const { classifySelectedDocumentSpreadsheetIntent } = require("../src/lib/documents/conversation-context.ts");
 Module._load = load;
 if (loader) require.extensions[".ts"] = loader;
 else delete require.extensions[".ts"];
@@ -158,7 +164,7 @@ test("The calendar file reminds without AIASK and keeps long text intact", () =>
 });
 
 test("Questions about a letter are recognized, bills keep their own reading", () => {
-  for (const q of ["请解释这个文件，并指出我需要注意的地方。", "这封信说了什么？", "怎么办", "Erkläre mir diese Datei und zeige mir, worauf ich achten muss.", "Explain this file and highlight what needs my attention.", "Was will das Amt?"]) assert.equal(asksAboutLetter(q), true, q);
+  for (const q of ["请解释这个文件，并指出我需要注意的地方。", "这封信说了什么？", "怎么办", "Erkläre mir diese Datei und zeige mir, worauf ich achten muss.", "Explain this file and highlight what needs my attention.", "Was will das Amt?", "请阅读罚单，总结内容", "总结一下", "Fass den Inhalt zusammen", "Summarize this"]) assert.equal(asksAboutLetter(q), true, q);
   for (const q of ["把发票整理一下", "这张收据多少钱", "Was steht auf der Rechnung?", "总价是多少"]) assert.equal(asksAboutLetter(q), false, q);
 });
 
@@ -243,6 +249,114 @@ test("A source with other figures proves nothing", () => {
   assert.equal(open("我在2026年12月21日收到", "你好。我在 2026年12月21日 收到这封信。"), 0);
   assert.equal(open("", "Ich habe bezahlt."), 1);
   assert.equal(unprovenClaims({}, "x"), null);
+});
+
+test("A typed request reaches the letter in the conversation", async t => {
+  for (const q of ["请撰写回复信件", "请用信件格式回复", "帮我写一封德语回信", "Schreib bitte eine Antwort", "Write a reply"]) assert.deepEqual([q, requestsLetterReply(q), leavesAnswerOpen(q)], [q, true, true]);
+  for (const q of ["写回信，说我需要更多时间", "Schreib eine Antwort, dass ich mehr Zeit brauche", "Write a reply that I need more time"]) assert.deepEqual([q, requestsLetterReply(q), leavesAnswerOpen(q)], [q, true, false]);
+  for (const q of ["请用中文回复", "怎么回复这封信？", "提醒我写回信", "总结内容"]) assert.equal(requestsLetterReply(q), false, q);
+
+  const fine = { ...reading, email: "", legal: true, reply: { needed: true, reason: "", options: ["提出异议", "请求更多时间"], decides: true } };
+  const word = { action: "create", document: { title: "Antwort", showTitle: false, language: "de", blocks: [{ type: "paragraph", text: "Ich bitte um mehr Zeit für die Prüfung." }] } };
+  const calls = model(t, fine, word, checked, { translation: ["好"] });
+  const first = await (await send("请阅读罚单，总结内容", undefined, { context: file })).json();
+  assert.ok(first.letter);
+  // The user decides what the answer says. Showing the choices again needs no model.
+  const choice = await (await send("请撰写回复信件", first.conversationId)).json();
+  assert.equal(choice.letter.id, first.letter.id);
+  assert.equal(choice.wordDocument, undefined);
+  assert.equal(calls.length, 1);
+  const reply = await (await send("写回信，说我需要更多时间", first.conversationId)).json();
+  assert.match(JSON.stringify(reply.wordDocument.content), /mehr Zeit/);
+  assert.match(calls[1].input, /MV-2210/);
+  assert.match(JSON.parse(JSON.parse(calls[2].input)).grounds, /说我需要更多时间/);
+});
+
+test("A reply that commits to nothing is drafted at once", async t => {
+  model(t, reading, draft, checked, { translation: ["好"] });
+  const first = await (await send("总结一下", undefined, { context: file })).json();
+  const reply = await (await send("请撰写回复信件", first.conversationId)).json();
+  assert.equal(reply.emailDraft.content.to, "post@muster.example");
+});
+
+test("A text to download or print is a Word document", () => {
+  for (const q of ["做成可以下载的文本", "我用word版可以直接打印成书信", "整理成可打印的信件", "Make it a downloadable text"]) assert.equal(classifyWordIntent(q), "write", q);
+  for (const q of ["生成可以下载的EXCEL表格", "做成可以下载的表格", "下载文件", "怎么做成可以下载的文本", "做成可以下载的PDF文本文件"]) assert.equal(classifyWordIntent(q), null, q);
+});
+
+test("An old letter warns before anything is sent", () => {
+  const week = settleDeadline({ what: "x", quote: "innerhalb einer Woche nach Zugang", count: 1, unit: "weeks", from: "receipt" }, "2026-04-23");
+  const old = { date: "2026-04-23", deadlines: [week] };
+  assert.equal(lateness(old, "", "2026-12-26"), "likely");
+  assert.equal(lateness(old, "", "2026-05-14"), "");
+  assert.equal(lateness(old, "", "2026-05-15"), "likely");
+  assert.equal(lateness(old, "2026-12-25", "2026-12-26"), "passed");
+  assert.equal(lateness(old, "2026-12-26", "2026-12-26"), "");
+  assert.equal(lateness({ date: "", deadlines: [week] }, "", "2026-12-26"), "");
+  assert.equal(lateness({ date: "2026-04-23", deadlines: [] }, "", "2026-12-26"), "");
+});
+
+test("Legal terms are spelled as in the letter", () => {
+  const terms = letterTerms({ sender: "Zentrale Musterstelle", reference: "", deadlines: [{ quote: "selbst wenn Sie von Ihrem Zeugnisverweigerungsrecht Gebrauch machen" }] });
+  assert.equal(correctTerms("行使拒绝作证权（Zeugnisweigerungsrecht）", terms), "行使拒绝作证权（Zeugnisverweigerungsrecht）");
+  assert.equal(correctTerms("Der Bussgeldbescheid", terms), "Der Bußgeldbescheid");
+  for (const right of ["Zeugnisverweigerungsrechts", "Bußgeldbescheide", "Widerspruchsfrist", "Einspruchsfrist", "Geschäftsführung", "Betriebskosten", "Aussageverweigerungsrecht", "Vollstreckungsbescheinigung"]) assert.equal(correctTerms(right, terms), right);
+  for (const option of ["书面说明行使拒绝作证权", "Vom Zeugnisverweigerungsrecht Gebrauch machen", "Refuse to testify"]) assert.equal(claimsPersonalRight(option), true, option);
+  for (const option of ["书面拒绝涨租", "提出异议", "Ablehnen"]) assert.equal(claimsPersonalRight(option), false, option);
+});
+
+test("A letter reply has one page and correct terms", async t => {
+  const notice = { ...reading, email: "", legal: true, summary: "可以行使 Zeugnisweigerungsrecht。", deadlines: [{ what: "寄回问卷", quote: "Senden Sie den Bogen innerhalb einer Woche zurück, auch bei Zeugnisverweigerungsrecht.", count: 1, unit: "weeks", from: "receipt" }], reply: { needed: true, reason: "", options: ["行使拒绝作证权（Zeugnisweigerungsrecht）"], decides: true } };
+  model(t, notice, { action: "create", document: { title: "Zeugnisweigerungsrecht", showTitle: false, language: "de", blocks: [{ type: "paragraph", text: "Hiermit mache ich vom Zeugnisweigerungsrecht Gebrauch und bitte um eine Bestätigung." }, { type: "paragraph", text: "Mit freundlichen Grüßen" }, { type: "pagebreak" }, { type: "table", columns: ["Name", "Geburtsdatum"], rows: [["[Name]", "[Datum]"]] }] } }, checked, { translation: ["好"] });
+  const first = await (await send("请解释这封信", undefined, { context: file })).json();
+  assert.match(first.letter.reply.options[0], /Zeugnisverweigerungsrecht/);
+  assert.match(first.answer, /Zeugnisverweigerungsrecht/);
+  const reply = await (await send("请用德语写一封回信，做成 Word 文档：" + first.letter.reply.options[0], first.conversationId, { headers: { "X-AIASK-Letter-Reply": "word", "X-AIASK-Letter": first.letter.id } })).json();
+  assert.equal(reply.wordDocument.content.title, "Zeugnisverweigerungsrecht");
+  assert.equal(reply.wordDocument.content.blocks.length, 2);
+  assert.doesNotMatch(JSON.stringify(reply.wordDocument.content), /Zeugnisweigerungsrecht|Geburtsdatum/);
+});
+
+test("A letter that continues after a page break keeps its text and signature", async t => {
+  model(t, { ...reading, email: "" }, { action: "create", document: { title: "Antwort", showTitle: false, language: "de", blocks: [{ type: "paragraph", text: "Sehr geehrte Damen und Herren," }, { type: "pagebreak" }, { type: "paragraph", text: "bitte erläutern Sie die Berechnung." }, { type: "paragraph", text: "Mit freundlichen Grüßen" }] } }, checked, { translation: ["好"] });
+  const first = await (await send("请解释这封信", undefined, { context: file })).json();
+  const reply = await (await send("请用德语写一封回信，做成 Word 文档：请对方说明计算依据", first.conversationId, { headers: { "X-AIASK-Letter-Reply": "word", "X-AIASK-Letter": first.letter.id } })).json();
+  assert.deepEqual(reply.wordDocument.content.blocks.map(block => block.type), ["paragraph", "paragraph", "paragraph"]);
+  assert.match(JSON.stringify(reply.wordDocument.content), /Berechnung.*Mit freundlichen Grüßen/);
+});
+
+test("A file read after the letter is the one that gets the reply", async t => {
+  const fine = { ...reading, email: "", legal: true, reply: { needed: true, reason: "", options: ["提出异议"], decides: true } };
+  const calls = model(t, fine, { action: "create", document: { title: "Antwort", showTitle: false, language: "de", blocks: [{ type: "paragraph", text: "Vielen Dank für Ihre Rechnung." }] } }, checked);
+  const first = await (await send("请解释这封信", undefined, { context: file })).json();
+  const last = db.ai_conversation_messages.findLast(row => row.role === "assistant");
+  const later = (id, minutes) => db.ai_conversation_messages.push({ ...last, id: crypto.randomUUID(), content: "内容", created_at: new Date(Date.now() + minutes * 60_000).toISOString(), metadata: { sourceDocumentId: id, sourceDocumentTitle: "x", sourceDocumentIds: [id] } });
+  // Another question about the same letter changes nothing.
+  later(letterId, 1);
+  const same = await (await send("请撰写回复信件", first.conversationId)).json();
+  assert.equal(same.letter.id, first.letter.id);
+  // The invoice is a different file.
+  const invoice = crypto.randomUUID();
+  db.documents.push({ ...db.documents.find(row => row.id === letterId), id: invoice, title: "rechnung.jpg" });
+  db.ai_conversation_messages.at(-1).created_at = new Date(Date.now() + 90_000).toISOString();
+  later(invoice, 2);
+  const other = await (await send("写回信，说我需要更多时间", first.conversationId)).json();
+  assert.equal(other.letter, undefined);
+  assert.doesNotMatch(calls.slice(1).map(call => call.input).join(), /Letter the user received/);
+});
+
+test("The buttons for a file lead to the letter card and to Excel", () => {
+  for (const locale of ["en", "de", "zh"]) {
+    const { home } = JSON.parse(readFileSync(require("node:path").join(__dirname, "..", "messages", locale + ".json"), "utf8"));
+    for (const q of [home.quickReplyText, home.explainFile]) {
+      assert.equal(asksAboutLetter(q), true, q);
+      assert.equal(classifyWordIntent(q) ?? classifyEmailIntent(q) ?? classifySelectedDocumentSpreadsheetIntent(q, true), null, q);
+    }
+    for (const q of [home.quickTableText, home.quickTableTexts]) {
+      assert.equal(classifyWordIntent(q), null, q);
+      assert.equal(classifySelectedDocumentSpreadsheetIntent(q, true), "document", q);
+    }
+  }
 });
 
 test("The answer belongs to the letter whose card was used", async t => {

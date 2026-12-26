@@ -129,6 +129,11 @@ export function classifyWordIntent(message: string): WordIntent | null {
   const named = target || /\bdocx\b|\b(?:ms|microsoft)[ -]?word\b|\bword[ -]?(?:documents?|docs?|files?|dokumente?n?s?|dateien?|datei|format|version|template|vorlage|reports?|berichte?n?)\b/i.test(q) ||
     (han && /\bword\b/i.test(q));
   if (!named && requestsPoster(q) && !OTHER_FORMAT.test(q)) return "write";
+  // "Make it a text I can download" or "a letter to print": written text belongs in a document, not in a table.
+  if (!named && !OTHER_FORMAT.test(q) && !/邮件|邮箱|\be-?mail|如何|怎么|怎样|为什么|\.txt|markdown/iu.test(q) &&
+    (/(?:做|制作|整理|转|变|改|弄|生成|导出|输出|排版|保存)(?:成|为|出)?[^，。；！？\n]{0,8}(?:可以|可|能|能够|供)?(?:直接)?(?:下载|打印)[^，。；！？\n]{0,6}(?:文本|文档|信件|书信|信函|信)/u.test(q) ||
+      /\b(?:make|turn|convert|save|export)\b[^.;!?\n]{0,40}\b(?:downloadable|printable)\s+(?:text|document|letter)\b/iu.test(q) ||
+      /(?<!\p{L})(?:mach\w*|erstell\w*|wandle)[^.;!?\n]{0,40}(?:herunterladbar|druckbar|druckfertig)\w*\s+(?:text|dokument|brief)/iu.test(q))) return "write";
   if (!named || /\bin a word\b|\bin other words\b/i.test(q)) return null;
   // "Turn this Word file into Excel" asks for the other format.
   if (/\b(?:excel|xlsx|spreadsheet|pdf|powerpoint|pptx?)\b/i.test(q) && !target) return null;
@@ -139,7 +144,7 @@ export function classifyWordIntent(message: string): WordIntent | null {
   const retrieving = /\b(?:download|open|find|show|where|locate|lade|herunterladen|öffne|finde|suche|zeig\w*|wo)\b|下载|打开|找|在哪|显示|发给我/iu.test(q);
   // "Describe the picture and show it as Word": the format is the wanted result, whatever the verb is.
   const reshaping = target && !/\b(?:download|open|find|where|locate|lade|herunterladen|öffne|finde|suche|wo)\b|下载|打开|找|在哪|发给我/iu.test(q) &&
-    /展示|呈现|表现|列出|列成|陈述|描述|说明|解释|总结|概括|归纳|汇总|记录|排版|形式|版式|\b(?:describe|summari[sz]e|explain|list|present|show|collect|beschreib\w*|erklär\w*|fass\w*|zusammenfass\w*|liste|zeig\w*|darstell\w*)\b/iu.test(q);
+    /打印|印成|展示|呈现|表现|列出|列成|陈述|描述|说明|解释|总结|概括|归纳|汇总|记录|排版|形式|版式|\b(?:print|druck\w*|ausdruck\w*|describe|summari[sz]e|explain|list|present|show|collect|beschreib\w*|erklär\w*|fass\w*|zusammenfass\w*|liste|zeig\w*|darstell\w*)\b/iu.test(q);
   if (retrieving && !writing && !reshaping) return "retrieve";
   if (/^(?:how|what|why|when|which|who|wie|was|warum|wann)\b|如何|怎么|怎样|为什么|是什么/iu.test(q)) return null;
   return writing || reshaping || /\b(?:export|save|format|need|want|give me|exportier\w*|speicher\w*|brauche|möchte|gib mir)\b|导出|保存|输出|需要|想要|要一份|给我|来一份|出一份/iu.test(q) ? "write" : null;

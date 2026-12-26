@@ -24,7 +24,7 @@ import { classifyAnalysisIntent, restylesChart } from "../../../../lib/analysis/
 import { answerAnalysisRequest, newestFileHasChart } from "../../../../lib/analysis/analysis-request";
 import { discussOriginals, refersToAttached, refersToPicture, type SourceReference } from "../../../../lib/documents/originals";
 import { answerEmailRequest } from "../../../../lib/email/email-request";
-import { asksAboutLetter } from "../../../../lib/letters/letter-contracts";
+import { asksAboutLetter, draftsAlone, isLetterSnapshot, leavesAnswerOpen, requestsLetterReply, type LetterSnapshot } from "../../../../lib/letters/letter-contracts";
 import { readLetter } from "../../../../lib/letters/letter-request";
 import { classifyEmailIntent, sendsFile, emailPlainText, isEmailSnapshot } from "../../../../lib/email/email-contracts";
 import type { SpreadsheetArtifactReference, SpreadsheetExportSnapshot, SpreadsheetPreview } from "../../../../lib/documents/spreadsheet-contracts";
@@ -295,15 +295,41 @@ async function answer(request: NextRequest) {
   const wordChat = homePreview && !followUp?.workspaceNotesScope && !runRequest.input.context?.ideaId;
   // The letter card asks for the answer to its letter and names the form. The wording of the answer decides nothing then.
   const replyForm = request.headers.get("X-AIASK-Letter-Reply");
-  const letterId = request.headers.get("X-AIASK-Letter") ?? "";
-  const letterReply = wordChat && runRequest.input.conversationId && UUID_PATTERN.test(letterId) && (replyForm === "email" || replyForm === "word") ? replyForm : null;
+  let letterId = request.headers.get("X-AIASK-Letter") ?? "";
+  let letterReply = wordChat && runRequest.input.conversationId && UUID_PATTERN.test(letterId) && (replyForm === "email" || replyForm === "word") ? replyForm : null;
+  let letterQuestion = question;
+  // "Write the reply" typed by hand means the same as the choice on the card.
+  let openLetter: LetterSnapshot | null = null;
+  let repliesToFile = false;
+  if (wordChat && !letterReply && !selectedOriginal && access === true && runRequest.input.conversationId && requestsLetterReply(question)) {
+    const { data: earlier, error } = await (await createClient()).from("ai_conversation_messages").select("role,metadata,created_at")
+      .eq("user_id", userId).eq("conversation_id", runRequest.input.conversationId).eq("status", "completed")
+      .order("created_at", { ascending: false }).limit(40);
+    if (error) return jsonError(503, "records_unavailable", "Could not verify the previous request.");
+    const results = (earlier ?? []).filter(message => message.role === "assistant").map(message => message.metadata as Record<string, unknown> | null);
+    // A draft that already exists is changed, not written a second time.
+    const at = results.findIndex(metadata => metadata?.letter || metadata?.wordDocument || metadata?.emailDraft);
+    const letter = at < 0 ? undefined : results[at]?.letter;
+    // A file read after the letter is what the user talks about now. A question about the letter itself changes nothing.
+    const otherFile = results.slice(0, at < 0 ? undefined : at).some(metadata => typeof metadata?.sourceDocumentId === "string" && !(isLetterSnapshot(letter) &&
+      (metadata.sourceDocumentId === letter.documentId || Array.isArray(metadata.sourceDocumentIds) && metadata.sourceDocumentIds.includes(letter.documentId))));
+    if (isLetterSnapshot(letter) && !otherFile) {
+      const open = leavesAnswerOpen(question);
+      if (open && letter.reply.options.length && !draftsAlone(letter)) openLetter = letter;
+      else {
+        letterId = letter.id;
+        letterReply = /邮件|\be-?mail/iu.test(question) ? "email" : /\b(?:word|docx|pdf)\b|打印|\b(?:print|drucken)\b/iu.test(question) || !letter.email ? "word" : "email";
+        if (open && letter.reply.options.length) letterQuestion = question + "\n" + letter.reply.options[0];
+      }
+    } else repliesToFile = otherFile;
+  }
   // "Send this PDF to a@b.de" is about an email with a finished file, not about making one.
   const sending = wordChat && !letterReply && sendsFile(question);
-  const slidesIntent = wordChat && !letterReply && !sending ? classifySlidesIntent(question) : null;
-  const pdfIntent = wordChat && !letterReply && !sending && !slidesIntent ? classifyPdfIntent(question) : null;
-  const wordIntent = letterReply ? letterReply === "word" ? "write" as const : null : pdfIntent ?? (wordChat && !sending && !slidesIntent ? classifyWordIntent(question) : null);
+  const slidesIntent = wordChat && !letterReply && !openLetter && !sending ? classifySlidesIntent(question) : null;
+  const pdfIntent = wordChat && letterReply !== "email" && !openLetter && !sending && !slidesIntent ? classifyPdfIntent(question) : null;
+  const wordIntent = openLetter ? null : letterReply ? letterReply === "word" ? "write" as const : null : pdfIntent ?? (wordChat && !sending && !slidesIntent ? classifyWordIntent(question) ?? (repliesToFile && !classifyEmailIntent(question) ? "write" as const : null) : null);
   const documentFormat = pdfIntent ? "pdf" as const : wordIntent ? "docx" as const : undefined;
-  const emailIntent = letterReply === "email" ? "write" as const : wordChat && !wordIntent && !slidesIntent ? classifyEmailIntent(question) : null;
+  const emailIntent = openLetter ? null : letterReply === "email" ? "write" as const : wordChat && !wordIntent && !slidesIntent ? classifyEmailIntent(question) : null;
   const analysisIntent = wordChat && !wordIntent && !slidesIntent && !emailIntent ? classifyAnalysisIntent(question) : null;
   const writingIntent = slidesIntent ?? wordIntent ?? emailIntent ?? analysisIntent;
   const parsedSpreadsheetPlans = writingIntent ? [] : parseSpreadsheetEditPlans(question);
@@ -586,6 +612,7 @@ async function answer(request: NextRequest) {
         if (reply && reply.kind === (followUp || firstChat || spreadsheetRequest || writingIntent ? "follow_up" : "structured_response")) {
           return NextResponse.json({ partnerRole: requestRole, role: requestRole, conversationId, userMessageId: message.id,
             contextReceipt: reply.metadata?.workspaceContextReceipt,
+            ...(reply.metadata?.letter ? { letter: reply.metadata.letter } : {}),
             ...(reply.metadata?.wordDocument ? { wordDocument: reply.metadata.wordDocument } : {}),
             ...(reply.metadata?.slideDeck ? { slideDeck: reply.metadata.slideDeck } : {}),
             ...(reply.metadata?.dataAnalysis ? { dataAnalysis: reply.metadata.dataAnalysis } : {}),
@@ -664,6 +691,18 @@ async function answer(request: NextRequest) {
 
   const startedAt = Date.now();
   try {
+    if (openLetter) {
+      // What the answer says is the user's decision. The card with its choices is shown again.
+      const answer = { zh: "请先在下面的信件卡片里选择想怎么回，选好后马上起草。也可以直接告诉我你的意思，例如“写回信，说我需要更多时间”。",
+        de: "Bitte wählen Sie zuerst unten in der Briefkarte, wie Sie antworten möchten. Danach wird sofort ein Entwurf geschrieben. Oder sagen Sie es direkt, zum Beispiel: „Schreib eine Antwort, dass ich mehr Zeit brauche.“",
+        en: "First choose on the letter card below how you want to answer. The draft follows right away. Or tell me directly, for example: “Write a reply that I need more time.”" }[spreadsheetLanguage(question)];
+      const usage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
+      const source = { id: openLetter.documentId, title: openLetter.documentTitle };
+      const saved = await saveAssistantMessage(supabase, userId, conversationId, userMessageId, "follow_up", answer, {
+        letter: openLetter, sourceDocumentId: source.id, sourceDocumentTitle: source.title, sourceDocumentIds: [source.id], sourceDocumentTitles: { [source.id]: source.title }, model: "aiask-registry", usage });
+      return NextResponse.json({ partnerRole: requestRole, role: requestRole, response: { summary: answer, content: answer }, answer, letter: openLetter, usage, model: "aiask-registry",
+        conversationId, userMessageId, saved, documentContext: { documents: [source] } }, { headers: { "Cache-Control": "no-store" } });
+    }
     if (homePreview && original && !writingIntent && !spreadsheetRequest && !introduction && asksAboutLetter(question)) {
       const reply = await readLetter({ supabase, userId, ids: originals, question, currentDate: clock.date, startedAt, signal: request.signal }).catch((error: unknown) => {
         // The ordinary reading is still possible after a quick failure.
@@ -693,7 +732,7 @@ async function answer(request: NextRequest) {
     const continues = Boolean(wordChat && requestedConversationId && !original && !introduction && !analyses &&
       calculateArithmeticQuestion(question) === null && !/\b(?:excel|xlsx|spreadsheet|workbook|arbeitsmappe)\b|工作簿/iu.test(question));
     const emailReply = emailIntent || (continues && !wordIntent && !slidesIntent)
-      ? await answerEmailRequest({ supabase, userId, question, intent: emailIntent, conversationId, continued: Boolean(requestedConversationId),
+      ? await answerEmailRequest({ supabase, userId, question: letterQuestion, intent: emailIntent, conversationId, continued: Boolean(requestedConversationId),
         requestMessageId: userMessageId, access: access === true, originals, now, currentDate: clock.date, startedAt, signal: request.signal, ...(letterReply ? { letterId } : {}) })
       : null;
     if (emailReply) {
@@ -768,7 +807,7 @@ async function answer(request: NextRequest) {
       }, { headers: { "Cache-Control": "no-store" } });
     }
     const wordReply = wordIntent || continues
-      ? await answerWordRequest({ supabase, userId, question, intent: wordIntent, ...(documentFormat ? { format: documentFormat } : {}), conversationId, continued: Boolean(requestedConversationId),
+      ? await answerWordRequest({ supabase, userId, question: letterQuestion, intent: wordIntent, ...(documentFormat ? { format: documentFormat } : {}), conversationId, continued: Boolean(requestedConversationId),
         requestMessageId: userMessageId, access: access === true, originals, now, currentDate: clock.date, startedAt, signal: request.signal, ...(letterReply ? { letterId } : {}) })
       : null;
     if (wordReply) {
